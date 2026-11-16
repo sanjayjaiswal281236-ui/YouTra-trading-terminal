@@ -1,0 +1,8 @@
+{
+  "name": "Capital.com Renko ATR Multi-Portfolio Bot",
+  "description": "Autonomous multi-account algorithmic trading bot for Capital.com featuring Renko ATR 2-lot strategy, percentage-of-capital dynamic lot sizing, and multi-tier risk management.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

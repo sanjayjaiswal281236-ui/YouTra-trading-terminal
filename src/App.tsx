@@ -1,0 +1,573 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import React, { useState, useEffect, useRef } from 'react';
+import { ThemeProvider, NavTabId } from './context/ThemeContext';
+import { Header } from './components/Header';
+import { OverviewDashboard } from './components/OverviewDashboard';
+import { RenkoMonitor } from './components/RenkoMonitor';
+import { PositionsOrdersHistory } from './components/PositionsOrdersHistory';
+import { PortfolioManager } from './components/PortfolioManager';
+import { RiskEngine } from './components/RiskEngine';
+import { SettingsPanel } from './components/SettingsPanel';
+import {
+  PortfolioAccount,
+  Position,
+  SymbolMarket,
+  LogEntry,
+  SymbolEpic,
+  SymbolStrategyConfig,
+  ExternalManualPosition,
+  PortfolioRiskSummary,
+} from './types/trading';
+import { AlertOctagon } from 'lucide-react';
+import { NativeAppInstallerModal } from './components/NativeAppInstallerModal';
+import {
+  FailClosedStorageScreen,
+  FirstTimeSetupScreen,
+  FriendlyUnlockScreen,
+  SetupStatusPayload,
+} from './components/SetupAndStatusWizard';
+import {
+  apiFetch,
+  setDeviceSessionToken,
+  onApiUnauthorized,
+} from './utils/nativeBridge';
+
+function TerminalWorkspace({
+  onLockSession,
+  setupStatus,
+  onRefreshSetup,
+}: {
+  onLockSession: () => void;
+  setupStatus: SetupStatusPayload | null;
+  onRefreshSetup: () => Promise<void>;
+}) {
+  const [running, setRunning] = useState<boolean>(false);
+  const [globalPaused, setGlobalPaused] = useState<boolean>(false);
+  const [emergencyStop, setEmergencyStop] = useState<boolean>(false);
+  const [authStatus, setAuthStatus] = useState<'CONNECTED' | 'REFRESHING' | 'EXPIRED' | 'DISCONNECTED'>('CONNECTED');
+  const [lastAuthError, setLastAuthError] = useState<string | null>(null);
+  const [lastBrokerReconciliationAt, setLastBrokerReconciliationAt] = useState<string | null>(null);
+  const [connectionDegraded, setConnectionDegraded] = useState<boolean>(false);
+  const [portfolios, setPortfolios] = useState<PortfolioAccount[]>([]);
+  const [symbols, setSymbols] = useState<Record<string, SymbolMarket>>({});
+  const [positions, setPositions] = useState<Position[]>([]);
+  const [manualExternalPositions, setManualExternalPositions] = useState<ExternalManualPosition[]>([]);
+  const [portfolioRiskSummary, setPortfolioRiskSummary] = useState<PortfolioRiskSummary | null>(null);
+  const [logs, setLogs] = useState<LogEntry[]>([]);
+  const [activeTab, setActiveTabState] = useState<NavTabId>('terminal');
+  const [selectedEpic, setSelectedEpicState] = useState<SymbolEpic>('XAUUSD');
+  const [showPanicModal, setShowPanicModal] = useState<boolean>(false);
+  const [showNativeInstallerModal, setShowNativeInstallerModal] = useState<boolean>(false);
+  const initialSyncDone = useRef<boolean>(false);
+
+  const validTabs: NavTabId[] = [
+    'overview',
+    'terminal',
+    'instruments',
+    'positions',
+    'orders',
+    'history',
+    'portfolios',
+    'risk',
+    'settings',
+  ];
+
+  const fetchBotStatus = async () => {
+    try {
+      const res = await apiFetch('/api/bot/status', {
+        headers: { Accept: 'application/json' },
+      });
+      const contentType = res.headers.get('content-type') || '';
+      if (res.ok && contentType.includes('application/json')) {
+        const data = await res.json();
+        setConnectionDegraded(false);
+        setRunning(Boolean(data.running));
+        setGlobalPaused(Boolean(data.globalPaused));
+        setEmergencyStop(Boolean(data.emergencyStop));
+        if (data.authStatus) setAuthStatus(data.authStatus);
+        setLastAuthError(data.lastAuthError ?? null);
+        setLastBrokerReconciliationAt(data.lastBrokerReconciliationAt ?? null);
+        setPortfolios(data.portfolios || []);
+        setSymbols(data.symbols || {});
+        setPositions(data.positions || []);
+        setManualExternalPositions(data.manualExternalPositions || []);
+        if (data.portfolioRiskSummary) {
+          setPortfolioRiskSummary(data.portfolioRiskSummary);
+        }
+        setLogs(data.logs || []);
+        if (data.selectedEpic) {
+          setSelectedEpicState(data.selectedEpic as SymbolEpic);
+        }
+        if (!initialSyncDone.current) {
+          if (data.activeTab && validTabs.includes(data.activeTab as NavTabId)) {
+            const syncedTab =
+              data.activeTab === 'overview' || data.activeTab === 'instruments'
+                ? 'terminal'
+                : (data.activeTab as NavTabId);
+            setActiveTabState(syncedTab);
+          }
+          initialSyncDone.current = true;
+        }
+      } else {
+        setConnectionDegraded(true);
+      }
+    } catch (err) {
+      setConnectionDegraded(true);
+      // Graceful warn during dev server startup or network hiccups
+      console.warn('Backend sync paused, retrying next tick...', err);
+    }
+  };
+
+  useEffect(() => {
+    fetchBotStatus();
+    const interval = setInterval(fetchBotStatus, 2500);
+    return () => clearInterval(interval);
+  }, []);
+
+  const setActiveTab = async (tab: NavTabId) => {
+    setActiveTabState(tab);
+    try {
+      await apiFetch('/api/bot/ui-state', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ activeTab: tab }),
+      });
+    } catch (err) {
+      console.warn(err);
+    }
+  };
+
+  const handleSelectEpic = async (epic: SymbolEpic) => {
+    setSelectedEpicState(epic);
+    try {
+      await apiFetch('/api/bot/ui-state', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ selectedEpic: epic }),
+      });
+    } catch (err) {
+      console.warn(err);
+    }
+  };
+
+  const handleSelectInstrumentForChart = async (epic: SymbolEpic) => {
+    await handleSelectEpic(epic);
+    await setActiveTab('terminal');
+  };
+
+  const handleToggleGlobalPause = async (paused: boolean) => {
+    try {
+      await apiFetch('/api/bot/global-pause', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ paused }),
+      });
+      setGlobalPaused(paused);
+      setRunning(!paused && !emergencyStop);
+      await fetchBotStatus();
+    } catch (err) {
+      console.warn(err);
+    }
+  };
+
+  const handleToggleRun = async (newRunning: boolean) => {
+    await handleToggleGlobalPause(!newRunning);
+  };
+
+  const handlePanicStop = async () => {
+    setShowPanicModal(true);
+  };
+
+  const confirmPanicStop = async () => {
+    setShowPanicModal(false);
+    try {
+      await apiFetch('/api/bot/panic-stop', {
+        method: 'POST',
+        headers: { Accept: 'application/json' },
+      });
+      setEmergencyStop(true);
+      setGlobalPaused(true);
+      setRunning(false);
+      setPositions([]);
+      fetchBotStatus();
+    } catch (err) {
+      console.warn(err);
+    }
+  };
+
+  const handleResumeEmergency = async () => {
+    try {
+      await apiFetch('/api/bot/resume-emergency', {
+        method: 'POST',
+        headers: { Accept: 'application/json' },
+      });
+      setEmergencyStop(false);
+      setGlobalPaused(false);
+      setRunning(true);
+      fetchBotStatus();
+    } catch (err) {
+      console.warn(err);
+    }
+  };
+
+  const handleUpdateSymbolConfig = async (epic: SymbolEpic, config: Partial<SymbolStrategyConfig>) => {
+    try {
+      const res = await apiFetch('/api/bot/symbol-config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ epic, config }),
+      });
+      const contentType = res.headers.get('content-type') || '';
+      if (res.ok && contentType.includes('application/json')) {
+        const data = await res.json();
+        if (data.symbol) {
+          setSymbols(prev => ({ ...prev, [epic]: data.symbol }));
+        }
+      }
+    } catch (err) {
+      console.warn(err);
+    }
+  };
+
+  const handleDeployPackage = async (
+    epic: SymbolEpic,
+    direction: 'BUY' | 'SELL',
+    lot1MarginPct?: number,
+    lot2MarginPct?: number
+  ): Promise<any> => {
+    try {
+      const idempotencyKey = `pkg-${epic}-${direction}-${Date.now()}`;
+      const res = await apiFetch('/api/bot/deploy-package', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ epic, direction, lot1MarginPct, lot2MarginPct, idempotencyKey }),
+      });
+      const contentType = res.headers.get('content-type') || '';
+      if (res.ok && contentType.includes('application/json')) {
+        const data = await res.json();
+        await fetchBotStatus();
+        return data.brokerConfirmations || [];
+      }
+    } catch (err) {
+      console.warn(err);
+    }
+    return [];
+  };
+
+  const handleClosePosition = async (id: string) => {
+    try {
+      await apiFetch(`/api/bot/positions/${id}`, { method: 'DELETE' });
+      fetchBotStatus();
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  const handleSavePortfolio = async (acct: Partial<PortfolioAccount>) => {
+    try {
+      await apiFetch('/api/bot/portfolios', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(acct),
+      });
+      fetchBotStatus();
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  const handleDeletePortfolio = async (id: string) => {
+    try {
+      await apiFetch(`/api/bot/portfolios/${id}`, { method: 'DELETE' });
+      fetchBotStatus();
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  return (
+    <div className="min-h-screen theme-canvas overflow-x-hidden">
+      <Header
+        running={running}
+        globalPaused={globalPaused}
+        emergencyStop={emergencyStop}
+        authStatus={authStatus}
+        lastAuthError={lastAuthError}
+        onToggleRun={handleToggleRun}
+        onToggleGlobalPause={handleToggleGlobalPause}
+        onPanicStop={handlePanicStop}
+        onResumeEmergency={handleResumeEmergency}
+        portfolios={portfolios}
+        positions={positions}
+        symbols={symbols}
+        activeTab={activeTab}
+        setActiveTab={setActiveTab}
+        onSelectSymbolForChart={handleSelectEpic}
+        connectionDegraded={connectionDegraded}
+        onOpenNativeApps={() => setShowNativeInstallerModal(true)}
+        onLockSession={onLockSession}
+      />
+
+      <main
+        className={
+          activeTab === 'terminal' || activeTab === 'overview' || activeTab === 'instruments'
+            ? 'w-full max-w-none px-1 sm:px-2 py-1 sm:py-1.5'
+            : 'max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-6'
+        }
+      >
+        {(activeTab === 'terminal' || activeTab === 'overview' || activeTab === 'instruments') && (
+          <RenkoMonitor
+            symbols={symbols}
+            portfolios={portfolios}
+            positions={positions}
+            logs={logs}
+            selectedEpic={selectedEpic}
+            globalPaused={globalPaused}
+            authStatus={authStatus}
+            onToggleGlobalPause={handleToggleGlobalPause}
+            onSelectEpic={handleSelectEpic}
+            onRefresh={fetchBotStatus}
+            onUpdateSymbolConfig={handleUpdateSymbolConfig}
+            onDeployPackage={handleDeployPackage}
+            onClosePosition={handleClosePosition}
+            embedded={false}
+          />
+        )}
+
+        {(activeTab === 'positions' || activeTab === 'orders' || activeTab === 'history') && (
+          <PositionsOrdersHistory
+            mode={activeTab}
+            positions={positions}
+            manualExternalPositions={manualExternalPositions}
+            portfolioRiskSummary={portfolioRiskSummary}
+            logs={logs}
+            symbols={symbols}
+            globalPaused={globalPaused}
+            authStatus={authStatus}
+            lastAuthError={lastAuthError}
+            lastBrokerReconciliationAt={lastBrokerReconciliationAt}
+            onClosePosition={handleClosePosition}
+            onSelectInstrumentForChart={handleSelectInstrumentForChart}
+          />
+        )}
+
+        {activeTab === 'portfolios' && (
+          <PortfolioManager
+            portfolios={portfolios}
+            setupStatus={setupStatus}
+            onRefreshStatus={onRefreshSetup}
+            onSavePortfolio={handleSavePortfolio}
+            onDeletePortfolio={handleDeletePortfolio}
+            onRefresh={fetchBotStatus}
+          />
+        )}
+
+        {activeTab === 'risk' && (
+          <RiskEngine
+            symbols={symbols}
+            portfolios={portfolios}
+            portfolioRiskSummary={portfolioRiskSummary}
+            onDeployPackage={handleDeployPackage}
+          />
+        )}
+
+        {activeTab === 'settings' && <SettingsPanel />}
+      </main>
+
+      {showPanicModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm">
+          <div className="bg-[#0b101b] border border-rose-500/50 rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4">
+            <div className="flex items-center gap-3 text-rose-400">
+              <div className="w-10 h-10 rounded-full bg-rose-500/20 flex items-center justify-center shrink-0">
+                <AlertOctagon className="w-6 h-6 text-rose-500" />
+              </div>
+              <div>
+                <h3 className="text-sm font-bold text-white">Trigger Emergency Kill Switch?</h3>
+                <p className="text-xs text-slate-400">Immediate liquidation across all live portfolios</p>
+              </div>
+            </div>
+
+            <p className="text-xs text-slate-300 leading-relaxed">Activating the Kill Switch will:</p>
+            <ul className="text-xs text-slate-400 list-disc list-inside space-y-1">
+              <li>
+                Close all <strong className="text-rose-400">{positions.length} active 2-Lot deals</strong> at current market prices
+              </li>
+              <li>Cancel armed Breakout Stop and 50% Pullback Limit triggers</li>
+              <li>
+                Activate the <code className="text-white bg-slate-800 px-1 rounded">STOP</code> lock, halting new entries
+              </li>
+            </ul>
+
+            <div className="flex justify-end gap-3 pt-3 border-t border-slate-800">
+              <button
+                type="button"
+                onClick={() => setShowPanicModal(false)}
+                className="px-3.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-medium"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={confirmPanicStop}
+                className="px-4 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold shadow-md shadow-rose-950/50"
+              >
+                Confirm Emergency Halt
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <NativeAppInstallerModal
+        isOpen={showNativeInstallerModal}
+        onClose={() => setShowNativeInstallerModal(false)}
+        symbols={symbols}
+        positions={positions}
+        portfolios={portfolios}
+      />
+    </div>
+  );
+}
+
+function TerminalAuthGate() {
+  const [authChecked, setAuthChecked] = useState<boolean>(false);
+  const [authenticated, setAuthenticated] = useState<boolean>(false);
+  const [setupStatus, setSetupStatus] = useState<SetupStatusPayload | null>(null);
+  const [authError, setAuthError] = useState<string | null>(null);
+
+  const loadGateState = async () => {
+    try {
+      const [setupRes, sessionRes] = await Promise.all([
+        apiFetch('/api/setup/status', { headers: { Accept: 'application/json' } }),
+        apiFetch('/api/auth/session', { headers: { Accept: 'application/json' } }),
+      ]);
+      if (setupRes.ok) {
+        const sData: SetupStatusPayload = await setupRes.json();
+        setSetupStatus(sData);
+      }
+      if (sessionRes.ok) {
+        const data = await sessionRes.json();
+        setAuthenticated(Boolean(data.authenticated));
+      } else {
+        setAuthenticated(false);
+      }
+    } catch {
+      setAuthenticated(false);
+    } finally {
+      setAuthChecked(true);
+    }
+  };
+
+  const refreshSetupStatus = async () => {
+    try {
+      const setupRes = await apiFetch('/api/setup/status', { headers: { Accept: 'application/json' } });
+      if (setupRes.ok) {
+        const sData: SetupStatusPayload = await setupRes.json();
+        setSetupStatus(sData);
+      }
+    } catch {
+      // Keep previous status if transient network error occurs
+    }
+  };
+
+  useEffect(() => {
+    loadGateState();
+    const unsubscribe = onApiUnauthorized(() => {
+      setAuthenticated(false);
+      setAuthError('Your 60-minute session expired. Enter your unlock password to continue.');
+      refreshSetupStatus();
+    });
+    return unsubscribe;
+  }, []);
+
+  const handleLockSession = async () => {
+    try {
+      await apiFetch('/api/auth/logout', { method: 'POST' });
+    } catch {
+      // Clear local session regardless
+    } finally {
+      setDeviceSessionToken(null);
+      setAuthenticated(false);
+      setAuthError(null);
+      await refreshSetupStatus();
+    }
+  };
+
+  if (!authChecked) {
+    return (
+      <div className="min-h-screen bg-[#04070e] text-slate-300 flex flex-col items-center justify-center p-4 gap-3">
+        <img
+          src="/app-icon.jpg"
+          alt="Youtra Multi Portfolio Bot"
+          className="w-12 h-12 rounded-xl border border-emerald-500/40 object-cover shadow-lg"
+        />
+        <div className="text-sm font-extrabold text-white tracking-tight">Youtra Multi Portfolio Bot</div>
+        <div className="text-xs text-slate-400">Loading workspace &amp; checking security status...</div>
+      </div>
+    );
+  }
+
+  const isDevPreview =
+    setupStatus?.hostingEnvironment?.stage === 'development_preview' ||
+    setupStatus?.hostingEnvironment?.stage === 'local' ||
+    (typeof window !== 'undefined' &&
+      (window.location.hostname.includes('ais-dev-') ||
+        window.location.hostname.includes('localhost') ||
+        window.location.port === '3000'));
+
+  // In production Cloud Run, strictly enforce fail-closed security gate
+  if (
+    !isDevPreview &&
+    (!setupStatus ||
+      setupStatus.terminalLockedFailClosed ||
+      !setupStatus.productionStorageReady)
+  ) {
+    return <FailClosedStorageScreen setupStatus={setupStatus} onRetryCheck={loadGateState} />;
+  }
+
+  if (setupStatus?.needsSetup && !authenticated && !isDevPreview) {
+    return (
+      <FirstTimeSetupScreen
+        setupStatus={setupStatus}
+        onSetupSuccess={async () => {
+          setAuthError(null);
+          await loadGateState();
+        }}
+      />
+    );
+  }
+
+  if (!authenticated && !isDevPreview) {
+    return (
+      <FriendlyUnlockScreen
+        setupStatus={setupStatus}
+        authError={authError}
+        onUnlockSuccess={async () => {
+          setAuthError(null);
+          await loadGateState();
+        }}
+      />
+    );
+  }
+
+  return (
+    <TerminalWorkspace
+      onLockSession={handleLockSession}
+      setupStatus={setupStatus}
+      onRefreshSetup={refreshSetupStatus}
+    />
+  );
+}
+
+export default function App() {
+  return (
+    <ThemeProvider>
+      <TerminalAuthGate />
+    </ThemeProvider>
+  );
+}
+

@@ -1,0 +1,379 @@
+export type SymbolEpic = 'XAUUSD' | 'US100' | 'ETHUSD' | 'BTCUSD' | 'USOIL';
+
+export type WaveLifecycleState =
+  | 'WAITING_FOR_SIGNAL'
+  | 'BUY_SETUP_CONFIRMED'
+  | 'SELL_SETUP_CONFIRMED'
+  | 'BUY1_PENDING'
+  | 'SELL1_PENDING'
+  | 'BUY1_FILLED'
+  | 'SELL1_FILLED'
+  | 'BUY2_PENDING'
+  | 'SELL2_PENDING'
+  | 'TWO_LEG_ACTIVE'
+  | 'REVERSAL_CONFIRMED'
+  | 'CLOSING_POSITIONS'
+  | 'WAVE_COMPLETED'
+  | 'WAITING_FOR_NEXT_SIGNAL'
+  | 'MANUAL_REVIEW_REQUIRED';
+
+export interface FormingRenkoBrick {
+  open: number;
+  close: number;
+  high: number;
+  low: number;
+  direction: 1 | -1;
+  progressPct: number;
+  nextGreenBrickPrice: number;
+  nextRedBrickPrice: number;
+}
+
+export interface InstrumentWaveState {
+  waveId: string | null;
+  state: WaveLifecycleState;
+  direction: 'BUY' | 'SELL' | null;
+  setupBrickIndex: number;
+  frozenBrickSize: number;
+  leg1SetupPrice: number;
+  leg1OrderId: string | null;
+  leg1PositionId: string | null;
+  leg1ActualEntryPrice: number;
+  leg1TargetTp: number;
+  leg1Status: 'NONE' | 'PENDING' | 'FILLED' | 'TARGET_CLOSED' | 'REVERSAL_CLOSED' | 'STOPPED_OUT' | 'CANCELLED' | 'MANUAL_REVIEW_REQUIRED';
+  leg2MidpointPrice: number;
+  leg2OrderId: string | null;
+  leg2PositionId: string | null;
+  leg2ActualEntryPrice: number;
+  leg2Status: 'NONE' | 'PENDING' | 'FILLED' | 'REVERSAL_CLOSED' | 'STOPPED_OUT' | 'CANCELLED' | 'MANUAL_REVIEW_REQUIRED';
+  reversalExitPrice: number;
+  finalExitPrice: number;
+  lastExitReason: string | null;
+  plannedRiskUsd?: number;
+  brokerStopLevel?: number | null;
+  brokerStopVerified?: boolean;
+  updatedAt: string;
+}
+
+export interface PortfolioAccount {
+  id: string;
+  name: string;
+  accountId?: string;
+  currency: string;
+  balance: number;
+  equity: number;
+  availableMargin: number;
+  marginUsed: number;
+  dayStartEquity: number;
+  hedgingMode: boolean;
+  connected: boolean;
+  riskMode: 'percent_risk' | 'percent_capital' | 'fixed';
+  riskPercent: number;
+  leverage: number;
+  symbols: SymbolEpic[];
+  circuitBreaker: boolean;
+}
+
+export interface RenkoBrick {
+  index: number;
+  direction: 1 | -1;
+  open: number;
+  close: number;
+  high: number;
+  low: number;
+  time: string;
+  timestamp: number;
+  confirmed?: boolean;
+}
+
+export interface SymbolStrategyConfig {
+  atrLen: number;
+  atrDiv: number;
+  greenBuy: number;
+  redExit: number;
+  redSell: number;
+  greenCover: number;
+  stAtrLen: number;
+  stFactor: number;
+  entryMode: 'while_holds' | 'first_crossover';
+  useHighLow: boolean;
+  useSupertrend: boolean;
+  exitOnSupertrendFlip: boolean;
+  autoMode: boolean;
+  lot1MarginPct: number;
+  lot2MarginPct: number;
+  lot1Size: number;
+  lot2Size: number;
+}
+
+export type RejectionCategory =
+  | 'NONE'
+  | 'INSUFFICIENT_MARGIN'
+  | 'MARGIN_UTILIZATION_CAP'
+  | 'RISK_BUDGET_EXCEEDED'
+  | 'OPEN_RISK_CAP_EXCEEDED'
+  | 'DAILY_LOSS_HALT'
+  | 'UNPROTECTED_MANUAL_EXPOSURE'
+  | 'STOP_VALIDATION_FAILED'
+  | 'INVALID_ORDER_PRICE'
+  | 'EXPIRED_SESSION'
+  | 'NETWORK_TIMEOUT'
+  | 'BROKER_REJECTED'
+  | 'PARTIAL_EXECUTION'
+  | 'DUPLICATE_ORDER_RESPONSE'
+  | 'UNKNOWN_ORDER_STATUS';
+
+export interface InstrumentBrokerSpecs {
+  brokerEpic: string;
+  currency: string;
+  lotSize: number;
+  marginFactor: number;
+  marginFactorUnit: string;
+  marginFactorPct: number;
+  effectiveLeverage: number;
+  minDealSize: number;
+  minSizeIncrement: number;
+  maxDealSize: number;
+  minStopOrProfitDistancePct: number;
+  minStopOrProfitDistancePts: number;
+  marketStatus: string;
+  lastQuoteAt: string | null;
+  lastSpecsSyncAt: string | null;
+}
+
+export interface ExecutionDiagnostics {
+  mode: 'AUTO' | 'MANUAL';
+  globalPaused: boolean;
+  lastConfirmedBrickTime: string | null;
+  lastConfirmedBrickClose: number;
+  greenRun: number;
+  redRun: number;
+  qualificationStatus: 'QUALIFIED_LONG' | 'QUALIFIED_SHORT' | 'WAITING_BRICKS';
+  waveState: WaveLifecycleState;
+  proposedEntryPrice: number;
+  bid: number;
+  ask: number;
+  quoteFresh: boolean;
+  orderValidationResult: 'VALID' | 'INVALID' | 'NOT_EVALUATED';
+  orderValidationReason: string | null;
+  proposedQtyLeg1: number;
+  proposedQtyLeg2: number;
+  plannedRiskUsd?: number;
+  minLotRiskUsd?: number;
+  proposedStopPrice?: number;
+  brokerStopValid?: boolean;
+  requiredMarginLeg1: number;
+  requiredMarginLeg2: number;
+  totalRequiredMargin: number;
+  availableMargin: number;
+  effectiveLeverage: number;
+  marginFactorPct: number;
+  lastBrokerOrderResult: string | null;
+  rejectionCategory: RejectionCategory;
+  rejectionReason: string | null;
+  authStatus: 'CONNECTED' | 'REFRESHING' | 'EXPIRED' | 'DISCONNECTED';
+  lastReconciliationAt: string | null;
+  lastExecutionAttemptAt: string | null;
+  blockingCondition: string;
+}
+
+export interface SymbolMarket {
+  epic: SymbolEpic;
+  shortTag: string;
+  name: string;
+  category: 'Commodities' | 'Indices' | 'Crypto';
+  bid: number;
+  ask: number;
+  cmp: number;
+  change24h: number;
+  tick: number;
+  atr23h: number;
+  brickSize: number;
+  high23h: number;
+  low23h: number;
+  rolling23hBarsCount?: number;
+  rolling23hWindowStart?: number;
+  rolling23hWindowEnd?: number;
+  lastClose: number;
+  trend: 1 | -1;
+  greenRun: number;
+  redRun: number;
+  totalBricks: number;
+  waveCount: number;
+  bricksHistory: RenkoBrick[];
+  formingBrick?: FormingRenkoBrick;
+  waveState?: InstrumentWaveState;
+  modeVersion?: number;
+  lastConfirmedBrickTime?: string;
+  finalExitPrice?: number;
+  // Qualified 2-Lot Levels
+  buy1Stop: number;
+  buy2Limit: number;
+  longTp: number;
+  longRevExit: number;
+  sell1Stop: number;
+  sell2Limit: number;
+  shortTp: number;
+  shortRevExit: number;
+  // Active state & Frozen Signal Lock
+  activeSide: 'BUY' | 'SELL' | null;
+  activeLots: number;
+  activeMarginPct: number;
+  isFrozenSignal?: boolean;
+  isQualified?: boolean;
+  waitingForReversalAfterTp?: boolean;
+  statusBanner: string;
+  minDealSize: number;
+  dealSizeIncrement: number;
+  maxDealSize: number;
+  unitDescription: string;
+  brokerSpecs?: InstrumentBrokerSpecs;
+  diagnostics?: ExecutionDiagnostics;
+  dataSource?: 'CAPITAL' | 'YAHOO' | 'CACHED_SEED' | 'NONE';
+  dataSourceLabel?: string;
+  config: SymbolStrategyConfig;
+}
+
+export interface Position {
+  id: string;
+  dealId?: string;
+  accountName: string;
+  epic: SymbolEpic;
+  direction: 'BUY' | 'SELL';
+  lotIndex: 0 | 1;
+  lotType: 'EDGE_STOP' | 'PULLBACK_50' | 'MANUAL_POSITION' | 'MANUAL_LIMIT';
+  origin?: 'AUTO' | 'MANUAL';
+  leg?: 'LEG1' | 'LEG2' | 'MANUAL';
+  waveId?: string | null;
+  orderStatus?: 'FILLED' | 'WORKING';
+  entryPrice: number;
+  currentPrice: number;
+  size: number;
+  marginPct: number;
+  sl: number;
+  tp: number | null;
+  brokerStopLevel?: number | null;
+  brokerStopVerified?: boolean;
+  brokerTpLevel?: number | null;
+  brokerTpVerified?: boolean;
+  protectionStatus?: 'PROTECTED' | 'PARTIAL_OR_CONTINGENT' | 'UNPROTECTED' | 'ALERT_UNPROTECTED';
+  protectionAlert?: string | null;
+  openTime: string;
+  unrealizedPnl: number;
+}
+
+export interface ExternalManualPosition {
+  id: string;
+  dealId: string;
+  brokerEpic: string;
+  instrumentName: string;
+  direction: 'BUY' | 'SELL';
+  orderStatus: 'FILLED' | 'WORKING';
+  entryPrice: number;
+  currentPrice: number;
+  size: number;
+  sl: number;
+  tp: number | null;
+  lotSize: number;
+  marginFactorPct: number;
+  estimatedMarginUsd: number;
+  unrealizedPnl: number;
+  quantifiableRiskUsd: number | null;
+  openTime: string;
+  origin: 'MANUAL';
+  externalInstrument: true;
+}
+
+export interface PortfolioRiskSummary {
+  plannedWaveRiskUsd: number | null;
+  emergencyLossCeilingUsd: number | null;
+  maxOpenRiskPct: number | null;
+  dailyLossLimitPct: number | null;
+  maxMarginUtilizationPct: number | null;
+  dayStartUtcDate: string;
+  dayStartEquity: number;
+  netExternalTransfersToday: number;
+  adjustedDayStartEquity: number;
+  currentEquity: number;
+  dailyPnlUsd: number;
+  dailyLossPct: number;
+  dailyLossHalted: boolean;
+  dailyLossHaltReason: string | null;
+  currentUsedMarginUsd: number;
+  reservedPendingAndLeg2MarginUsd: number;
+  effectiveAvailableMarginUsd: number;
+  marginUtilizationPct: number;
+  autonomousOpenRiskUsd: number;
+  manualQuantifiableRiskUsd: number;
+  totalOpenRiskUsd: number;
+  totalOpenRiskPct: number;
+  unprotectedManualExposure: boolean;
+  unprotectedManualPositions: Array<{
+    dealId: string;
+    instrument: string;
+    direction: string;
+    size: number;
+    entryPrice: number;
+    reason: string;
+  }>;
+  nonGuaranteedStopNote: string;
+}
+
+export interface ManualOrderRequest {
+  epic: SymbolEpic;
+  direction: 'BUY' | 'SELL';
+  orderType: 'MARKET' | 'LIMIT';
+  size: number;
+  limitPrice?: number;
+  stopLoss?: number | null;
+  takeProfit?: number | null;
+  confirmed: boolean;
+  simulateOnly?: boolean;
+  idempotencyKey?: string;
+}
+
+export interface StagedChartTicket {
+  epic: SymbolEpic;
+  direction: 'BUY' | 'SELL';
+  orderType: 'MARKET' | 'LIMIT';
+  size: number;
+  entryPrice: number;
+  sl: number | null;
+  tp: number | null;
+  updatedAt: string;
+}
+
+export interface LogEntry {
+  id: string;
+  timestamp: string;
+  level: 'INFO' | 'WARN' | 'ERROR' | 'SUCCESS';
+  account: string;
+  epic: string;
+  message: string;
+}
+
+export interface RiskCalculationResult {
+  equity: number;
+  availableMargin: number;
+  leverage: number;
+  marginFactorPct?: number;
+  lotSize?: number;
+  riskPercent: number;
+  riskCash: number;
+  slDistance: number;
+  combinedRiskPerUnit?: number;
+  minLot2LegRiskUsd?: number;
+  epic: SymbolEpic;
+  minDealSize: number;
+  dealSizeIncrement: number;
+  lot1: number;
+  lot2: number;
+  totalContracts: number;
+  fundsRequired: number;
+  maxLoss: number;
+  marginUtilizationAfterPct?: number;
+  openRiskAfterPct?: number;
+  dailyLossHalted?: boolean;
+  unprotectedManualExposure?: boolean;
+  marginValid?: boolean;
+  reason?: string;
+}

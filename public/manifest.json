@@ -1,0 +1,18 @@
+{
+  "id": "youtra-multi-portfolio-bot",
+  "name": "Youtra Multi Portfolio Bot",
+  "short_name": "Youtra Bot",
+  "description": "Youtra Multi Portfolio Bot — Multi-portfolio algorithmic trading workspace for Capital.com.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#04070e",
+  "theme_color": "#050811",
+  "icons": [
+    {
+      "src": "/app-icon.jpg",
+      "sizes": "512x512",
+      "type": "image/jpeg",
+      "purpose": "any maskable"
+    }
+  ]
+}

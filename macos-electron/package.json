@@ -1,0 +1,70 @@
+{
+  "name": "youtra-multi-portfolio-bot-macos",
+  "productName": "Youtra Multi Portfolio Bot",
+  "version": "1.0.0",
+  "description": "Standalone Native macOS Trading Terminal for Youtra Multi Portfolio Bot",
+  "main": "main.cjs",
+  "author": "Sanjay Jaiswal",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "dist:dmg": "electron-builder --mac dmg zip --arm64 --x64"
+  },
+  "dependencies": {
+    "electron-serve": "^1.3.0"
+  },
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.sanjay.capitalrenkobot",
+    "productName": "Youtra Multi Portfolio Bot",
+    "copyright": "Private Personal Trading Application - Sanjay Jaiswal",
+    "mac": {
+      "category": "public.app-category.finance",
+      "icon": "icons/icon.png",
+      "darkModeSupport": true,
+      "hardenedRuntime": true,
+      "gatekeeperAssess": false,
+      "entitlements": "entitlements.mac.plist",
+      "entitlementsInherit": "entitlements.mac.plist",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": ["arm64", "x64"]
+        },
+        {
+          "target": "zip",
+          "arch": ["arm64", "x64"]
+        }
+      ]
+    },
+    "dmg": {
+      "title": "Youtra Multi Portfolio Bot 1.0.0",
+      "icon": "icons/icon.png",
+      "window": {
+        "width": 560,
+        "height": 400
+      },
+      "contents": [
+        {
+          "x": 140,
+          "y": 200
+        },
+        {
+          "x": 420,
+          "y": 200,
+          "type": "link",
+          "path": "/Applications"
+        }
+      ]
+    },
+    "files": [
+      "main.cjs",
+      "preload.cjs",
+      "app-dist/**/*",
+      "icons/**/*"
+    ]
+  }
+}

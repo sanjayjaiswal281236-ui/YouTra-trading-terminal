@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Youtra Multi Portfolio Bot</string>
+    <string name="title_activity_main">Youtra Multi Portfolio Bot</string>
+    <string name="package_name">com.sanjay.capitalrenkobot</string>
+    <string name="custom_url_scheme">com.sanjay.capitalrenkobot</string>
+</resources>

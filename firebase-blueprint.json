@@ -1,0 +1,393 @@
+{
+  "entities": {
+    "TerminalVaultRecord": {
+      "title": "TerminalVaultRecord",
+      "description": "Server-only encrypted broker credential vault and salted unlock passcode metadata. Never readable or writable by client SDKs.",
+      "type": "object",
+      "properties": {
+        "passcodeSalt": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 128,
+          "description": "Random hex salt for scrypt terminal unlock password verification."
+        },
+        "passcodeHash": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 256,
+          "description": "Derived scrypt password hash."
+        },
+        "brokerCreds": {
+          "type": "object",
+          "description": "AES-256-GCM encrypted Capital.com credential envelope (iv, tag, ciphertext, keyVersion). Encryption key is never stored here."
+        },
+        "preferredAccountId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Preferred Capital.com trading sub-account ID discovered after login."
+        },
+        "lastSuccessfulBrokerConnectionAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "ISO timestamp of most recent verified Capital.com connection."
+        },
+        "setupCompletedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "ISO timestamp when initial terminal setup finished."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "ISO timestamp of last vault update."
+        },
+        "updatedByRevision": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Cloud Run revision identifier that wrote the record."
+        },
+        "renkoCheckpoints": {
+          "type": "object",
+          "description": "Server-only canonical per-symbol and per-source (CAPITAL vs YAHOO) deterministic Renko checkpoints for cross-restart and multi-instance signal parity."
+        }
+      }
+    },
+    "TerminalSessionRecord": {
+      "title": "TerminalSessionRecord",
+      "description": "Shared multi-instance session and revocation record keyed by SHA-256 hash of the session token.",
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "pattern": "^sess_[a-f0-9]+$",
+          "maxLength": 64
+        },
+        "tokenHash": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$",
+          "maxLength": 64
+        },
+        "deviceId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "platform": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "createdAtMs": {
+          "type": "integer"
+        },
+        "expiresAtMs": {
+          "type": "integer"
+        },
+        "lastSeenAtMs": {
+          "type": "integer"
+        },
+        "revokedAtMs": {
+          "type": "integer"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "revoked", "expired"]
+        }
+      },
+      "required": [
+        "sessionId",
+        "tokenHash",
+        "deviceId",
+        "platform",
+        "createdAtMs",
+        "expiresAtMs",
+        "lastSeenAtMs",
+        "status"
+      ]
+    },
+    "TerminalAuthAttempt": {
+      "title": "TerminalAuthAttempt",
+      "description": "Shared multi-instance brute-force rate-limit counter per client IP hash.",
+      "type": "object",
+      "properties": {
+        "count": {
+          "type": "integer"
+        },
+        "windowStartMs": {
+          "type": "integer"
+        },
+        "lockedUntilMs": {
+          "type": "integer"
+        },
+        "updatedAtMs": {
+          "type": "integer"
+        }
+      },
+      "required": ["count", "windowStartMs", "lockedUntilMs", "updatedAtMs"]
+    },
+    "TerminalWorkerLeaseRecord": {
+      "title": "TerminalWorkerLeaseRecord",
+      "description": "Distributed singleton worker lease with monotonically increasing fencing token for multi-instance Cloud Run safety.",
+      "type": "object",
+      "properties": {
+        "workerId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "fencingToken": {
+          "type": "integer"
+        },
+        "leaseDurationMs": {
+          "type": "integer"
+        },
+        "acquiredAtMs": {
+          "type": "integer"
+        },
+        "renewedAtMs": {
+          "type": "integer"
+        },
+        "expiresAtMs": {
+          "type": "integer"
+        },
+        "releasedAtMs": {
+          "type": "integer"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "released", "expired"]
+        },
+        "revision": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "hostname": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "lastHeartbeatAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "inFlightMutatingRequests": {
+          "type": "integer"
+        },
+        "activeTransmissions": {
+          "type": "array",
+          "description": "Pre-send persisted ActiveTransmissionRecord entries tracking IN_FLIGHT, ORPHANED_RECONCILIATION_REQUIRED, and RECONCILED broker requests."
+        },
+        "crashRecoveryStatus": {
+          "type": "string",
+          "enum": ["CLEAN", "ORPHANED_IN_FLIGHT_DETECTED", "ORPHANED_RECONCILIATION_REQUIRED", "RECOVERED"]
+        },
+        "lastTelemetryDecrementError": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "workerId",
+        "fencingToken",
+        "leaseDurationMs",
+        "acquiredAtMs",
+        "renewedAtMs",
+        "expiresAtMs",
+        "status",
+        "revision",
+        "hostname",
+        "lastHeartbeatAt"
+      ]
+    },
+    "TerminalExecutionIntentRecord": {
+      "title": "TerminalExecutionIntentRecord",
+      "description": "Persistent execution intent tracker for broker order idempotency and restart reconciliation.",
+      "type": "object",
+      "properties": {
+        "intentId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "epic": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "waveId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "leg": {
+          "type": "string",
+          "enum": ["LEG1", "LEG2", "MANUAL"]
+        },
+        "direction": {
+          "type": "string",
+          "enum": ["BUY", "SELL"]
+        },
+        "intendedPrice": {
+          "type": "number"
+        },
+        "intendedSize": {
+          "type": "number"
+        },
+        "intendedOrderType": {
+          "type": "string",
+          "enum": ["LIMIT", "MARKET", "CANCEL", "CLOSE", "TP_MODIFY", "STOP_MODIFY", "STOP_TP_MODIFY"]
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "INTENDED",
+            "SUBMISSION_IN_PROGRESS",
+            "CONFIRMED",
+            "REJECTED",
+            "UNKNOWN_RECONCILIATION_REQUIRED",
+            "NO_EVIDENCE_OF_EXECUTION",
+            "MANUAL_REVIEW_REQUIRED",
+            "BLOCKED_OPERATOR_REVIEW"
+          ]
+        },
+        "fencingToken": {
+          "type": "integer"
+        },
+        "workerId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "brokerDealId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "brokerDealReference": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "preDispatchSnapshot": {
+          "type": "object",
+          "description": "Pre-dispatch broker /workingorders and /positions snapshot captured fail-closed before mutating fetch()."
+        },
+        "reconciliationStatus": {
+          "type": "string",
+          "enum": ["CONFIRMED", "NO_EVIDENCE_OF_EXECUTION", "MANUAL_REVIEW_REQUIRED"]
+        },
+        "reconciliationNotes": {
+          "type": "string"
+        },
+        "createdAtMs": {
+          "type": "integer"
+        },
+        "updatedAtMs": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "intentId",
+        "epic",
+        "waveId",
+        "leg",
+        "direction",
+        "intendedPrice",
+        "intendedSize",
+        "status",
+        "fencingToken",
+        "workerId",
+        "createdAtMs",
+        "updatedAtMs"
+      ]
+    },
+    "TerminalTradingStateRecord": {
+      "title": "TerminalTradingStateRecord",
+      "description": "YTA-03 authoritative durable trading state mirrored atomically to Firestore with fencing-token validation across container restarts.",
+      "type": "object",
+      "properties": {
+        "version": { "type": "integer" },
+        "waveStates": { "type": "object" },
+        "autoDealRegistry": { "type": "object" },
+        "consumedSignalKeys": { "type": "object" },
+        "firstCrossoverWaitSignalKey": { "type": "object" },
+        "completedWaveDir": { "type": "object" },
+        "modeVersions": { "type": "object" },
+        "intentLinks": { "type": "object" },
+        "reconciliationMetadata": { "type": "object" },
+        "workerId": { "type": "string", "maxLength": 128 },
+        "fencingToken": { "type": "integer" },
+        "revision": { "type": "string", "maxLength": 128 },
+        "updatedAtMs": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "version",
+        "waveStates",
+        "autoDealRegistry",
+        "consumedSignalKeys",
+        "firstCrossoverWaitSignalKey",
+        "completedWaveDir",
+        "modeVersions",
+        "intentLinks",
+        "workerId",
+        "fencingToken",
+        "updatedAtMs"
+      ]
+    },
+    "TerminalOperatorAuditLogRecord": {
+      "title": "TerminalOperatorAuditLogRecord",
+      "description": "Immutable operator authentication, validation, and recovery execution audit log.",
+      "type": "object",
+      "properties": {
+        "auditId": { "type": "string", "maxLength": 128 },
+        "endpoint": { "type": "string", "maxLength": 256 },
+        "action": { "type": "string", "maxLength": 128 },
+        "operatorId": { "type": "string", "maxLength": 128 },
+        "sessionId": { "type": "string" },
+        "outcome": {
+          "type": "string",
+          "enum": ["AUTHORIZED", "EXECUTED", "IDEMPOTENT_REPLAY", "DENIED_UNAUTHORIZED", "DENIED_VALIDATION", "FAILED"]
+        },
+        "reason": { "type": "string" },
+        "details": { "type": "object" },
+        "timestampMs": { "type": "integer" },
+        "timestampIso": { "type": "string", "format": "date-time" }
+      },
+      "required": ["auditId", "endpoint", "action", "operatorId", "outcome", "timestampMs", "timestampIso"]
+    }
+  },
+  "firestore": {
+    "/terminal_vault/{vaultId}": {
+      "schema": {
+        "$ref": "#/entities/TerminalVaultRecord"
+      },
+      "description": "Server-only encrypted broker credential vault. Client access strictly denied."
+    },
+    "/terminal_sessions/{tokenHash}": {
+      "schema": {
+        "$ref": "#/entities/TerminalSessionRecord"
+      },
+      "description": "Shared multi-instance active and revoked device session store. Client access strictly denied."
+    },
+    "/terminal_auth_attempts/{clientKey}": {
+      "schema": {
+        "$ref": "#/entities/TerminalAuthAttempt"
+      },
+      "description": "Shared multi-instance login lockout state. Client access strictly denied."
+    },
+    "/terminal_worker_lease/{leaseId}": {
+      "schema": {
+        "$ref": "#/entities/TerminalWorkerLeaseRecord"
+      },
+      "description": "Shared distributed worker singleton lease & fencing token store. Client access strictly denied."
+    },
+    "/terminal_execution_intents/{intentId}": {
+      "schema": {
+        "$ref": "#/entities/TerminalExecutionIntentRecord"
+      },
+      "description": "Shared execution intent and idempotency store. Client access strictly denied."
+    },
+    "/terminal_trading_state/{stateId}": {
+      "schema": {
+        "$ref": "#/entities/TerminalTradingStateRecord"
+      },
+      "description": "Server-only durable autonomous trading state (waveStates, autoDealRegistry, signal keys, intent links). Client access strictly denied."
+    },
+    "/terminal_operator_audit_logs/{auditId}": {
+      "schema": {
+        "$ref": "#/entities/TerminalOperatorAuditLogRecord"
+      },
+      "description": "Server-only operator recovery audit log. Client access strictly denied."
+    }
+  }
+}

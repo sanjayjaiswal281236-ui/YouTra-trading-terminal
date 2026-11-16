@@ -1,0 +1,113 @@
+# ==============================================================================
+# Capital.com LIVE Autonomous Multi-Portfolio Renko ATR Strategy Configuration
+# ==============================================================================
+
+log_level: "INFO"
+log_file: "capital_renko_bot.log"
+state_file: "bot_state.json"
+stop_file: "STOP"           # Creating an empty file named "STOP" pauses all new entries instantly
+
+# Telegram Instant Alerts (Optional: leave blank to disable)
+telegram:
+  token: "${TELEGRAM_BOT_TOKEN}"
+  chat_id: "${TELEGRAM_CHAT_ID}"
+
+# ==============================================================================
+# Risk Management Rules (Enforced Per Live Portfolio & Per Trade)
+# ==============================================================================
+risk_management:
+  # Lot sizing mode: "percent_risk" | "percent_capital" | "fixed"
+  lot_sizing_mode: "percent_risk"
+
+  # Risk percentage per trade (e.g. 1.0 = risk 1.0% of total live account equity per trade)
+  risk_per_trade_percent: 1.0
+
+  # Distribution of risk between the 2 lots:
+  lot1_risk_share: 0.5            # 50% risk to Lot 1 (Edge Breakout Stop entry)
+  lot2_risk_share: 0.5            # 50% risk to Lot 2 (50% Pullback Limit entry)
+
+  # Used if mode is "percent_capital"
+  capital_equity_percent: 2.0
+
+  # Institutional Circuit Breakers
+  max_risk_per_trade_percent: 2.5 # Hard ceiling: no single trade risks > 2.5% equity
+  max_daily_drawdown_percent: 4.0 # Circuit breaker: pauses portfolio if daily equity loss >= 4%
+  max_open_positions_per_acct: 6  # Maximum concurrent open deals per account
+  max_leverage_allowed: 500.0     # Hard ceiling on position notional / equity (500x)
+  require_hedging: true           # Enforces Hedging Mode on Capital.com Live
+
+# ==============================================================================
+# Global Strategy Defaults (Pine Script v6 Renko ATR Parameters)
+# ==============================================================================
+strategy:
+  atr_tf_min: 1380                # 23 hours (1380 min) + 1 hour remainder per 24h cycle
+  session_start_utc_hour: 22      # UTC hour 22:00
+  atr_len: 5                      # ATR Length (23h)
+  atr_div: 5.0                    # ATR Divisor (Brick size = ATR / 5.0)
+  round_tick: true
+  fallback_size: 10.0
+  tick: 0.01
+
+  # Renko brick sequence triggers
+  green_buy: 2                    # Green Bricks -> BUY
+  red_exit: 1                     # Red Bricks -> EXIT
+  red_sell: 2                     # Red Bricks -> SELL
+  green_cover: 1                  # Green Bricks -> COVER
+  enable_long: true
+  enable_short: true
+
+  # Supertrend & Brick Filters
+  use_high_low: true              # Use High/Low for Bricks
+  use_supertrend: true            # Use Supertrend Filter
+  exit_on_supertrend_flip: false  # Also Exit on Supertrend Flip
+  st_atr_len: 1                   # ST ATR Length
+  st_factor: 2.1                  # ST Factor
+
+  # 2-Lot execution
+  use_second: true                # Enable pullback entry (Lot 2)
+  tp1: 5                          # Lot 1 Take Profit at 5 bricks run
+  tp2: 0                          # Lot 2 Take Profit (0 = ride trend until exit signal)
+  bootstrap_days: 4               # Days of 1-minute historical data to build grid
+
+# ==============================================================================
+# Monitored Live Instruments (XAUUSD, US100, US30, ETHUSD, BTCUSD, USOIL)
+# ==============================================================================
+symbols:
+  "XAUUSD":                       # Gold Spot (XAU/USD)
+    tick: 0.01
+    fallback_size: 17.43
+  "US100":                        # Nasdaq 100 Index
+    tick: 0.1
+    fallback_size: 171.8
+  "US30":                         # Dow Jones 30 Index
+    tick: 0.1
+    fallback_size: 210.0
+  "ETHUSD":                       # Ethereum (ETH/USD)
+    tick: 0.01
+    fallback_size: 19.76
+  "BTCUSD":                       # Bitcoin (BTC/USD)
+    tick: 0.1
+    fallback_size: 446.96
+  "USOIL":                        # WTI Crude Oil (USOIL)
+    tick: 0.01
+    fallback_size: 0.79
+
+# ==============================================================================
+# LIVE Capital.com Portfolios (Run in ONE Process Simultaneously)
+# ==============================================================================
+accounts:
+  - name: "Primary Live Portfolio"
+    identifier: "${CAPITAL_IDENTIFIER}"
+    password: "${CAPITAL_PASSWORD}"
+    api_key: "${CAPITAL_API_KEY}"
+    symbols:
+      "XAUUSD": {}
+      "US100": {}
+      "US30": {}
+      "ETHUSD": {}
+      "BTCUSD": {}
+      "USOIL": {}
+    risk_management:
+      risk_per_trade_percent: 1.0
+      max_daily_drawdown_percent: 4.0
+      max_leverage_allowed: 500.0

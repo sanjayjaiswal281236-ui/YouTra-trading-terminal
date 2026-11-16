@@ -1,0 +1,52 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net: zero direct client access anywhere.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Server-only encrypted Capital.com credential vault & unlock passcode hash.
+    // Accessed strictly via server-side firebase-admin IAM credentials.
+    match /terminal_vault/{vaultId} {
+      allow read, write: if false;
+    }
+
+    // Server-only shared multi-instance session and revocation store.
+    // Accessed strictly via server-side firebase-admin IAM credentials.
+    match /terminal_sessions/{tokenHash} {
+      allow read, write: if false;
+    }
+
+    // Server-only shared multi-instance login lockout state.
+    // Accessed strictly via server-side firebase-admin IAM credentials.
+    match /terminal_auth_attempts/{clientKey} {
+      allow read, write: if false;
+    }
+
+    // Server-only distributed singleton worker lease & fencing token store.
+    // Accessed strictly via server-side firebase-admin IAM credentials.
+    match /terminal_worker_lease/{leaseId} {
+      allow read, write: if false;
+    }
+
+    // Server-only persistent execution intent store for broker idempotency.
+    // Accessed strictly via server-side firebase-admin IAM credentials.
+    match /terminal_execution_intents/{intentId} {
+      allow read, write: if false;
+    }
+
+    // Server-only durable autonomous trading state (waveStates, autoDealRegistry, signal keys, intent links).
+    // Accessed strictly via server-side firebase-admin IAM credentials (server Admin SDKs bypass client rules).
+    match /terminal_trading_state/{stateId} {
+      allow read, write: if false;
+    }
+
+    // Server-only immutable operator recovery authentication & execution audit log.
+    // Accessed strictly via server-side firebase-admin IAM credentials.
+    match /terminal_operator_audit_logs/{auditId} {
+      allow read, write: if false;
+    }
+  }
+}
