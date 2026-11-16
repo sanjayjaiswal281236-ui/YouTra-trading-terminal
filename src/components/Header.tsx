@@ -77,15 +77,14 @@ export const Header: React.FC<HeaderProps> = ({
   const primaryAccount = portfolios[0];
   const isConnected = Boolean(primaryAccount?.connected) && authStatus !== 'DISCONNECTED' && authStatus !== 'EXPIRED';
 
-  const connStatus: 'GREEN' | 'AMBER' | 'RED' = emergencyStop
-    ? 'RED'
-    : authStatus === 'DISCONNECTED' || authStatus === 'EXPIRED'
-    ? 'RED'
-    : authStatus === 'REFRESHING' || (connectionDegraded && portfolios.length > 0)
-    ? 'AMBER'
-    : isConnected
-    ? 'GREEN'
-    : 'RED';
+  const connStatus: 'GREEN' | 'AMBER' | 'RED' =
+    authStatus === 'DISCONNECTED' || authStatus === 'EXPIRED'
+      ? 'RED'
+      : authStatus === 'REFRESHING' || (connectionDegraded && portfolios.length > 0)
+      ? 'AMBER'
+      : isConnected
+      ? 'GREEN'
+      : 'RED';
 
   const symbolList = Object.values(symbols);
   const autoCount = symbolList.filter(s => s.config?.autoMode).length;
@@ -181,55 +180,27 @@ export const Header: React.FC<HeaderProps> = ({
   };
 
   return (
-    <header className={`sticky top-0 z-40 backdrop-blur-md transition-colors ${headerClass}`}>
-      <div className="w-full max-w-none px-2 sm:px-4 py-2 space-y-2">
-        {/* TOP ROW: App Identity + Capital.com Live Status + Right Navigation Tabs */}
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          {/* 1. Application Name & Custom Native Icon */}
-          <div className="flex items-center gap-3">
+    <header className={`shrink-0 z-40 backdrop-blur-md transition-colors border-b border-slate-800/90 ${headerClass}`}>
+      <div className="w-full max-w-none px-2 sm:px-3 py-1 space-y-1">
+        {/* HEADER ROW 1: App Logo & Name · Account Connection Status · Main Navigation · Settings & Account Controls */}
+        <div className="flex items-center justify-between gap-2 min-h-[34px]">
+          {/* Zone 1: Application Logo, Name & Account Connection Status */}
+          <div className="flex items-center gap-2 min-w-0 shrink-0">
             <img
               src="/app-icon.jpg"
               alt="Youtra Multi Portfolio Bot"
               onClick={() => setActiveTab('terminal')}
-              className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl shadow-md border border-emerald-400/40 shrink-0 cursor-pointer object-cover"
+              referrerPolicy="no-referrer"
+              className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg shadow border border-emerald-400/40 shrink-0 cursor-pointer object-cover"
             />
-            <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <span
-                  onClick={() => setActiveTab('terminal')}
-                  className={`font-extrabold text-sm sm:text-base tracking-tight cursor-pointer ${textPrimary}`}
-                >
-                  Youtra Multi Portfolio Bot
-                </span>
-                {onOpenNativeApps && (
-                  <button
-                    type="button"
-                    onClick={onOpenNativeApps}
-                    title="Download Private Native Applications for iPhone (IPA), iPad (IPA), Android (APK) & MacBook (DMG / .app)"
-                    className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-400/50 text-[10px] font-mono font-extrabold transition shadow-sm"
-                  >
-                    <Smartphone className="w-3 h-3 text-emerald-400" />
-                    <span>Native Apps (iPhone · iPad · APK · Mac DMG)</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={handleCopyLink}
-                  title="Copy 24x7 Multi-Device Cloud Endpoint"
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-400 border border-cyan-500/30 text-[10px] font-mono transition"
-                >
-                  <span className="hidden sm:inline">{currentUrl.replace(/^https?:\/\//, '').slice(0, 22)}</span>
-                  {copiedLink ? <Check className="w-2.5 h-2.5 text-emerald-500" /> : <Share2 className="w-2.5 h-2.5" />}
-                </button>
-              </div>
-              <p className={`text-[11px] hidden md:block ${textMuted}`}>
-                Confirmed-Candle Two-Leg Renko ATR Execution Engine · Broker-Authoritative Margin
-              </p>
-            </div>
-          </div>
+            <span
+              onClick={() => setActiveTab('terminal')}
+              className={`font-extrabold text-xs sm:text-sm tracking-tight cursor-pointer whitespace-nowrap truncate ${textPrimary}`}
+            >
+              Youtra Multi Portfolio Bot
+            </span>
 
-          {/* 2. Connected Capital.com Account Status Indicator */}
-          <div className="flex flex-wrap items-center gap-2">
+            {/* Connected Capital.com Account Status Badge */}
             <div
               title={
                 connStatus === 'GREEN'
@@ -238,7 +209,7 @@ export const Header: React.FC<HeaderProps> = ({
                   ? `Capital.com ${authStatus === 'REFRESHING' ? 'Refreshing Session' : 'Reconnecting / Syncing'}`
                   : `Capital.com ${authStatus}${lastAuthError ? `: ${lastAuthError}` : ''}`
               }
-              className={`flex items-center gap-1.5 px-3 py-1 rounded-xl font-mono text-[11px] font-extrabold border transition ${
+              className={`inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-0.5 rounded-lg font-mono text-[10px] sm:text-[11px] font-bold border transition whitespace-nowrap shrink-0 ${
                 connStatus === 'GREEN'
                   ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/40'
                   : connStatus === 'AMBER'
@@ -247,8 +218,10 @@ export const Header: React.FC<HeaderProps> = ({
               }`}
             >
               {renderStatusDot(connStatus)}
-              <span>
+              <span className="hidden md:inline">
                 CAPITAL.COM ({primaryAccount?.name || 'Sanjay Jaiswal (Live)'}):{' '}
+              </span>
+              <span>
                 {connStatus === 'GREEN'
                   ? 'CONNECTED'
                   : connStatus === 'AMBER'
@@ -256,14 +229,17 @@ export const Header: React.FC<HeaderProps> = ({
                     ? 'REFRESHING'
                     : 'RECONNECTING'
                   : authStatus === 'EXPIRED'
-                  ? 'SESSION EXPIRED'
+                  ? 'EXPIRED'
                   : 'OFFLINE'}
               </span>
             </div>
           </div>
 
-          {/* 3. Right Navigation Tabs + Compact Controls */}
-          <div className="flex flex-wrap items-center gap-1.5 ml-auto">
+          {/* Zone 2: Main Navigation Tabs (Scrollable horizontally on mobile, centered/aligned on desktop) */}
+          <nav
+            aria-label="Main Terminal Navigation"
+            className="flex items-center gap-1 overflow-x-auto no-scrollbar py-0.5"
+          >
             {navItems.map(item => {
               const isActive =
                 activeTab === item.id ||
@@ -273,7 +249,7 @@ export const Header: React.FC<HeaderProps> = ({
                   key={item.id}
                   type="button"
                   onClick={() => setActiveTab(item.id)}
-                  className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-bold transition whitespace-nowrap shrink-0 border ${
+                  className={`h-7 px-2 sm:px-2.5 rounded-lg text-[11px] font-bold flex items-center gap-1.5 transition whitespace-nowrap shrink-0 border touch-manipulation ${
                     isActive
                       ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/45 shadow-sm'
                       : `bg-[#0b101b]/90 ${textSecondary} border-slate-800 hover:${textPrimary} hover:border-slate-700`
@@ -283,7 +259,7 @@ export const Header: React.FC<HeaderProps> = ({
                   <span>{item.label}</span>
                   {item.badge !== undefined && item.badge > 0 && (
                     <span
-                      className={`text-[10px] font-mono px-1.5 py-0.2 rounded-md font-extrabold ${
+                      className={`text-[10px] font-mono px-1 rounded font-extrabold tabular-nums ${
                         isActive ? 'bg-emerald-500 text-slate-950' : 'bg-cyan-500/20 text-cyan-400'
                       }`}
                     >
@@ -293,25 +269,51 @@ export const Header: React.FC<HeaderProps> = ({
                 </button>
               );
             })}
+          </nav>
 
-            {/* Theme Selector */}
+          {/* Zone 3: Essential Account & App Controls */}
+          <div className="flex items-center gap-1 shrink-0">
+            {onOpenNativeApps && (
+              <button
+                type="button"
+                onClick={onOpenNativeApps}
+                title="Download Native Apps for iPhone (IPA), iPad (IPA), Android (APK) & Mac (DMG)"
+                className="hidden xl:inline-flex h-7 items-center gap-1 px-2 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-400/40 text-[10px] font-mono font-bold transition whitespace-nowrap"
+              >
+                <Smartphone className="w-3 h-3 text-emerald-400" />
+                <span>Native Apps</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={handleCopyLink}
+              title="Copy Cloud Endpoint URL"
+              className="hidden sm:inline-flex h-7 items-center gap-1 px-2 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-400 border border-cyan-500/30 text-[10px] font-mono transition whitespace-nowrap"
+            >
+              <span className="hidden 2xl:inline">{currentUrl.replace(/^https?:\/\//, '').slice(0, 18)}</span>
+              {copiedLink ? <Check className="w-3 h-3 text-emerald-400" /> : <Share2 className="w-3 h-3" />}
+            </button>
+
+            {/* Theme & Font Size Selector */}
             <div className="relative">
               <button
                 type="button"
                 onClick={() => setShowThemeMenu(!showThemeMenu)}
-                className={`flex items-center gap-1 px-2 py-1.5 rounded-xl text-xs font-mono font-bold transition ${insetClass}`}
+                className={`h-7 px-2 rounded-lg text-xs font-mono font-bold flex items-center gap-1 transition ${insetClass}`}
                 title="Theme & Font Size Selector"
+                aria-label="Theme and Typography"
               >
                 <Palette className="w-3.5 h-3.5 text-emerald-500" />
               </button>
 
               {showThemeMenu && (
                 <div
-                  className={`absolute right-0 mt-2 w-64 rounded-2xl p-3.5 z-50 border shadow-2xl space-y-3 ${
+                  className={`absolute right-0 mt-1.5 w-60 rounded-xl p-3 z-50 border shadow-2xl space-y-2.5 ${
                     isLight ? 'bg-white border-slate-300 text-slate-900' : 'bg-[#0b101b] border-slate-700 text-white'
                   }`}
                 >
-                  <div className="flex items-center justify-between border-b border-slate-700/40 pb-2">
+                  <div className="flex items-center justify-between border-b border-slate-700/40 pb-1.5">
                     <span className="text-xs font-extrabold">Theme &amp; Typography</span>
                     <button
                       type="button"
@@ -367,7 +369,8 @@ export const Header: React.FC<HeaderProps> = ({
                 type="button"
                 onClick={onLockSession}
                 title="Lock Terminal & Revoke Current Session"
-                className={`flex items-center gap-1 px-2 py-1.5 rounded-xl text-[11px] font-mono font-bold transition border ${
+                aria-label="Lock Terminal Session"
+                className={`h-7 px-2 rounded-lg text-[11px] font-mono font-bold flex items-center gap-1 transition border ${
                   isLight
                     ? 'bg-slate-200 hover:bg-slate-300 text-slate-800 border-slate-300'
                     : 'bg-slate-800/90 hover:bg-slate-700 text-slate-200 border-slate-700'
@@ -379,11 +382,11 @@ export const Header: React.FC<HeaderProps> = ({
           </div>
         </div>
 
-        {/* 7-CARD ACCOUNT METRICS STRIP (Account Balance, Equity, Available Margin, Open Positions, Pending Orders, Realized P&L, Unrealized P&L) */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2 font-mono">
+        {/* HEADER ROW 2: COMPACT 7-METRIC ACCOUNT SUMMARY STRIP (Single-row grid on desktop, horizontal scroller on tablet/mobile) */}
+        <div className="flex lg:grid lg:grid-cols-7 gap-1.5 overflow-x-auto no-scrollbar font-mono">
           {/* 1. Account Balance */}
           <div
-            className={`px-3 py-2 rounded-xl border border-slate-800/90 bg-[#0b101b]/90 transition-colors ${
+            className={`min-w-[124px] lg:min-w-0 px-2.5 py-1 rounded-lg border border-slate-800/90 bg-[#0b101b]/90 flex items-center justify-between gap-2 shrink-0 transition-colors ${
               animBalance.flash === 'up'
                 ? 'animate-flash-up'
                 : animBalance.flash === 'down'
@@ -391,15 +394,15 @@ export const Header: React.FC<HeaderProps> = ({
                 : ''
             }`}
           >
-            <div className="text-[10px] uppercase text-slate-400">ACCOUNT BALANCE</div>
-            <div className="text-sm sm:text-base font-extrabold text-white tabular-nums mt-0.5">
+            <span className="text-[9px] uppercase text-slate-400 whitespace-nowrap">Balance</span>
+            <span className="text-xs sm:text-[13px] font-extrabold text-white tabular-nums whitespace-nowrap">
               ${animBalance.displayValue.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-            </div>
+            </span>
           </div>
 
           {/* 2. Equity */}
           <div
-            className={`px-3 py-2 rounded-xl border border-slate-800/90 bg-[#0b101b]/90 transition-colors ${
+            className={`min-w-[124px] lg:min-w-0 px-2.5 py-1 rounded-lg border border-slate-800/90 bg-[#0b101b]/90 flex items-center justify-between gap-2 shrink-0 transition-colors ${
               animEquity.flash === 'up'
                 ? 'animate-flash-up'
                 : animEquity.flash === 'down'
@@ -407,15 +410,15 @@ export const Header: React.FC<HeaderProps> = ({
                 : ''
             }`}
           >
-            <div className="text-[10px] uppercase text-slate-400">EQUITY</div>
-            <div className="text-sm sm:text-base font-extrabold text-white tabular-nums mt-0.5">
+            <span className="text-[9px] uppercase text-slate-400 whitespace-nowrap">Equity</span>
+            <span className="text-xs sm:text-[13px] font-extrabold text-white tabular-nums whitespace-nowrap">
               ${animEquity.displayValue.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-            </div>
+            </span>
           </div>
 
           {/* 3. Available Margin */}
           <div
-            className={`px-3 py-2 rounded-xl border border-slate-800/90 bg-[#0b101b]/90 transition-colors ${
+            className={`min-w-[132px] lg:min-w-0 px-2.5 py-1 rounded-lg border border-slate-800/90 bg-[#0b101b]/90 flex items-center justify-between gap-2 shrink-0 transition-colors ${
               animMargin.flash === 'up'
                 ? 'animate-flash-up'
                 : animMargin.flash === 'down'
@@ -423,55 +426,55 @@ export const Header: React.FC<HeaderProps> = ({
                 : ''
             }`}
           >
-            <div className="text-[10px] uppercase text-slate-400">AVAILABLE MARGIN</div>
-            <div className="text-sm sm:text-base font-extrabold text-cyan-400 tabular-nums mt-0.5">
+            <span className="text-[9px] uppercase text-slate-400 whitespace-nowrap">Avail Margin</span>
+            <span className="text-xs sm:text-[13px] font-extrabold text-cyan-400 tabular-nums whitespace-nowrap">
               ${animMargin.displayValue.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-            </div>
+            </span>
           </div>
 
           {/* 4. Open Positions */}
           <div
             onClick={() => setActiveTab('positions')}
-            className="px-3 py-2 rounded-xl border border-slate-800/90 bg-[#0b101b]/90 cursor-pointer hover:border-emerald-500/50 transition"
+            className="min-w-[122px] lg:min-w-0 px-2.5 py-1 rounded-lg border border-slate-800/90 bg-[#0b101b]/90 flex items-center justify-between gap-2 shrink-0 cursor-pointer hover:border-emerald-500/50 transition"
           >
-            <div className="text-[10px] uppercase text-slate-400 flex items-center justify-between">
-              <span>OPEN POSITIONS</span>
-              <ArrowUpRight className="w-3 h-3" />
-            </div>
-            <div className="text-sm sm:text-base font-extrabold text-white tabular-nums mt-0.5">
+            <span className="text-[9px] uppercase text-slate-400 flex items-center gap-0.5 whitespace-nowrap">
+              <span>Positions</span>
+              <ArrowUpRight className="w-2.5 h-2.5" />
+            </span>
+            <span className="text-xs sm:text-[13px] font-extrabold text-white tabular-nums whitespace-nowrap">
               {openPositions.length} Active
-            </div>
+            </span>
           </div>
 
           {/* 5. Pending Orders */}
           <div
             onClick={() => setActiveTab('orders')}
-            className="px-3 py-2 rounded-xl border border-slate-800/90 bg-[#0b101b]/90 cursor-pointer hover:border-cyan-500/50 transition"
+            className="min-w-[122px] lg:min-w-0 px-2.5 py-1 rounded-lg border border-slate-800/90 bg-[#0b101b]/90 flex items-center justify-between gap-2 shrink-0 cursor-pointer hover:border-cyan-500/50 transition"
           >
-            <div className="text-[10px] uppercase text-slate-400 flex items-center justify-between">
-              <span>PENDING ORDERS</span>
-              <ArrowUpRight className="w-3 h-3" />
-            </div>
-            <div className="text-sm sm:text-base font-extrabold text-cyan-400 tabular-nums mt-0.5">
+            <span className="text-[9px] uppercase text-slate-400 flex items-center gap-0.5 whitespace-nowrap">
+              <span>Orders</span>
+              <ArrowUpRight className="w-2.5 h-2.5" />
+            </span>
+            <span className="text-xs sm:text-[13px] font-extrabold text-cyan-400 tabular-nums whitespace-nowrap">
               {pendingOrders.length} Working
-            </div>
+            </span>
           </div>
 
           {/* 6. Realized P&L */}
-          <div className="px-3 py-2 rounded-xl border border-slate-800/90 bg-[#0b101b]/90">
-            <div className="text-[10px] uppercase text-slate-400">REALIZED P&amp;L</div>
-            <div
-              className={`text-sm sm:text-base font-extrabold tabular-nums mt-0.5 ${
+          <div className="min-w-[124px] lg:min-w-0 px-2.5 py-1 rounded-lg border border-slate-800/90 bg-[#0b101b]/90 flex items-center justify-between gap-2 shrink-0">
+            <span className="text-[9px] uppercase text-slate-400 whitespace-nowrap">Realized P&amp;L</span>
+            <span
+              className={`text-xs sm:text-[13px] font-extrabold tabular-nums whitespace-nowrap ${
                 rawRealizedPnl >= 0 ? 'text-emerald-400' : 'text-rose-400'
               }`}
             >
               {rawRealizedPnl >= 0 ? '+' : '-'}${Math.abs(rawRealizedPnl).toFixed(2)}
-            </div>
+            </span>
           </div>
 
           {/* 7. Unrealized P&L */}
           <div
-            className={`px-3 py-2 rounded-xl border border-slate-800/90 bg-[#0b101b]/90 col-span-2 sm:col-span-1 transition-colors ${
+            className={`min-w-[128px] lg:min-w-0 px-2.5 py-1 rounded-lg border border-slate-800/90 bg-[#0b101b]/90 flex items-center justify-between gap-2 shrink-0 transition-colors ${
               animUnrealized.flash === 'up'
                 ? 'animate-flash-up'
                 : animUnrealized.flash === 'down'
@@ -479,14 +482,14 @@ export const Header: React.FC<HeaderProps> = ({
                 : ''
             }`}
           >
-            <div className="text-[10px] uppercase text-slate-400">UNREALIZED P&amp;L</div>
-            <div
-              className={`text-sm sm:text-base font-extrabold tabular-nums mt-0.5 ${
+            <span className="text-[9px] uppercase text-slate-400 whitespace-nowrap">Unrealized P&amp;L</span>
+            <span
+              className={`text-xs sm:text-[13px] font-extrabold tabular-nums whitespace-nowrap ${
                 animUnrealized.displayValue >= 0 ? 'text-emerald-400' : 'text-rose-400'
               }`}
             >
               {animUnrealized.displayValue >= 0 ? '+' : '-'}${Math.abs(animUnrealized.displayValue).toFixed(2)}
-            </div>
+            </span>
           </div>
         </div>
       </div>

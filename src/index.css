@@ -449,3 +449,14 @@ html[data-reduced-motion="true"] ::after {
   padding-right: env(safe-area-inset-right, 0px);
 }
 
+.h-terminal-viewport {
+  height: 100vh;
+  height: 100dvh;
+}
+
+.min-h-terminal-viewport {
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+
+

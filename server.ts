@@ -547,18 +547,26 @@ app.get('/api/setup/status', async (req: Request, res: Response) => {
     lastSuccessfulBrokerConnectionAt?: string | null;
     brokerCreds?: any;
   } = {};
-  let effectiveCredSource: 'environment' | 'firestore_encrypted_vault' | 'not_configured' | 'locked_unavailable' =
-    'locked_unavailable';
+  let effectiveCredSource:
+    | 'environment'
+    | 'firestore_encrypted_vault'
+    | 'ephemeral_preview_memory'
+    | 'not_configured'
+    | 'locked_unavailable' = 'locked_unavailable';
   let decryptionErrorCode: string | null = null;
+  let ephemeralPreviewSessionExpiresAt: string | null = null;
 
   if (readiness.firestore.available) {
     const vRes = await securityStore.readVault();
     if (vRes.ok) {
       vaultData = vRes.data;
     }
-    const eff = await securityStore.getEffectiveBrokerCreds();
-    effectiveCredSource = eff.source;
-    decryptionErrorCode = eff.errorCode || null;
+  }
+  const eff = await securityStore.getEffectiveBrokerCreds();
+  effectiveCredSource = eff.source;
+  decryptionErrorCode = eff.errorCode || null;
+  if (eff.source === 'ephemeral_preview_memory' && eff.expiresAtMs) {
+    ephemeralPreviewSessionExpiresAt = new Date(eff.expiresAtMs).toISOString();
   }
 
   const isCloudRun = runtimeIdentity.isCloudRun;
@@ -581,7 +589,7 @@ app.get('/api/setup/status', async (req: Request, res: Response) => {
     needsSetup: readiness.ready && !setupCheck.completed,
     productionStorageReady: isDevPreview ? true : readiness.ready,
     terminalLockedFailClosed: isDevPreview ? false : !readiness.ready,
-    persistenceMode: 'firestore',
+    persistenceMode: eff.source === 'ephemeral_preview_memory' ? 'ephemeral_preview_memory' : 'firestore',
     firestoreAvailable: readiness.firestore.available,
     firestoreProjectId: readiness.firestore.projectId,
     firestoreDatabaseId: readiness.firestore.databaseId,
@@ -608,15 +616,21 @@ app.get('/api/setup/status', async (req: Request, res: Response) => {
     passcodeConfigured: Boolean(vaultData.passcodeSalt && vaultData.passcodeHash),
     serverSecurityProtected: readiness.ready,
     credentialConfiguration:
-      effectiveCredSource === 'firestore_encrypted_vault' || effectiveCredSource === 'environment'
+      effectiveCredSource === 'firestore_encrypted_vault' ||
+      effectiveCredSource === 'environment' ||
+      effectiveCredSource === 'ephemeral_preview_memory'
         ? 'complete'
         : 'incomplete',
     credentialSource: effectiveCredSource,
-    brokerConnected: readiness.ready && authStatus === 'CONNECTED' && Boolean(p0?.connected),
+    ephemeralPreviewSessionExpiresAt,
+    brokerConnected:
+      (readiness.ready || effectiveCredSource === 'ephemeral_preview_memory' || effectiveCredSource === 'environment') &&
+      authStatus === 'CONNECTED' &&
+      Boolean(p0?.connected),
     backendEngineRunning: !emergencyStop,
     globalPaused,
     terminalLoginActive: isDevPreview ? true : terminalLoginActive,
-    terminalSessionExpiresAt,
+    terminalSessionExpiresAt: terminalSessionExpiresAt || ephemeralPreviewSessionExpiresAt,
     sessionTtlMinutes: Math.max(1, Math.round(DEFAULT_SESSION_TTL_MS / 60000)),
     lastSuccessfulBrokerConnectionAt:
       vaultData.lastSuccessfulBrokerConnectionAt || lastBrokerReconciliationAt || null,
@@ -3201,52 +3215,61 @@ async function persistRenkoCheckpointsToVault(): Promise<void> {
 
 async function hydrateBrokerCredsFromVault(): Promise<void> {
   try {
-    const readiness = await securityStore.isProductionStorageReady(true);
-    if (!readiness.ready) {
-      authStatus = 'DISCONNECTED';
-      if (portfolios[0]) portfolios[0].connected = false;
-      return;
-    }
-    const creds = await securityStore.getEffectiveBrokerCreds();
-    const vRes = await securityStore.readVault();
-    if (vRes.ok && vRes.data.renkoCheckpoints && typeof vRes.data.renkoCheckpoints === 'object') {
-      const validEpics: SymbolEpic[] = ['XAUUSD', 'US100', 'ETHUSD', 'BTCUSD', 'USOIL'];
-      let mergedAny = false;
-      for (const ep of validEpics) {
-        const vaultEpMap = vRes.data.renkoCheckpoints[ep];
-        if (!vaultEpMap || typeof vaultEpMap !== 'object') continue;
-        for (const src of ['CAPITAL', 'YAHOO'] as RenkoDataSourceKey[]) {
-          const vCp = vaultEpMap[src];
-          const localCp = renkoCheckpoints[ep]?.[src];
-          if (
-            vCp &&
-            vCp.version === 1 &&
-            vCp.epic === ep &&
-            vCp.source === src &&
-            typeof vCp.brickSize === 'number' &&
-            vCp.brickSize > 0 &&
-            typeof vCp.checkpointTs === 'number' &&
-            (!localCp || vCp.checkpointTs > localCp.checkpointTs)
-          ) {
-            renkoCheckpoints[ep] = { ...renkoCheckpoints[ep], [src]: vCp };
-            mergedAny = true;
+    const [readiness, creds] = await Promise.all([
+      securityStore.isProductionStorageReady(true),
+      securityStore.getEffectiveBrokerCreds(),
+    ]);
+
+    if (readiness.firestore.available) {
+      const vRes = await securityStore.readVault();
+      if (vRes.ok && vRes.data.renkoCheckpoints && typeof vRes.data.renkoCheckpoints === 'object') {
+        const validEpics: SymbolEpic[] = ['XAUUSD', 'US100', 'ETHUSD', 'BTCUSD', 'USOIL'];
+        let mergedAny = false;
+        for (const ep of validEpics) {
+          const vaultEpMap = vRes.data.renkoCheckpoints[ep];
+          if (!vaultEpMap || typeof vaultEpMap !== 'object') continue;
+          for (const src of ['CAPITAL', 'YAHOO'] as RenkoDataSourceKey[]) {
+            const vCp = vaultEpMap[src];
+            const localCp = renkoCheckpoints[ep]?.[src];
+            if (
+              vCp &&
+              vCp.version === 1 &&
+              vCp.epic === ep &&
+              vCp.source === src &&
+              typeof vCp.brickSize === 'number' &&
+              vCp.brickSize > 0 &&
+              typeof vCp.checkpointTs === 'number' &&
+              (!localCp || vCp.checkpointTs > localCp.checkpointTs)
+            ) {
+              renkoCheckpoints[ep] = { ...renkoCheckpoints[ep], [src]: vCp };
+              mergedAny = true;
+            }
           }
         }
-      }
-      if (mergedAny) {
-        savePersistentState();
+        if (mergedAny) {
+          savePersistentState();
+        }
       }
     }
+
     if (
-      (creds.source === 'firestore_encrypted_vault' || creds.source === 'environment') &&
+      (creds.source === 'firestore_encrypted_vault' ||
+        creds.source === 'environment' ||
+        creds.source === 'ephemeral_preview_memory') &&
       portfolios[0]
     ) {
       portfolios[0].identifier = creds.identifier;
       portfolios[0].password = creds.password;
       portfolios[0].apiKey = creds.apiKey;
-      if (vRes.ok && vRes.data.preferredAccountId && !portfolios[0].accountId) {
-        portfolios[0].accountId = vRes.data.preferredAccountId;
+      if (creds.preferredAccountId && !portfolios[0].accountId) {
+        portfolios[0].accountId = creds.preferredAccountId;
       }
+      return;
+    }
+
+    if (!readiness.ready && creds.source !== 'environment' && creds.source !== 'ephemeral_preview_memory') {
+      authStatus = 'DISCONNECTED';
+      if (portfolios[0]) portfolios[0].connected = false;
     }
   } catch (err) {
     console.warn('Firestore vault hydration paused (fail-closed):', err);
@@ -10142,6 +10165,7 @@ export async function initiateGracefulShutdown(options?: {
   }
   isShuttingDown = true;
   stopTradingWorkerBackgroundLoops();
+  stopReadOnlyMarketDataLoop();
 
   const gracePeriodMs = Math.max(0, options?.gracePeriodMs ?? 18000);
   shutdownInProgressPromise = (async () => {
@@ -10334,12 +10358,720 @@ export function stopTradingWorkerBackgroundLoops(): void {
   }
 }
 
+// ============================================================================
+// INDEPENDENT READ-ONLY CAPITAL.COM MARKET-DATA SERVICE
+// Strictly separated from the autonomous trading worker, worker lease,
+// deployment authority, emergencyStop, and globalPaused.
+// Physically incapable of submitting, modifying, or cancelling broker orders.
+// ============================================================================
+
+export const LIVE_QUOTE_STALE_THRESHOLD_MS = 45_000;
+const verifiedLiveCapitalAccountIds = new Set<string>(['199818912450303172']);
+let readOnlyTransportAllowedCount = 0;
+let readOnlyTransportBlockedCount = 0;
+
+export function getReadOnlyTransportAuditStats() {
+  return {
+    allowedRequests: readOnlyTransportAllowedCount,
+    blockedRequests: readOnlyTransportBlockedCount,
+    verifiedLiveAccountIds: Array.from(verifiedLiveCapitalAccountIds),
+  };
+}
+
+export function registerVerifiedLiveCapitalAccountId(accountId: string, accountType?: string): boolean {
+  const trimmed = String(accountId || '').trim();
+  if (!trimmed) return false;
+  const normType = String(accountType || '').toUpperCase();
+  if (normType === 'DEMO') {
+    return false;
+  }
+  verifiedLiveCapitalAccountIds.add(trimmed);
+  return true;
+}
+
+/**
+ * Strictly read-only Capital.com REST transport wrapper.
+ * Permits ONLY:
+ *   - POST /session (session authentication)
+ *   - PUT /session (exclusively for switching to a verified LIVE account context)
+ *   - GET /accounts
+ *   - GET /markets
+ *   - GET /prices/{epic}
+ * Explicitly blocks GET/POST/PUT/DELETE on /positions, /workingorders, and all other endpoints.
+ */
+export async function readOnlyCapitalFetch(
+  acct: LivePortfolio,
+  endpoint: string,
+  init: RequestInit = {},
+  options: { timeoutMs?: number; skipAuthRetry?: boolean } = {}
+): Promise<CapitalFetchResult> {
+  const base = 'https://api-capital.backend-capital.com/api/v1';
+  const method = (init.method || 'GET').toUpperCase();
+  const normalizedEndpoint = String(endpoint || '').trim();
+
+  // Enforce strict Section 3 allowlist at the transport boundary before any network I/O
+  const isPostSession = method === 'POST' && normalizedEndpoint === '/session';
+  const isPutSession = method === 'PUT' && normalizedEndpoint === '/session';
+  const isGetAccounts = method === 'GET' && normalizedEndpoint === '/accounts';
+  const isGetMarkets = method === 'GET' && /^\/markets(\?.*)?$/.test(normalizedEndpoint);
+  const isGetPrices = method === 'GET' && /^\/prices\/[A-Za-z0-9_.-]+(\?.*)?$/.test(normalizedEndpoint);
+
+  if (!isPostSession && !isPutSession && !isGetAccounts && !isGetMarkets && !isGetPrices) {
+    readOnlyTransportBlockedCount++;
+    throw new Error(
+      `READ_ONLY_TRANSPORT_BLOCKED: Operation ${method} ${normalizedEndpoint} is strictly prohibited by ReadOnlyCapitalMarketDataService.`
+    );
+  }
+
+  if (isPutSession) {
+    let targetAccountId = '';
+    try {
+      const parsedBody = typeof init.body === 'string' ? JSON.parse(init.body) : {};
+      targetAccountId = String(parsedBody?.accountId || '').trim();
+    } catch {
+      targetAccountId = '';
+    }
+    if (!targetAccountId || !verifiedLiveCapitalAccountIds.has(targetAccountId)) {
+      readOnlyTransportBlockedCount++;
+      throw new Error(
+        `READ_ONLY_TRANSPORT_BLOCKED: PUT /session is permitted exclusively for a verified LIVE account context (rejected accountId=${targetAccountId || 'empty'}).`
+      );
+    }
+  }
+
+  readOnlyTransportAllowedCount++;
+  const reqTimeoutMs = Math.min(options.timeoutMs ?? 10000, 12000);
+
+  const executeHttp = async (): Promise<{ res?: globalThis.Response; timedOut?: boolean; errMsg?: string }> => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), reqTimeoutMs);
+    try {
+      const headers: Record<string, string> = {
+        'X-CAP-API-KEY': acct.apiKey || '',
+        ...(acct.cst ? { CST: acct.cst } : {}),
+        ...(acct.securityToken ? { 'X-SECURITY-TOKEN': acct.securityToken } : {}),
+        ...(init.headers as Record<string, string> | undefined),
+      };
+      if (init.body && !headers['Content-Type']) {
+        headers['Content-Type'] = 'application/json';
+      }
+
+      if (mockTransportHook && process.env.NODE_ENV !== 'production') {
+        mockTransportRequestCounter++;
+        const mockRes = await mockTransportHook({
+          endpoint: normalizedEndpoint,
+          method,
+          body: init.body,
+          headers,
+        });
+        if (mockRes) {
+          const fakeResponse = {
+            ok: mockRes.ok,
+            status: mockRes.status,
+            json: async () => mockRes.data,
+            text: async () => (typeof mockRes.data === 'string' ? mockRes.data : JSON.stringify(mockRes.data)),
+            headers: new Headers(mockRes.headers || {}),
+          } as unknown as globalThis.Response;
+          return { res: fakeResponse };
+        }
+      }
+
+      mockTransportRequestCounter++;
+      const res = await fetch(`${base}${normalizedEndpoint}`, {
+        ...init,
+        method,
+        headers,
+        signal: controller.signal,
+      });
+      return { res };
+    } catch (err: any) {
+      if (err?.name === 'AbortError') {
+        return { timedOut: true, errMsg: 'Read-only request timeout' };
+      }
+      return { errMsg: err?.message || 'Read-only network error' };
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  const firstAttempt = await executeHttp();
+  if (firstAttempt.timedOut || !firstAttempt.res) {
+    return {
+      ok: false,
+      status: firstAttempt.timedOut ? 408 : 503,
+      data: null,
+      timedOut: firstAttempt.timedOut,
+      error: firstAttempt.errMsg,
+    };
+  }
+
+  let res = firstAttempt.res;
+  if (res.status === 401 && !isPostSession && !options.skipAuthRetry) {
+    const refreshed = await readOnlyCapitalMarketDataService.ensureReadOnlySession(acct, true);
+    if (refreshed) {
+      const retryAttempt = await executeHttp();
+      if (retryAttempt.res) {
+        res = retryAttempt.res;
+      }
+    } else {
+      return { ok: false, status: 401, data: null, authFailed: true, error: lastAuthError || 'Session expired' };
+    }
+  }
+
+  let data: any = null;
+  try {
+    data = await res.json();
+  } catch {
+    data = null;
+  }
+
+  // Expose CST and X-SECURITY-TOKEN headers ONLY inside server-side POST /session handling (never sent to frontend)
+  if (isPostSession && res.ok) {
+    const cst = res.headers.get('CST') || '';
+    const securityToken = res.headers.get('X-SECURITY-TOKEN') || '';
+    data = { ...(data || {}), _sessionHeaders: { cst, securityToken } };
+  }
+
+  return {
+    ok: res.ok,
+    status: res.status,
+    data,
+    error: !res.ok ? data?.errorCode || data?.errorMessage || `HTTP ${res.status}` : undefined,
+  };
+}
+
+export class ReadOnlyCapitalMarketDataService {
+  private intervalId: NodeJS.Timeout | null = null;
+  private syncInFlight: boolean = false;
+  private sessionRefreshPromise: Promise<boolean> | null = null;
+  private rateLimitBackoffUntilMs: number = 0;
+  private lastAccountBalanceSyncMs: number = 0;
+  private lastSuccessfulQuotePollAt: string | null = null;
+
+  public isRunning(): boolean {
+    return this.intervalId !== null;
+  }
+
+  public getStatus() {
+    return {
+      running: this.isRunning(),
+      syncInFlight: this.syncInFlight,
+      rateLimitBackoffUntilMs: this.rateLimitBackoffUntilMs,
+      lastSuccessfulQuotePollAt: this.lastSuccessfulQuotePollAt,
+      transportAudit: getReadOnlyTransportAuditStats(),
+    };
+  }
+
+  /**
+   * Hydrates credentials from PersistentSecurityStore (Firestore vault, env, or temporary preview RAM session).
+   * Automatically clears credentials from memory if the temporary preview session has expired.
+   */
+  public async hydrateReadOnlyCredentials(acct: LivePortfolio): Promise<{
+    ready: boolean;
+    source: string;
+  }> {
+    const eff = await securityStore.getEffectiveBrokerCreds();
+    if (
+      eff.source === 'firestore_encrypted_vault' ||
+      eff.source === 'environment' ||
+      eff.source === 'ephemeral_preview_memory'
+    ) {
+      acct.identifier = eff.identifier;
+      acct.password = eff.password;
+      acct.apiKey = eff.apiKey;
+      if (eff.preferredAccountId && !acct.accountId) {
+        acct.accountId = eff.preferredAccountId;
+      }
+      return { ready: true, source: eff.source };
+    }
+
+    // No valid credentials or temporary preview session expired: wipe in-memory secrets immediately
+    if (acct.identifier || acct.password || acct.apiKey || acct.cst || acct.securityToken) {
+      acct.identifier = '';
+      acct.password = '';
+      acct.apiKey = '';
+      acct.cst = '';
+      acct.securityToken = '';
+      acct.connected = false;
+      authStatus = 'DISCONNECTED';
+    }
+    return { ready: false, source: eff.source };
+  }
+
+  /**
+   * Establishes a read-only Capital.com session and verifies LIVE account identity via GET /accounts
+   * before switching session context via PUT /session.
+   */
+  public async ensureReadOnlySession(acct: LivePortfolio, forceRefresh = false): Promise<boolean> {
+    const credState = await this.hydrateReadOnlyCredentials(acct);
+    if (!credState.ready || !acct.apiKey || !acct.identifier || !acct.password) {
+      authStatus = 'DISCONNECTED';
+      acct.connected = false;
+      return false;
+    }
+
+    if (!forceRefresh && acct.cst && acct.securityToken && authStatus === 'CONNECTED') {
+      return true;
+    }
+    if (this.sessionRefreshPromise) {
+      return this.sessionRefreshPromise;
+    }
+
+    this.sessionRefreshPromise = (async () => {
+      authStatus = 'REFRESHING';
+      try {
+        const postRes = await readOnlyCapitalFetch(
+          acct,
+          '/session',
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              identifier: acct.identifier!.trim(),
+              password: acct.password,
+              encryptedPassword: false,
+            }),
+          },
+          { skipAuthRetry: true }
+        );
+
+        if (postRes.status === 429) {
+          this.rateLimitBackoffUntilMs = Date.now() + 15_000;
+        }
+        if (!postRes.ok || !postRes.data) {
+          authStatus = 'EXPIRED';
+          lastAuthError = postRes.error || `HTTP ${postRes.status}`;
+          acct.connected = false;
+          return false;
+        }
+
+        const cst = postRes.data?._sessionHeaders?.cst || '';
+        const tok = postRes.data?._sessionHeaders?.securityToken || '';
+        if (!cst || !tok) {
+          authStatus = 'EXPIRED';
+          lastAuthError = 'Missing CST or X-SECURITY-TOKEN header';
+          acct.connected = false;
+          return false;
+        }
+
+        acct.cst = cst;
+        acct.securityToken = tok;
+
+        // Verify LIVE account identity via GET /accounts before any PUT /session call
+        const acctRes = await readOnlyCapitalFetch(acct, '/accounts', { method: 'GET' }, { skipAuthRetry: true });
+        let targetLiveAccountId = String(acct.accountId || postRes.data?.currentAccountId || '').trim();
+
+        if (acctRes.ok && Array.isArray(acctRes.data?.accounts)) {
+          const liveAccounts = acctRes.data.accounts.filter(
+            (a: any) => String(a?.accountType || '').toUpperCase() !== 'DEMO'
+          );
+          for (const la of liveAccounts) {
+            if (la?.accountId) {
+              registerVerifiedLiveCapitalAccountId(String(la.accountId), la.accountType);
+            }
+          }
+          const matchedPreferred = liveAccounts.find((a: any) => String(a.accountId) === targetLiveAccountId);
+          const chosenLive = matchedPreferred || liveAccounts[0] || null;
+          if (!chosenLive) {
+            authStatus = 'DISCONNECTED';
+            lastAuthError = 'No verified LIVE Capital.com account found on this profile.';
+            acct.connected = false;
+            return false;
+          }
+          targetLiveAccountId = String(chosenLive.accountId);
+          acct.accountId = targetLiveAccountId;
+        }
+
+        if (
+          targetLiveAccountId &&
+          postRes.data?.currentAccountId &&
+          String(postRes.data.currentAccountId) !== targetLiveAccountId &&
+          verifiedLiveCapitalAccountIds.has(targetLiveAccountId)
+        ) {
+          await readOnlyCapitalFetch(
+            acct,
+            '/session',
+            {
+              method: 'PUT',
+              body: JSON.stringify({ accountId: targetLiveAccountId }),
+            },
+            { skipAuthRetry: true }
+          );
+        }
+
+        authStatus = 'CONNECTED';
+        lastAuthError = null;
+        acct.connected = true;
+        savePersistentState();
+        return true;
+      } catch (err: any) {
+        authStatus = 'EXPIRED';
+        lastAuthError = err?.message || 'Read-only session error';
+        acct.connected = false;
+        return false;
+      } finally {
+        this.sessionRefreshPromise = null;
+      }
+    })();
+
+    return this.sessionRefreshPromise;
+  }
+
+  /**
+   * Incremental read-only 15m candle synchronization via readOnlyCapitalFetch.
+   * Performs initial backfill once when transitioning from CACHED_SEED to CAPITAL,
+   * then polls only incremental tail candles (max=12) at a 30-second cadence.
+   */
+  public async syncCandlesReadOnly(acct: LivePortfolio, epic: SymbolEpic): Promise<boolean> {
+    if (!acct.apiKey || !acct.identifier || !acct.password) return false;
+    const sym = symbolsState[epic];
+    const brokerEpic = BROKER_EPIC_MAP[epic] || epic;
+    const now = Date.now();
+    const isInitialLoad = candleCacheSource[epic] !== 'CAPITAL' || candleCache[epic].length < 50;
+
+    if (!isInitialLoad && now - lastCapitalCandleFetchTs[epic] < 30_000) {
+      return true;
+    }
+
+    try {
+      const parseRawCapitalBars = (rawPrices: any[], isLatestPage: boolean) => {
+        const parsed: Array<{
+          timestamp: number;
+          open: number;
+          high: number;
+          low: number;
+          close: number;
+          confirmed: boolean;
+        }> = [];
+        for (let i = 0; i < rawPrices.length; i++) {
+          const p = rawPrices[i];
+          if (!p.openPrice || !p.highPrice || !p.lowPrice || !p.closePrice) continue;
+          const tStr = p.snapshotTimeUTC || p.snapshotTime;
+          const tsSec = tStr
+            ? Math.floor(new Date(tStr.endsWith('Z') ? tStr : `${tStr}Z`).getTime() / 1000)
+            : Math.floor(now / 1000);
+          const open = rnd((Number(p.openPrice.bid) + Number(p.openPrice.ask)) / 2, sym.tick);
+          const high = rnd((Number(p.highPrice.bid) + Number(p.highPrice.ask)) / 2, sym.tick);
+          const low = rnd((Number(p.lowPrice.bid) + Number(p.lowPrice.ask)) / 2, sym.tick);
+          const close = rnd((Number(p.closePrice.bid) + Number(p.closePrice.ask)) / 2, sym.tick);
+          const isLastFormingBar = isLatestPage && i === rawPrices.length - 1;
+          if (open > 0 && high > 0 && low > 0 && close > 0) {
+            parsed.push({ timestamp: tsSec, open, high, low, close, confirmed: !isLastFormingBar });
+          }
+        }
+        return parsed;
+      };
+
+      if (isInitialLoad) {
+        const byTs = new Map<
+          number,
+          { timestamp: number; open: number; high: number; low: number; close: number; confirmed: boolean }
+        >();
+        let cursorToSec: number | null = null;
+        const maxPages = 6;
+
+        for (let page = 0; page < maxPages; page++) {
+          if (page > 0) {
+            await new Promise(resolve => setTimeout(resolve, 80));
+          }
+          const query =
+            cursorToSec === null
+              ? `/prices/${brokerEpic}?resolution=MINUTE_15&max=1000`
+              : `/prices/${brokerEpic}?resolution=MINUTE_15&max=1000&to=${encodeURIComponent(
+                  new Date(cursorToSec * 1000).toISOString().slice(0, 19)
+                )}`;
+          const res = await readOnlyCapitalFetch(acct, query, { method: 'GET' });
+          if (res.status === 429) {
+            this.rateLimitBackoffUntilMs = Date.now() + 15_000;
+            break;
+          }
+          if (!res.ok || !res.data) {
+            if (page === 0) return candleCacheSource[epic] === 'CAPITAL';
+            break;
+          }
+          const rawPrices: any[] = res.data?.prices || [];
+          if (!rawPrices.length) break;
+
+          const parsedPage = parseRawCapitalBars(rawPrices, page === 0);
+          if (!parsedPage.length) break;
+
+          let earliestSec = Number.MAX_SAFE_INTEGER;
+          let added = 0;
+          for (const bar of parsedPage) {
+            if (bar.timestamp < earliestSec) earliestSec = bar.timestamp;
+            if (!byTs.has(bar.timestamp)) {
+              byTs.set(bar.timestamp, bar);
+              added += 1;
+            }
+          }
+          if (
+            added === 0 ||
+            !Number.isFinite(earliestSec) ||
+            earliestSec === Number.MAX_SAFE_INTEGER ||
+            rawPrices.length < 100
+          ) {
+            break;
+          }
+          cursorToSec = earliestSec - 1;
+        }
+
+        const combined = Array.from(byTs.values()).sort((a, b) => a.timestamp - b.timestamp);
+        if (!combined.length) return candleCacheSource[epic] === 'CAPITAL';
+        const switchedFromNonCapital = candleCacheSource[epic] !== 'CAPITAL';
+        candleCache[epic] = combined;
+        candleCacheSource[epic] = 'CAPITAL';
+        sym.dataSource = 'CAPITAL';
+        sym.dataSourceLabel = 'CAPITAL.COM LIVE DATA';
+        if (switchedFromNonCapital) {
+          if (!(waveStates[epic]?.waveId && waveStates[epic]?.frozenBrickSize > 0)) {
+            sym.brickSize = 0;
+          }
+        }
+      } else {
+        const res = await readOnlyCapitalFetch(acct, `/prices/${brokerEpic}?resolution=MINUTE_15&max=12`, {
+          method: 'GET',
+        });
+        if (res.status === 429) {
+          this.rateLimitBackoffUntilMs = Date.now() + 15_000;
+          return candleCacheSource[epic] === 'CAPITAL';
+        }
+        if (!res.ok || !res.data) return candleCacheSource[epic] === 'CAPITAL';
+
+        const rawPrices: any[] = res.data?.prices || [];
+        if (!rawPrices.length) return candleCacheSource[epic] === 'CAPITAL';
+
+        const parsed = parseRawCapitalBars(rawPrices, true);
+        if (!parsed.length) return candleCacheSource[epic] === 'CAPITAL';
+
+        const existing = candleCache[epic];
+        const latestTs = parsed[parsed.length - 1].timestamp;
+        for (const bar of parsed) {
+          const idx = existing.findIndex(c => c.timestamp === bar.timestamp);
+          if (idx >= 0) {
+            if (!existing[idx].confirmed) {
+              existing[idx] = { ...bar, confirmed: bar.timestamp < latestTs };
+            }
+          } else if (existing.length === 0 || bar.timestamp > existing[existing.length - 1].timestamp) {
+            if (existing.length > 0) {
+              existing[existing.length - 1].confirmed = true;
+            }
+            existing.push(bar);
+          }
+        }
+        if (existing.length > 15000) {
+          existing.splice(0, existing.length - 15000);
+        }
+      }
+
+      lastCapitalCandleFetchTs[epic] = now;
+      return true;
+    } catch {
+      return candleCacheSource[epic] === 'CAPITAL';
+    }
+  }
+
+  /**
+   * Executes one complete read-only market-data synchronization cycle across all 5 instruments
+   * and updates the Renko chart strictly via `{ chartOnlyReadOnly: true }`.
+   */
+  public async syncOnce(): Promise<boolean> {
+    if (isShuttingDown || activeTestBrokerAdapter) return false;
+    if (this.syncInFlight) return false;
+    if (Date.now() < this.rateLimitBackoffUntilMs) return false;
+    if (!portfolios.length) return false;
+
+    const acct = portfolios[0];
+    this.syncInFlight = true;
+    try {
+      const ok = await this.ensureReadOnlySession(acct, false);
+      if (!ok || !acct.cst || !acct.securityToken) {
+        return false;
+      }
+
+      // 1. Fetch live Capital.com Bid/Offer quotes + dealingRules for GOLD, US100, OIL_CRUDE, BTCUSD, ETHUSD
+      const mktRes = await readOnlyCapitalFetch(
+        acct,
+        '/markets?epics=GOLD,US100,OIL_CRUDE,BTCUSD,ETHUSD',
+        { method: 'GET' }
+      );
+      if (mktRes.status === 429) {
+        this.rateLimitBackoffUntilMs = Date.now() + 15_000;
+        return false;
+      }
+
+      if (mktRes.ok && mktRes.data) {
+        const nowIso = new Date().toISOString();
+        const nowMs = Date.now();
+        this.lastSuccessfulQuotePollAt = nowIso;
+
+        for (const m of mktRes.data.marketDetails || []) {
+          const bEpic = m.instrument?.epic;
+          const appEpic = REVERSE_BROKER_EPIC_MAP[bEpic];
+          if (!appEpic || !symbolsState[appEpic]) continue;
+
+          const sym = symbolsState[appEpic];
+          if (m.snapshot?.bid && m.snapshot?.offer) {
+            sym.bid = Number(m.snapshot.bid);
+            sym.ask = Number(m.snapshot.offer);
+            sym.cmp = rnd((sym.bid + sym.ask) / 2, sym.tick);
+            sym.spread = rnd(Math.max(sym.tick, sym.ask - sym.bid), sym.tick);
+            capitalQuoteTimestamps[appEpic] = nowMs;
+            if (m.snapshot.percentageChange != null) {
+              sym.change24h = Number(Number(m.snapshot.percentageChange).toFixed(2));
+            }
+          }
+
+          const inst = m.instrument || {};
+          const rules = m.dealingRules || {};
+          const lotSize = Number(inst.lotSize || 1);
+          const marginFactor = Number(inst.marginFactor || 0);
+          const marginFactorUnit = inst.marginFactorUnit || 'PERCENTAGE';
+          const marginFactorPct =
+            marginFactor > 0
+              ? marginFactorUnit === 'PERCENTAGE'
+                ? marginFactor
+                : marginFactor * 100
+              : instrumentBrokerSpecs[appEpic]?.marginFactorPct || 0;
+          const effectiveLeverage = marginFactorPct > 0 ? Number((100 / marginFactorPct).toFixed(2)) : 0;
+
+          const minDealSize = Number(rules.minDealSize?.value ?? sym.minDealSize);
+          const minSizeIncrement = Number(rules.minSizeIncrement?.value ?? sym.dealSizeIncrement);
+          const maxDealSize = Number(rules.maxDealSize?.value ?? sym.maxDealSize);
+          const minDistRule = rules.minStopOrProfitDistance;
+          const minStopOrProfitDistancePct =
+            minDistRule?.unit === 'PERCENTAGE' ? Number(minDistRule.value || 0) : 0;
+          const minStopOrProfitDistancePts =
+            minDistRule?.unit !== 'PERCENTAGE' ? Number(minDistRule?.value || 0) : 0;
+
+          sym.minDealSize = minDealSize;
+          sym.dealSizeIncrement = minSizeIncrement;
+          sym.maxDealSize = maxDealSize;
+
+          instrumentBrokerSpecs[appEpic] = {
+            brokerEpic: bEpic,
+            currency: inst.currency || 'USD',
+            lotSize,
+            marginFactor,
+            marginFactorUnit,
+            marginFactorPct,
+            effectiveLeverage,
+            minDealSize,
+            minSizeIncrement,
+            maxDealSize,
+            minStopOrProfitDistancePct,
+            minStopOrProfitDistancePts,
+            marketStatus: m.snapshot?.marketStatus || 'UNKNOWN',
+            lastQuoteAt: nowIso,
+            lastSpecsSyncAt: nowIso,
+          };
+          sym.brokerSpecs = { ...instrumentBrokerSpecs[appEpic] };
+        }
+      }
+
+      // 2. Sync incremental 15m candles (respects 30s cadence after initial load)
+      const allEpics: SymbolEpic[] = ['XAUUSD', 'US100', 'ETHUSD', 'BTCUSD', 'USOIL'];
+      for (const ep of allEpics) {
+        await this.syncCandlesReadOnly(acct, ep);
+      }
+
+      // 3. Refresh read-only LIVE account balance/equity/margin every 15s via GET /accounts
+      if (Date.now() - this.lastAccountBalanceSyncMs >= 15_000) {
+        this.lastAccountBalanceSyncMs = Date.now();
+        const acctRes = await readOnlyCapitalFetch(acct, '/accounts', { method: 'GET' });
+        if (acctRes.ok && Array.isArray(acctRes.data?.accounts)) {
+          const liveAccounts = acctRes.data.accounts.filter(
+            (a: any) => String(a?.accountType || '').toUpperCase() !== 'DEMO'
+          );
+          for (const la of liveAccounts) {
+            if (la?.accountId) {
+              registerVerifiedLiveCapitalAccountId(String(la.accountId), la.accountType);
+            }
+          }
+          const sub =
+            liveAccounts.find((a: any) => String(a.accountId) === String(acct.accountId)) ||
+            liveAccounts[0];
+          if (sub?.balance) {
+            const cashDeposit = Number(sub.balance.deposit ?? sub.balance.balance ?? acct.balance);
+            const liveEquity = Number(sub.balance.balance ?? sub.equity ?? acct.equity);
+            const liveAvail = Number(sub.balance.available ?? acct.availableMargin);
+            acct.balance = cashDeposit;
+            acct.equity = liveEquity;
+            acct.availableMargin = liveAvail;
+            acct.marginUsed = Math.max(0, Number((liveEquity - liveAvail).toFixed(2)));
+            acct.currency = String(sub.currency || acct.currency || 'USD');
+            acct.connected = true;
+            authStatus = 'CONNECTED';
+            lastAuthError = null;
+          }
+        }
+      }
+
+      // 4. Recompute Renko chart bricks & forming brick strictly in read-only mode ({ chartOnlyReadOnly: true })
+      for (const ep of allEpics) {
+        const sym = symbolsState[ep];
+        if (candleCacheSource[ep] === 'CAPITAL' && candleCache[ep]?.length > 0 && sym.cmp > 0) {
+          const quoteAgeMs = capitalQuoteTimestamps[ep] > 0 ? Date.now() - capitalQuoteTimestamps[ep] : Number.POSITIVE_INFINITY;
+          const isFresh = quoteAgeMs <= LIVE_QUOTE_STALE_THRESHOLD_MS;
+          sym.dataSource = 'CAPITAL';
+          sym.dataSourceLabel = isFresh ? 'CAPITAL.COM LIVE DATA' : 'DATA STALE';
+          await recomputeRenkoForSymbol(sym, candleCache[ep], sym.cmp, false, { chartOnlyReadOnly: true });
+        }
+      }
+
+      return true;
+    } catch (err) {
+      console.warn('[ReadOnlyMarketData] Sync warning:', err);
+      return false;
+    } finally {
+      this.syncInFlight = false;
+    }
+  }
+
+  public startLoop(): void {
+    if (isShuttingDown || this.intervalId) {
+      return;
+    }
+    void this.syncOnce();
+    this.intervalId = setInterval(() => {
+      // If trading worker is NOT enabled (or is paused/stopped), ReadOnlyCapitalMarketDataService keeps live quotes & Renko chart updated
+      if (!isShuttingDown && !activeTestBrokerAdapter && (!isTradingWorkerEnabled() || emergencyStop || globalPaused)) {
+        void this.syncOnce();
+      }
+    }, 5000);
+  }
+
+  public stopLoop(): void {
+    if (this.intervalId) {
+      clearInterval(this.intervalId);
+      this.intervalId = null;
+    }
+  }
+}
+
+export const readOnlyCapitalMarketDataService = new ReadOnlyCapitalMarketDataService();
+
+export async function syncReadOnlyCapitalMarketData(): Promise<boolean> {
+  return readOnlyCapitalMarketDataService.syncOnce();
+}
+
+export function startReadOnlyMarketDataLoop(): void {
+  readOnlyCapitalMarketDataService.startLoop();
+}
+
+export function stopReadOnlyMarketDataLoop(): void {
+  readOnlyCapitalMarketDataService.stopLoop();
+}
+
 // API: Get Full Live Bot Status (Authoritative Backend State)
 app.get('/api/bot/status', (req: Request, res: Response) => {
   try {
+    const nowMs = Date.now();
     for (const ep of Object.keys(symbolsState) as SymbolEpic[]) {
       const src = candleCacheSource[ep];
       const isGenuineLiveCapital = src === 'CAPITAL' && authStatus === 'CONNECTED';
+      const quoteTs = capitalQuoteTimestamps[ep] || 0;
+      const quoteAgeMs = quoteTs > 0 ? nowMs - quoteTs : Number.POSITIVE_INFINITY;
+      const isQuoteFresh = quoteTs > 0 && quoteAgeMs <= LIVE_QUOTE_STALE_THRESHOLD_MS;
+
       const resolvedDataSource: 'CAPITAL' | 'YAHOO' | 'CACHED_SEED' | 'NONE' =
         isGenuineLiveCapital
           ? 'CAPITAL'
@@ -10355,11 +11087,15 @@ app.get('/api/bot/status', (req: Request, res: Response) => {
       symbolsState[ep].dataSource = resolvedDataSource;
       symbolsState[ep].dataSourceLabel =
         resolvedDataSource === 'CAPITAL'
-          ? 'Capital.com Live'
+          ? isQuoteFresh
+            ? 'CAPITAL.COM LIVE DATA'
+            : 'DATA STALE'
           : resolvedDataSource === 'YAHOO'
           ? `FALLBACK DATA (Yahoo ${symbolsState[ep].yahooTicker})`
           : resolvedDataSource === 'CACHED_SEED'
-          ? 'CACHED SEED DATA'
+          ? src === 'CAPITAL' && authStatus !== 'CONNECTED'
+            ? 'DATA STALE'
+            : 'CACHED SEED DATA'
           : 'Syncing Market Feed...';
     }
     res.setHeader('Content-Type', 'application/json');
@@ -10370,6 +11106,7 @@ app.get('/api/bot/status', (req: Request, res: Response) => {
       authStatus,
       lastAuthError,
       lastBrokerReconciliationAt,
+      readOnlyMarketDataService: readOnlyCapitalMarketDataService.getStatus(),
       activeTab: activeTabState,
       selectedEpic: selectedEpicState,
       portfolios: sanitizePortfoliosForClient(portfolios),
@@ -12090,6 +12827,8 @@ async function authenticateCapitalLive(params: {
   message: string;
   apiKeyValid?: boolean;
   currentAccountId?: string;
+  accountName?: string;
+  accountType?: string;
   accounts?: any[];
   hedgingMode?: boolean;
   equity?: number;
@@ -12097,132 +12836,153 @@ async function authenticateCapitalLive(params: {
   currency?: string;
 }> {
   const { identifier, password, apiKey, preferredAccountId } = params;
-  const base = 'https://api-capital.backend-capital.com/api/v1';
+  const tempAcct: LivePortfolio = {
+    ...(portfolios[0] || {
+      id: 'live-sanjay-1',
+      name: 'Sanjay Jaiswal (Live)',
+      currency: 'USD',
+      balance: 0,
+      equity: 0,
+      availableMargin: 0,
+      marginUsed: 0,
+      dayStartEquity: 0,
+      hedgingMode: true,
+      connected: false,
+      riskMode: 'percent_capital',
+      riskPercent: 1.0,
+      leverage: 20,
+      symbols: ['XAUUSD', 'US100', 'ETHUSD', 'BTCUSD', 'USOIL'],
+      circuitBreaker: false,
+    }),
+    identifier: identifier.trim(),
+    password,
+    apiKey: apiKey.trim(),
+    cst: '',
+    securityToken: '',
+  };
 
   try {
-    const encRes = await fetch(`${base}/session/encryptionKey`, {
-      method: 'GET',
-      headers: { 'X-CAP-API-KEY': apiKey },
-    });
-    let apiKeyValid = false;
-    try {
-      const encData = await encRes.json();
-      apiKeyValid = encRes.ok && Boolean(encData.encryptionKey);
-    } catch {
-      apiKeyValid = false;
-    }
-
-    const sessionRes = await fetch(`${base}/session`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-CAP-API-KEY': apiKey,
+    // 1. Authenticate via readOnlyCapitalFetch POST /session
+    const sessionRes = await readOnlyCapitalFetch(
+      tempAcct,
+      '/session',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          identifier: identifier.trim(),
+          password,
+          encryptedPassword: false,
+        }),
       },
-      body: JSON.stringify({
-        identifier,
-        password,
-        encryptedPassword: false,
-      }),
-    });
+      { skipAuthRetry: true }
+    );
 
-    const body = await sessionRes.json().catch(() => ({}));
+    const body = sessionRes.data || {};
     if (!sessionRes.ok) {
-      let friendlyMsg = body.errorMessage || body.errorCode || 'Capital.com sign-in failed. Please verify your details.';
+      let friendlyMsg =
+        body.errorMessage || body.errorCode || sessionRes.error || 'Capital.com sign-in failed. Please verify your details.';
       if (body.errorCode === 'error.invalid.details') {
-        friendlyMsg = apiKeyValid
-          ? 'Your API key is recognized, but Capital.com rejected your email/login ID or password.'
-          : 'Capital.com could not verify your API key or login password. Please check all three fields and try again.';
+        friendlyMsg =
+          'Capital.com could not verify your API key or login password. Please check all three fields and try again.';
       } else if (body.errorCode === 'error.security.api-key-disabled' || body.errorCode === 'error.invalid.api-key') {
-        friendlyMsg = 'This Capital.com API key is disabled or invalid. Generate or enable an API key in Capital.com Settings → API integrations.';
+        friendlyMsg =
+          'This Capital.com API key is disabled or invalid. Generate or enable an API key in Capital.com Settings → API integrations.';
       }
       return {
         ok: false,
         statusCode: sessionRes.status >= 400 && sessionRes.status < 500 ? sessionRes.status : 401,
-        apiKeyValid,
+        apiKeyValid: false,
         message: friendlyMsg,
       };
     }
 
-    const cst = sessionRes.headers.get('CST') || '';
-    const tok = sessionRes.headers.get('X-SECURITY-TOKEN') || '';
-    let activeAccountId = String(preferredAccountId || body.currentAccountId || '').trim();
-
-    if (preferredAccountId && body.currentAccountId !== preferredAccountId && cst && tok) {
-      await fetch(`${base}/session`, {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-CAP-API-KEY': apiKey,
-          CST: cst,
-          'X-SECURITY-TOKEN': tok,
-        },
-        body: JSON.stringify({ accountId: preferredAccountId }),
-      });
-      activeAccountId = preferredAccountId;
+    const cst = body?._sessionHeaders?.cst || '';
+    const tok = body?._sessionHeaders?.securityToken || '';
+    if (!cst || !tok) {
+      return {
+        ok: false,
+        statusCode: 401,
+        apiKeyValid: true,
+        message: 'Capital.com session succeeded but did not return CST/security headers.',
+      };
     }
 
+    tempAcct.cst = cst;
+    tempAcct.securityToken = tok;
+
+    // 2. Verify LIVE accounts via GET /accounts BEFORE any PUT /session call
     let accounts: any[] = [];
-    let hedgingMode = false;
-
-    if (cst && tok) {
-      try {
-        const acctRes = await fetch(`${base}/accounts`, {
-          headers: {
-            'X-CAP-API-KEY': apiKey,
-            CST: cst,
-            'X-SECURITY-TOKEN': tok,
-          },
-        });
-        if (acctRes.ok) {
-          const acctData = await acctRes.json();
-          accounts = (acctData.accounts || []).map((a: any) => ({
-            accountId: a.accountId,
-            accountName: a.accountName,
-            accountType: a.accountType,
-            status: a.status,
-            currency: a.currency,
-            balance: a.balance,
-          }));
-          if (!activeAccountId && accounts[0]?.accountId) {
-            activeAccountId = String(accounts[0].accountId);
-          }
-        }
-
-        const prefRes = await fetch(`${base}/accounts/preferences`, {
-          headers: {
-            'X-CAP-API-KEY': apiKey,
-            CST: cst,
-            'X-SECURITY-TOKEN': tok,
-          },
-        });
-        if (prefRes.ok) {
-          const prefData = await prefRes.json();
-          hedgingMode = Boolean(prefData.hedgingMode);
-        }
-      } catch (err) {
-        console.error('Failed fetching account preferences:', err);
-      }
+    const acctRes = await readOnlyCapitalFetch(tempAcct, '/accounts', { method: 'GET' }, { skipAuthRetry: true });
+    if (acctRes.ok && Array.isArray(acctRes.data?.accounts)) {
+      accounts = acctRes.data.accounts.map((a: any) => ({
+        accountId: String(a.accountId),
+        accountName: a.accountName,
+        accountType: a.accountType,
+        status: a.status,
+        currency: a.currency,
+        balance: a.balance,
+      }));
     }
 
+    const liveAccounts = accounts.filter(a => String(a.accountType || '').toUpperCase() !== 'DEMO');
+    for (const la of liveAccounts) {
+      registerVerifiedLiveCapitalAccountId(la.accountId, la.accountType);
+    }
+
+    if (accounts.length > 0 && liveAccounts.length === 0) {
+      return {
+        ok: false,
+        statusCode: 403,
+        apiKeyValid: true,
+        message: 'Only DEMO accounts were found. This terminal requires a verified Capital.com LIVE account.',
+      };
+    }
+
+    const desiredId = String(preferredAccountId || portfolios[0]?.accountId || body.currentAccountId || '').trim();
     const matchedAcct =
-      accounts.find(a => a.accountId === activeAccountId) ||
+      liveAccounts.find(a => a.accountId === desiredId) ||
+      liveAccounts[0] ||
+      accounts.find(a => a.accountId === desiredId) ||
       accounts[0] ||
       null;
+    const activeAccountId = String(matchedAcct?.accountId || desiredId || '').trim();
+
+    if (activeAccountId && matchedAcct && String(matchedAcct.accountType || '').toUpperCase() !== 'DEMO') {
+      registerVerifiedLiveCapitalAccountId(activeAccountId, matchedAcct.accountType);
+    }
+
+    // 3. Switch session exclusively to the verified LIVE account context if needed
+    if (
+      activeAccountId &&
+      body.currentAccountId &&
+      String(body.currentAccountId) !== activeAccountId &&
+      verifiedLiveCapitalAccountIds.has(activeAccountId)
+    ) {
+      await readOnlyCapitalFetch(
+        tempAcct,
+        '/session',
+        {
+          method: 'PUT',
+          body: JSON.stringify({ accountId: activeAccountId }),
+        },
+        { skipAuthRetry: true }
+      );
+    }
+
     const balObj = matchedAcct?.balance || {};
-    const liveBalance = Number(balObj.balance ?? portfolios[0]?.balance ?? 0);
+    const liveBalance = Number(balObj.deposit ?? balObj.balance ?? portfolios[0]?.balance ?? 0);
     const liveEquity = Number(balObj.balance ?? matchedAcct?.equity ?? portfolios[0]?.equity ?? liveBalance);
     const liveAvail = Number(balObj.available ?? portfolios[0]?.availableMargin ?? liveEquity);
     const liveCurrency = String(matchedAcct?.currency || portfolios[0]?.currency || 'USD');
 
     if (portfolios[0]) {
-      portfolios[0].identifier = identifier;
+      portfolios[0].identifier = identifier.trim();
       portfolios[0].password = password;
-      portfolios[0].apiKey = apiKey;
+      portfolios[0].apiKey = apiKey.trim();
       if (activeAccountId) portfolios[0].accountId = activeAccountId;
       portfolios[0].cst = cst;
       portfolios[0].securityToken = tok;
       portfolios[0].connected = Boolean(cst && tok);
-      portfolios[0].hedgingMode = hedgingMode || portfolios[0].hedgingMode;
       portfolios[0].currency = liveCurrency;
       if (liveBalance > 0 || balObj.balance !== undefined) portfolios[0].balance = liveBalance;
       if (liveEquity > 0 || balObj.balance !== undefined) portfolios[0].equity = liveEquity;
@@ -12232,21 +12992,31 @@ async function authenticateCapitalLive(params: {
     authStatus = cst && tok ? 'CONNECTED' : 'DISCONNECTED';
     lastAuthError = null;
     const connectedAt = new Date().toISOString();
-    await securityStore
-      .writeVaultPatch({
-        preferredAccountId: activeAccountId || undefined,
-        lastSuccessfulBrokerConnectionAt: connectedAt,
-      })
-      .catch(() => {});
+    const readiness = await securityStore.isProductionStorageReady(false);
+    if (readiness.firestore.available) {
+      await securityStore
+        .writeVaultPatch({
+          preferredAccountId: activeAccountId || undefined,
+          lastSuccessfulBrokerConnectionAt: connectedAt,
+        })
+        .catch(() => {});
+    }
     savePersistentState();
+
+    // Immediately start/trigger read-only market-data synchronization
+    startReadOnlyMarketDataLoop();
+    void syncReadOnlyCapitalMarketData();
 
     return {
       ok: true,
       statusCode: 200,
+      apiKeyValid: true,
       message: 'Connected to your Capital.com live account successfully.',
       currentAccountId: activeAccountId || body.currentAccountId,
+      accountName: matchedAcct?.accountName || portfolios[0]?.name || 'Sanjay Jaiswal (Live)',
+      accountType: matchedAcct?.accountType || 'CFD',
       accounts,
-      hedgingMode,
+      hedgingMode: portfolios[0]?.hedgingMode ?? true,
       equity: liveEquity,
       availableMargin: liveAvail,
       currency: liveCurrency,
@@ -12262,7 +13032,15 @@ async function authenticateCapitalLive(params: {
 
 app.post('/api/setup/complete', async (req: Request, res: Response) => {
   const readiness = await securityStore.isProductionStorageReady(true);
-  if (!readiness.ready) {
+  const isDevPreview = await isDevelopmentPreviewOrLocal(req);
+
+  const terminalPassword = String(req.body?.terminalPassword || req.body?.passcode || '').trim();
+  const identifier = String(req.body?.identifier || '').trim();
+  const password = String(req.body?.password || '');
+  const apiKey = String(req.body?.apiKey || '').trim();
+  const connectBroker = req.body?.connectBroker !== false;
+
+  if (!readiness.ready && !isDevPreview) {
     return res.status(503).json({
       success: false,
       code: !readiness.firestore.available
@@ -12273,11 +13051,62 @@ app.post('/api/setup/complete', async (req: Request, res: Response) => {
     });
   }
 
-  const terminalPassword = String(req.body?.terminalPassword || req.body?.passcode || '').trim();
-  const identifier = String(req.body?.identifier || '').trim();
-  const password = String(req.body?.password || '');
-  const apiKey = String(req.body?.apiKey || '').trim();
-  const connectBroker = req.body?.connectBroker !== false;
+  // Restricted Option 1: In AI Studio preview when Firestore returns PERMISSION_DENIED or key is unavailable,
+  // do NOT modify production Firestore; establish a temporary encrypted in-memory session only.
+  if (!readiness.ready && isDevPreview) {
+    if (!identifier || !password || !apiKey) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please enter your Capital.com email/login ID, password, and API key.',
+      });
+    }
+    const authRes = await authenticateCapitalLive({ identifier, password, apiKey });
+    if (!authRes.ok) {
+      return res.status(authRes.statusCode).json({
+        success: false,
+        message: authRes.message,
+      });
+    }
+    const { expiresAtMs } = securityStore.setEphemeralPreviewBrokerCreds(
+      {
+        identifier,
+        password,
+        apiKey,
+        preferredAccountId: authRes.currentAccountId || undefined,
+      },
+      DEFAULT_SESSION_TTL_MS
+    );
+    await syncReadOnlyCapitalMarketData();
+    addLog(
+      'SUCCESS',
+      portfolios[0]?.name || 'Capital.com',
+      'READONLY-PREVIEW',
+      `Temporary in-memory read-only Capital.com preview session established for LIVE account ${authRes.currentAccountId} (Firestore status: ${
+        readiness.firestore.errorCode || 'UNAVAILABLE'
+      }; all 5 instruments remain MANUAL).`
+    );
+    return res.json({
+      success: true,
+      storageMode: 'ephemeral_preview_memory',
+      firestoreAvailable: readiness.firestore.available,
+      firestoreErrorCode: readiness.firestore.errorCode,
+      firestoreNotice:
+        'Firestore returned PERMISSION_DENIED in AI Studio preview. Production Firestore remains untouched; credentials are held strictly in temporary encrypted server RAM and discarded on restart or expiry.',
+      expiresAt: new Date(expiresAtMs).toISOString(),
+      ttlMs: DEFAULT_SESSION_TTL_MS,
+      brokerConnected: true,
+      accountSummary: {
+        currentAccountId: authRes.currentAccountId,
+        accountName: authRes.accountName,
+        accountType: authRes.accountType,
+        accountsCount: (authRes.accounts || []).length,
+        currency: authRes.currency,
+        equity: authRes.equity,
+        availableMargin: authRes.availableMargin,
+        hedgingMode: authRes.hedgingMode,
+      },
+    });
+  }
 
   if (!terminalPassword || terminalPassword.length < 6) {
     return res.status(400).json({
@@ -12379,15 +13208,7 @@ app.post('/api/setup/complete', async (req: Request, res: Response) => {
 
 app.post('/api/setup/update-broker', async (req: Request, res: Response) => {
   const readiness = await securityStore.isProductionStorageReady(true);
-  if (!readiness.ready) {
-    return res.status(503).json({
-      success: false,
-      code: !readiness.firestore.available
-        ? readiness.firestore.errorCode || 'FIRESTORE_UNAVAILABLE'
-        : readiness.encryptionKey.reason || 'ENCRYPTION_KEY_MISSING',
-      message: 'Persistent Firestore storage or Secret Manager encryption key is unavailable. Refusing write.',
-    });
-  }
+  const isDevPreview = await isDevelopmentPreviewOrLocal(req);
 
   const identifier = String(req.body?.identifier || '').trim();
   const password = String(req.body?.password || '');
@@ -12398,6 +13219,72 @@ app.post('/api/setup/update-broker', async (req: Request, res: Response) => {
     return res.status(400).json({
       success: false,
       message: 'Please enter your Capital.com email/login ID, password, and API key.',
+    });
+  }
+
+  if (!readiness.ready && !isDevPreview) {
+    return res.status(503).json({
+      success: false,
+      code: !readiness.firestore.available
+        ? readiness.firestore.errorCode || 'FIRESTORE_UNAVAILABLE'
+        : readiness.encryptionKey.reason || 'ENCRYPTION_KEY_MISSING',
+      message: 'Persistent Firestore storage or Secret Manager encryption key is unavailable. Refusing write.',
+    });
+  }
+
+  // Restricted Option 1: In AI Studio preview when Firestore returns PERMISSION_DENIED or key is unavailable,
+  // report the Firestore condition clearly and establish only a temporary encrypted in-memory session.
+  if (!readiness.ready && isDevPreview) {
+    const authRes = await authenticateCapitalLive({
+      identifier,
+      password,
+      apiKey,
+      preferredAccountId: preferredAccountId || undefined,
+    });
+    if (!authRes.ok) {
+      return res.status(authRes.statusCode).json({
+        success: false,
+        message: authRes.message,
+      });
+    }
+
+    const { expiresAtMs } = securityStore.setEphemeralPreviewBrokerCreds(
+      {
+        identifier,
+        password,
+        apiKey,
+        preferredAccountId: authRes.currentAccountId || undefined,
+      },
+      DEFAULT_SESSION_TTL_MS
+    );
+    await syncReadOnlyCapitalMarketData();
+
+    addLog(
+      'SUCCESS',
+      portfolios[0]?.name || 'Capital.com',
+      'READONLY-PREVIEW',
+      `Capital.com LIVE account (${authRes.currentAccountId}) connected in temporary encrypted preview memory (Firestore: ${
+        readiness.firestore.errorCode || 'UNAVAILABLE'
+      }; all 5 instruments remain MANUAL).`
+    );
+
+    return res.json({
+      success: true,
+      storageMode: 'ephemeral_preview_memory',
+      firestoreAvailable: readiness.firestore.available,
+      firestoreErrorCode: readiness.firestore.errorCode,
+      firestoreNotice:
+        'Firestore returned PERMISSION_DENIED in AI Studio preview. Production Firestore remains untouched; credentials are held strictly in temporary encrypted server RAM and discarded on restart or expiry.',
+      sessionExpiresAt: new Date(expiresAtMs).toISOString(),
+      currentAccountId: authRes.currentAccountId,
+      accountName: authRes.accountName,
+      accountType: authRes.accountType,
+      accounts: authRes.accounts,
+      hedgingMode: authRes.hedgingMode,
+      equity: authRes.equity,
+      availableMargin: authRes.availableMargin,
+      currency: authRes.currency,
+      message: `${authRes.message} (Temporary in-memory preview session active; production Firestore unchanged).`,
     });
   }
 
@@ -12438,6 +13325,7 @@ app.post('/api/setup/update-broker', async (req: Request, res: Response) => {
 
   return res.json({
     success: true,
+    storageMode: 'firestore_encrypted_vault',
     currentAccountId: authRes.currentAccountId,
     accounts: authRes.accounts,
     hedgingMode: authRes.hedgingMode,
@@ -12476,6 +13364,18 @@ app.post('/api/setup/select-account', async (req: Request, res: Response) => {
   if (!authRes.ok) {
     return res.status(authRes.statusCode).json({ success: false, message: authRes.message });
   }
+  if (creds.source === 'ephemeral_preview_memory') {
+    securityStore.setEphemeralPreviewBrokerCreds(
+      {
+        identifier: creds.identifier,
+        password: creds.password,
+        apiKey: creds.apiKey,
+        preferredAccountId: authRes.currentAccountId || accountId,
+      },
+      DEFAULT_SESSION_TTL_MS
+    );
+  }
+  await syncReadOnlyCapitalMarketData();
   return res.json({
     success: true,
     currentAccountId: authRes.currentAccountId,
@@ -15075,6 +15975,9 @@ async function startServer() {
   // without starting the worker, acquiring a lease, or evaluating orders.
   await initializeSafeReadOnlyRenkoChartHistory();
 
+  // Start independent read-only Capital.com market-data service (operates without worker lease or order execution)
+  startReadOnlyMarketDataLoop();
+
   const tradingEnabled = isTradingWorkerEnabled();
   if (tradingEnabled) {
     console.log('[STARTUP] Mode: TRADING_WORKER_ACTIVE (ENABLE_TRADING_WORKER="true"). Starting singleton lease management, Renko calculation loops, and broker synchronization.');
@@ -15083,7 +15986,7 @@ async function startServer() {
     console.log(
       `[STARTUP] Mode: READ_ONLY_FAIL_CLOSED (ENABLE_TRADING_WORKER=${
         process.env.ENABLE_TRADING_WORKER ? JSON.stringify(process.env.ENABLE_TRADING_WORKER) : 'unset'
-      }). Health and dashboard only. Lease acquisition, background loops, Renko loops, broker login, and reconciliation writers are disabled.`
+      }). Independent ReadOnlyCapitalMarketDataService active; autonomous worker lease acquisition and order execution disabled.`
     );
   }
 

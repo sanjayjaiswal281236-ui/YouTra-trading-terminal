@@ -289,8 +289,17 @@ function TerminalWorkspace({
     }
   };
 
+  const isChartWorkspace =
+    activeTab === 'terminal' || activeTab === 'overview' || activeTab === 'instruments';
+
   return (
-    <div className="min-h-screen theme-canvas overflow-x-hidden">
+    <div
+      className={
+        isChartWorkspace
+          ? 'h-terminal-viewport flex flex-col overflow-hidden theme-canvas'
+          : 'min-h-terminal-viewport flex flex-col theme-canvas overflow-x-hidden'
+      }
+    >
       <Header
         running={running}
         globalPaused={globalPaused}
@@ -314,12 +323,12 @@ function TerminalWorkspace({
 
       <main
         className={
-          activeTab === 'terminal' || activeTab === 'overview' || activeTab === 'instruments'
-            ? 'w-full max-w-none px-1 sm:px-2 py-1 sm:py-1.5'
-            : 'max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-6'
+          isChartWorkspace
+            ? 'flex-1 min-h-0 w-full max-w-none px-1 py-0.5 flex flex-col overflow-hidden'
+            : 'flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-6'
         }
       >
-        {(activeTab === 'terminal' || activeTab === 'overview' || activeTab === 'instruments') && (
+        {isChartWorkspace && (
           <RenkoMonitor
             symbols={symbols}
             portfolios={portfolios}

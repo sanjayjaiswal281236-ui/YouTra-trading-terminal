@@ -2878,6 +2878,13 @@ export interface PersistentSecurityStoreOptions {
 export class PersistentSecurityStore {
   private readonly adapter: BackingStoreAdapter;
   private readonly encryptionKeyOverride?: string | null;
+  private readonly ephemeralPreviewRamKey: Buffer = crypto.randomBytes(32);
+  private ephemeralPreviewBrokerSession: {
+    envelope: StoredEncryptedBrokerCreds;
+    preferredAccountId?: string;
+    createdAtMs: number;
+    expiresAtMs: number;
+  } | null = null;
   private cachedSecretManagerKey: {
     value: string;
     source: EncryptionKeyStatus['source'];
@@ -3055,7 +3062,25 @@ export class PersistentSecurityStore {
     let failureReason: string | null = null;
 
     // 1. Recommended Cloud Run Secret Manager injection (--set-secrets=TERMINAL_ENCRYPTION_KEY=...)
+    // Supports VAULT_MASTER_KEY alias ONLY after verifying identical cryptographic key material.
     const envKey = (process.env.TERMINAL_ENCRYPTION_KEY || '').trim();
+    const aliasKey = (process.env.VAULT_MASTER_KEY || '').trim();
+    if (envKey && aliasKey) {
+      const parsedEnv = this.parseAes256KeyMaterial(envKey);
+      const parsedAlias = this.parseAes256KeyMaterial(aliasKey);
+      if (!parsedEnv.ok || !parsedAlias.ok || !parsedEnv.key.equals(parsedAlias.key)) {
+        return {
+          key: null,
+          status: {
+            available: false,
+            source: 'missing',
+            reason: 'ENCRYPTION_KEY_ALIAS_MISMATCH',
+            keyVersion: 'mismatch',
+            keyFormat: 'none',
+          },
+        };
+      }
+    }
     if (envKey) {
       const parsedEnv = this.parseAes256KeyMaterial(envKey);
       if (parsedEnv.ok) {
@@ -3071,6 +3096,35 @@ export class PersistentSecurityStore {
         };
       }
       failureReason = parsedEnv.reason;
+    } else if (aliasKey) {
+      const parsedAlias = this.parseAes256KeyMaterial(aliasKey);
+      if (parsedAlias.ok) {
+        // Verify against existing Firestore encrypted credentials before permitting alias usage
+        try {
+          const vRes = await this.adapter.getVaultDoc();
+          if (vRes.ok && vRes.exists && vRes.data.brokerCreds) {
+            const enc = vRes.data.brokerCreds;
+            const decipher = crypto.createDecipheriv('aes-256-gcm', parsedAlias.key, Buffer.from(enc.iv, 'base64'));
+            decipher.setAuthTag(Buffer.from(enc.tag, 'base64'));
+            Buffer.concat([decipher.update(Buffer.from(enc.ciphertext, 'base64')), decipher.final()]);
+            return {
+              key: parsedAlias.key,
+              status: {
+                available: true,
+                source: 'secret_manager_env',
+                reason: null,
+                keyVersion: process.env.TERMINAL_ENCRYPTION_KEY_VERSION || enc.keyVersion || 'sm-env-v1',
+                keyFormat: parsedAlias.keyFormat,
+              },
+            };
+          }
+          failureReason = 'VAULT_MASTER_KEY_UNVERIFIED_AGAINST_TERMINAL_ENCRYPTION_KEY';
+        } catch {
+          failureReason = 'VAULT_MASTER_KEY_MISMATCH_WITH_TERMINAL_ENCRYPTION_KEY';
+        }
+      } else {
+        failureReason = parsedAlias.reason;
+      }
     }
 
     // 2. Mounted Cloud Run Secret Manager volume (/secrets/terminal-encryption-key or custom path)
@@ -3349,11 +3403,110 @@ export class PersistentSecurityStore {
     }
   }
 
+  /**
+   * Stores temporary preview credentials strictly in server RAM encrypted with an ephemeral per-boot AES-256-GCM key.
+   * Never persists to disk, Firestore, browser storage, or logs. Automatically discarded on expiry or process restart.
+   */
+  setEphemeralPreviewBrokerCreds(
+    creds: {
+      identifier: string;
+      password: string;
+      apiKey: string;
+      preferredAccountId?: string;
+    },
+    ttlMs: number = 60 * 60 * 1000
+  ): { expiresAtMs: number } {
+    const now = Date.now();
+    const expiresAtMs = now + Math.max(60_000, ttlMs);
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv('aes-256-gcm', this.ephemeralPreviewRamKey, iv);
+    const plaintext = JSON.stringify({
+      identifier: creds.identifier.trim(),
+      password: creds.password,
+      apiKey: creds.apiKey.trim(),
+    });
+    const encrypted = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
+    const tag = cipher.getAuthTag();
+    this.ephemeralPreviewBrokerSession = {
+      envelope: {
+        iv: iv.toString('base64'),
+        tag: tag.toString('base64'),
+        ciphertext: encrypted.toString('base64'),
+        keyVersion: 'ephemeral-ram-v1',
+      },
+      preferredAccountId: creds.preferredAccountId ? creds.preferredAccountId.trim() : undefined,
+      createdAtMs: now,
+      expiresAtMs,
+    };
+    return { expiresAtMs };
+  }
+
+  clearEphemeralPreviewBrokerCreds(): void {
+    this.ephemeralPreviewBrokerSession = null;
+  }
+
+  getEphemeralPreviewBrokerCreds():
+    | {
+        ok: true;
+        creds: { identifier: string; password: string; apiKey: string; preferredAccountId?: string };
+        createdAtMs: number;
+        expiresAtMs: number;
+      }
+    | { ok: false } {
+    if (!this.ephemeralPreviewBrokerSession) {
+      return { ok: false };
+    }
+    const now = Date.now();
+    if (now >= this.ephemeralPreviewBrokerSession.expiresAtMs) {
+      this.ephemeralPreviewBrokerSession = null;
+      return { ok: false };
+    }
+    try {
+      const { envelope, preferredAccountId, createdAtMs, expiresAtMs } = this.ephemeralPreviewBrokerSession;
+      const decipher = crypto.createDecipheriv(
+        'aes-256-gcm',
+        this.ephemeralPreviewRamKey,
+        Buffer.from(envelope.iv, 'base64')
+      );
+      decipher.setAuthTag(Buffer.from(envelope.tag, 'base64'));
+      const decrypted = Buffer.concat([
+        decipher.update(Buffer.from(envelope.ciphertext, 'base64')),
+        decipher.final(),
+      ]).toString('utf8');
+      const parsed = JSON.parse(decrypted);
+      if (parsed && parsed.identifier && parsed.password && parsed.apiKey) {
+        return {
+          ok: true,
+          creds: {
+            identifier: String(parsed.identifier).trim(),
+            password: String(parsed.password),
+            apiKey: String(parsed.apiKey).trim(),
+            preferredAccountId,
+          },
+          createdAtMs,
+          expiresAtMs,
+        };
+      }
+      this.ephemeralPreviewBrokerSession = null;
+      return { ok: false };
+    } catch {
+      this.ephemeralPreviewBrokerSession = null;
+      return { ok: false };
+    }
+  }
+
   async getEffectiveBrokerCreds(): Promise<{
     identifier: string;
     password: string;
     apiKey: string;
-    source: 'environment' | 'firestore_encrypted_vault' | 'not_configured' | 'locked_unavailable';
+    preferredAccountId?: string;
+    expiresAtMs?: number;
+    source:
+      | 'environment'
+      | 'firestore_encrypted_vault'
+      | 'ephemeral_preview_memory'
+      | 'not_configured'
+      | 'locked_unavailable';
     errorCode?: string;
     errorMessage?: string;
   }> {
@@ -3366,6 +3519,16 @@ export class PersistentSecurityStore {
 
     const vaultRes = await this.readVault();
     if (!vaultRes.ok) {
+      const ephem = this.getEphemeralPreviewBrokerCreds();
+      if (ephem.ok) {
+        return {
+          ...ephem.creds,
+          expiresAtMs: ephem.expiresAtMs,
+          source: 'ephemeral_preview_memory',
+          errorCode: vaultRes.errorCode,
+          errorMessage: vaultRes.message,
+        };
+      }
       return {
         identifier: '',
         password: '',
@@ -3377,11 +3540,29 @@ export class PersistentSecurityStore {
     }
 
     if (!vaultRes.data.brokerCreds) {
+      const ephem = this.getEphemeralPreviewBrokerCreds();
+      if (ephem.ok) {
+        return {
+          ...ephem.creds,
+          expiresAtMs: ephem.expiresAtMs,
+          source: 'ephemeral_preview_memory',
+        };
+      }
       return { identifier: '', password: '', apiKey: '', source: 'not_configured' };
     }
 
     const dec = await this.decryptBrokerCreds(vaultRes.data.brokerCreds);
     if (!dec.ok) {
+      const ephem = this.getEphemeralPreviewBrokerCreds();
+      if (ephem.ok) {
+        return {
+          ...ephem.creds,
+          expiresAtMs: ephem.expiresAtMs,
+          source: 'ephemeral_preview_memory',
+          errorCode: dec.errorCode,
+          errorMessage: dec.message,
+        };
+      }
       return {
         identifier: '',
         password: '',
@@ -3391,7 +3572,11 @@ export class PersistentSecurityStore {
         errorMessage: dec.message,
       };
     }
-    return { ...dec.creds, source: 'firestore_encrypted_vault' };
+    return {
+      ...dec.creds,
+      preferredAccountId: vaultRes.data.preferredAccountId,
+      source: 'firestore_encrypted_vault',
+    };
   }
 
   async isInitialSetupCompleted(): Promise<{ completed: boolean; storageAvailable: boolean; errorCode?: string }> {

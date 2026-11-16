@@ -23,6 +23,11 @@ import {
   X,
   ShieldAlert,
   FileCode,
+  PanelRightClose,
+  PanelRightOpen,
+  ChevronDown,
+  ChevronUp,
+  RotateCcw,
 } from 'lucide-react';
 import { LeftChartToolbar } from './chart/LeftChartToolbar';
 import { ZoomControlsDock } from './chart/ZoomControlsDock';
@@ -157,6 +162,9 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
   const [showHud, setShowHud] = useState<boolean>(false);
   const [showTunerDrawer, setShowTunerDrawer] = useState<boolean>(false);
   const [showScriptsDrawer, setShowScriptsDrawer] = useState<boolean>(false);
+  const [showRightPanelDesktop, setShowRightPanelDesktop] = useState<boolean>(true);
+  const [showMobileRightDrawer, setShowMobileRightDrawer] = useState<boolean>(false);
+  const [showStrategyTunerSection, setShowStrategyTunerSection] = useState<boolean>(true);
 
   // TradingView-style Left Toolbar active tool & persisted per-epic chart drawings
   const [activeTool, setActiveTool] = useState<ChartToolId>('pointer');
@@ -289,7 +297,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
   }
   const [pendingModification, setPendingModification] = useState<PendingModificationState | null>(null);
 
-  // Mobile / Tablet Single-Tap Floating Chart Trade Bar & Long-Press Detection
+  // Double-Tap Chart Order-Entry Window & Touch Gesture State (Single tap NEVER opens order window)
   const [tapTradeBar, setTapTradeBar] = useState<{
     xPct: number;
     yPct: number;
@@ -297,6 +305,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
   } | null>(null);
   const pointerDownInfoRef = useRef<{ x: number; y: number; ts: number; moved: boolean } | null>(null);
   const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastTapRef = useRef<{ ts: number; x: number; y: number } | null>(null);
 
   // Draggable Chart Levels & SL/TP Draft Attachment State (Manual Orders & Positions Only)
   interface DraggingLevelState {
@@ -438,6 +447,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
     setPendingModification(null);
     setConfirmNewOrderModalOpen(false);
     setTapTradeBar(null);
+    lastTapRef.current = null;
     if (activeSymbol) {
       const defaultQty =
         activeSymbol.config?.lot1Size && activeSymbol.config.lot1Size > 0
@@ -517,14 +527,18 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
   }, [allBricks, activeSymbol.config.greenBuy, activeSymbol.config.redSell]);
 
   // NO automatic sliding: when new confirmed bricks arrive on any instrument, keep user's viewport stationary
-  // unless Follow Latest is explicitly enabled AND user is already at the latest brick.
+  // unless Follow Latest is explicitly enabled. Also initialize per-epic viewport state so polling never resets zoom/pan.
   useEffect(() => {
     const deltas: Array<{ epic: string; delta: number; total: number }> = [];
+    const initialInits: Array<{ epic: string; total: number }> = [];
     for (const [ep, sym] of Object.entries(symbols)) {
       const total = sym.bricksHistory?.length || 0;
       const prevCount = prevBrickLenByEpicRef.current[ep];
       if (prevCount === undefined) {
         prevBrickLenByEpicRef.current[ep] = total;
+        if (total > 0) {
+          initialInits.push({ epic: ep, total });
+        }
       } else if (total > prevCount) {
         prevBrickLenByEpicRef.current[ep] = total;
         deltas.push({ epic: ep, delta: total - prevCount, total });
@@ -532,21 +546,34 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
         prevBrickLenByEpicRef.current[ep] = total;
       }
     }
-    if (deltas.length === 0) return;
+    if (deltas.length === 0 && initialInits.length === 0) return;
 
     setViewportByEpic(prev => {
       let changed = false;
       const nextMap = { ...prev };
+      for (const { epic, total } of initialInits) {
+        if (!nextMap[epic]) {
+          nextMap[epic] = {
+            visibleBrickCount: Math.min(DEFAULT_VISIBLE_BRICKS, Math.max(10, total || DEFAULT_VISIBLE_BRICKS)),
+            panOffsetFromRight: 0,
+            followLatest: false,
+          };
+          changed = true;
+        }
+      }
       for (const { epic, delta, total } of deltas) {
         const cur = nextMap[epic] || getDefaultViewportForEpic(epic as SymbolEpic);
         const effVisible = Math.max(10, Math.min(Math.max(10, total), cur.visibleBrickCount));
         const maxPanAfter = Math.max(0, total - effVisible);
-        if (!(cur.followLatest && cur.panOffsetFromRight === 0)) {
+        if (!cur.followLatest) {
           const nextPan = Math.min(maxPanAfter, cur.panOffsetFromRight + delta);
           if (nextPan !== cur.panOffsetFromRight || !nextMap[epic]) {
             nextMap[epic] = { ...cur, panOffsetFromRight: nextPan };
             changed = true;
           }
+        } else if (cur.panOffsetFromRight !== 0) {
+          nextMap[epic] = { ...cur, panOffsetFromRight: 0 };
+          changed = true;
         }
       }
       return changed ? nextMap : prev;
@@ -1919,7 +1946,37 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
     }
   };
 
-  // Single-click direct Limit Order submission on chart (No double confirmation modal, Limit orders only)
+  // Stage order and open mandatory Confirmation Modal before any broker submission
+  const stageOrderForConfirmationModal = (directionOverride?: 'BUY' | 'SELL', limitPriceOverride?: number) => {
+    const dir = directionOverride || manualOrderDir;
+    setManualOrderDir(dir);
+    setManualOrderType('LIMIT');
+
+    const qty = parseFloat(manualQuantity);
+    if (!qty || qty <= 0) {
+      setManualOrderFeedback({ ok: false, message: 'Enter a valid quantity > 0' });
+      setChartToast({ ok: false, message: 'Enter a valid quantity > 0' });
+      return;
+    }
+
+    const lmtPrice =
+      limitPriceOverride !== undefined && limitPriceOverride > 0
+        ? limitPriceOverride
+        : parseFloat(manualLimitPrice) || contextMenu?.price || tapTradeBar?.price || 0;
+
+    if (!lmtPrice || lmtPrice <= 0) {
+      setManualOrderFeedback({ ok: false, message: 'Enter a valid limit entry price > 0' });
+      setChartToast({ ok: false, message: 'Enter a valid limit entry price > 0' });
+      return;
+    }
+
+    setManualLimitPrice(lmtPrice.toFixed(priceDecimals));
+    setStagedIdempotencyKey(`ord-${activeSymbol.epic}-${Date.now()}`);
+    setManualOrderFeedback(null);
+    setConfirmNewOrderModalOpen(true);
+  };
+
+  // Confirmed Limit Order submission to Capital.com (only invoked from explicit Confirmation Modal)
   const submitChartLimitOrderDirect = async (directionOverride?: 'BUY' | 'SELL', limitPriceOverride?: number) => {
     const dir = directionOverride || manualOrderDir;
     setManualOrderDir(dir);
@@ -1966,7 +2023,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
       }
     }
 
-    const idempotencyKey = `ord-${activeSymbol.epic}-${Date.now()}`;
+    const idempotencyKey = stagedIdempotencyKey || `ord-${activeSymbol.epic}-${Date.now()}`;
 
     setSubmittingManualOrder(true);
     setManualOrderFeedback(null);
@@ -2020,7 +2077,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
   };
 
   const handleRequestOrderConfirmation = () => {
-    void submitChartLimitOrderDirect();
+    stageOrderForConfirmationModal();
   };
 
   const handleSubmitManualOrder = async () => {
@@ -2261,7 +2318,10 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
     }
   };
 
-  // Unified Pointer/Touch/Mouse handlers: separates Drawing tools, Crosshair, Pan, Limit Picker, Single-Tap Trade Bar, and Long-Press Context Menu
+  // Unified Pointer/Touch/Mouse handlers:
+  // - Single tap: selects brick / inspects price / updates crosshair ONLY (never opens order window or moves chart)
+  // - Double tap: opens the floating Order-Entry Window at the tapped price (requires explicit confirmation modal before placement)
+  // - Horizontal drag (>12px deadzone): pans chart history smoothly without triggering double-tap
   const handlePointerDown = (clientX: number, clientY: number, button: number) => {
     if (button === 2 || draggingLevelRef.current) return;
     if (longPressTimerRef.current) {
@@ -2298,19 +2358,9 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
     }
 
     pointerDownInfoRef.current = { x: clientX, y: clientY, ts: Date.now(), moved: false };
-    setIsDraggingChart(true);
+    setIsDraggingChart(false);
     dragStartXRef.current = clientX;
     dragStartPanRef.current = activePan;
-
-    // Long-press (~450ms) without movement opens the full context menu on mobile/iPad/desktop
-    longPressTimerRef.current = setTimeout(() => {
-      if (pointerDownInfoRef.current && !pointerDownInfoRef.current.moved && !draggingLevelRef.current) {
-        setIsDraggingChart(false);
-        dragStartXRef.current = null;
-        openContextMenuAtCoord(clientX, clientY);
-        pointerDownInfoRef.current = null;
-      }
-    }, 450);
   };
 
   const handlePointerMove = (clientX: number, clientY: number) => {
@@ -2321,12 +2371,14 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
     const yPct = Math.max(0, Math.min(100, ((clientY - rect.top) / Math.max(1, rect.height)) * 100));
 
     if (pointerDownInfoRef.current) {
-      const dist = Math.hypot(clientX - pointerDownInfoRef.current.x, clientY - pointerDownInfoRef.current.y);
-      if (dist > 8) {
+      const dx = clientX - pointerDownInfoRef.current.x;
+      const dy = clientY - pointerDownInfoRef.current.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist > 12) {
         pointerDownInfoRef.current.moved = true;
-        if (longPressTimerRef.current) {
-          clearTimeout(longPressTimerRef.current);
-          longPressTimerRef.current = null;
+        lastTapRef.current = null;
+        if (Math.abs(dx) >= Math.abs(dy) * 1.1) {
+          setIsDraggingChart(true);
         }
       }
     }
@@ -2351,16 +2403,18 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
 
     if (
       activeTool === 'pointer' &&
-      isDraggingChart &&
       dragStartXRef.current !== null &&
       pointerDownInfoRef.current?.moved &&
       !draggingLevelRef.current
     ) {
-      const deltaX = clientX - dragStartXRef.current;
-      const pxPerBrick = Math.max(3, (rect.width * 0.96) / Math.max(8, visibleBricks.length));
-      const brickDelta = Math.round(deltaX / pxPerBrick);
-      const nextPan = Math.min(maxPan, Math.max(0, dragStartPanRef.current + brickDelta));
-      updateActiveViewport(cur => ({ ...cur, panOffsetFromRight: nextPan }));
+      const rawDeltaX = clientX - dragStartXRef.current;
+      if (Math.abs(rawDeltaX) > 12) {
+        const effectiveDeltaX = rawDeltaX > 0 ? rawDeltaX - 12 : rawDeltaX + 12;
+        const pxPerBrick = Math.max(4, (rect.width * 0.96) / Math.max(8, visibleBricks.length));
+        const brickDelta = Math.round(effectiveDeltaX / pxPerBrick);
+        const nextPan = Math.min(maxPan, Math.max(0, dragStartPanRef.current + brickDelta));
+        updateActiveViewport(cur => ({ ...cur, panOffsetFromRight: nextPan }));
+      }
     }
   };
 
@@ -2374,43 +2428,75 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
     setIsDraggingChart(false);
     dragStartXRef.current = null;
 
-    // Single tap / click in pointer mode without panning (< 8px movement, < 430ms) opens floating Touch Trade Bar
     if (
       activeTool === 'pointer' &&
       downInfo &&
       !downInfo.moved &&
-      Date.now() - downInfo.ts < 430 &&
+      Date.now() - downInfo.ts < 380 &&
       chartCanvasRef.current &&
       !draggingLevelRef.current
     ) {
       if (contextMenu) {
         setContextMenu(null);
+        lastTapRef.current = null;
         return;
       }
       if (selectedDrawingId) {
         setSelectedDrawingId(null);
+        lastTapRef.current = null;
         return;
       }
+
       const plotEl = plotAreaRef.current || chartCanvasRef.current;
       const rect = plotEl.getBoundingClientRect();
       if (downInfo.x <= rect.right) {
         const rawXPct = Math.max(4, Math.min(72, ((downInfo.x - rect.left) / Math.max(1, rect.width)) * 100));
         const rawYPct = Math.max(4, Math.min(96, ((downInfo.y - rect.top) / Math.max(1, rect.height)) * 100));
         const tappedPx = snapPriceToTick(yPercentToPrice(rawYPct));
-        const decimals = activeSymbol.tick < 0.01 ? 4 : activeSymbol.tick < 0.1 ? 2 : 1;
-        const ask = activeSymbol.ask || activeSymbol.cmp;
-        const inferredDir: 'BUY' | 'SELL' = tappedPx < ask ? 'BUY' : 'SELL';
+        const now = Date.now();
+        const prevTap = lastTapRef.current;
+        const isDoubleTap =
+          prevTap !== null &&
+          now - prevTap.ts >= 40 &&
+          now - prevTap.ts <= 380 &&
+          Math.hypot(downInfo.x - prevTap.x, downInfo.y - prevTap.y) <= 36;
 
-        setManualOrderDir(inferredDir);
-        setManualOrderType('LIMIT');
-        setManualLimitPrice(tappedPx.toFixed(decimals));
-        setManualStopLoss('');
-        setManualTakeProfit('');
-        setTapTradeBar({
-          xPct: Math.max(4, Math.min(54, rawXPct)),
-          yPct: rawYPct,
-          price: tappedPx,
-        });
+        if (isDoubleTap) {
+          // DOUBLE-TAP: Open Order-Entry Window with selected instrument, direction, and price
+          lastTapRef.current = null;
+          const decimals = activeSymbol.tick < 0.01 ? 4 : activeSymbol.tick < 0.1 ? 2 : 1;
+          const ask = activeSymbol.ask || activeSymbol.cmp;
+          const inferredDir: 'BUY' | 'SELL' = tappedPx < ask ? 'BUY' : 'SELL';
+
+          setManualOrderDir(inferredDir);
+          setManualOrderType('LIMIT');
+          setManualLimitPrice(tappedPx.toFixed(decimals));
+          setManualStopLoss('');
+          setManualTakeProfit('');
+          setManualOrderFeedback(null);
+          setTapTradeBar({
+            xPct: Math.max(4, Math.min(54, rawXPct)),
+            yPct: rawYPct,
+            price: tappedPx,
+          });
+        } else {
+          // SINGLE-TAP: Record tap for double-tap detection, inspect brick/crosshair ONLY, and close any open tap bar
+          lastTapRef.current = { ts: now, x: downInfo.x, y: downInfo.y };
+          if (tapTradeBar) {
+            setTapTradeBar(null);
+          }
+          if (crosshairEnabled) {
+            setCrosshairPos({ xPct: rawXPct, yPct: rawYPct, price: tappedPx });
+          }
+          if (visibleBricks.length > 0) {
+            const approxIdx = Math.round((rawXPct - 1) / plotSlotWidthPct - 0.5);
+            const clampedIdx = Math.max(0, Math.min(visibleBricks.length - 1, approxIdx));
+            const targetBrick = visibleBricks[clampedIdx];
+            if (targetBrick) {
+              setHoveredBrickIdx(targetBrick.index);
+            }
+          }
+        }
       }
     }
   };
@@ -2577,19 +2663,19 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
       : null;
 
   return (
-    <div className="space-y-2">
+    <div className="flex-1 min-h-0 w-full flex flex-col overflow-hidden">
       {/* =====================================================================
-          TRADINGVIEW-STYLE MAXIMIZED RENKO CHART WORKSPACE
+          TRADINGVIEW-STYLE MAXIMIZED FULL-SCREEN RENKO CHART WORKSPACE
          ===================================================================== */}
       <div
         className={`${
           chartFullscreen
             ? 'fixed inset-0 z-50 bg-[#050811] chart-fullscreen-safe flex flex-col overflow-hidden'
-            : 'bg-[#090d16] border border-slate-800/95 rounded-xl shadow-2xl flex flex-col min-h-[750px] overflow-visible'
+            : 'bg-[#090d16] border border-slate-800/95 rounded-lg shadow-2xl flex-1 min-h-0 flex flex-col overflow-hidden'
         } transition-all duration-150`}
       >
-        {/* MINIMIZED SINGLE-ROW CHART HEADER (Instrument Tabs + Unboxed Telemetry + Top-Right Fullscreen) */}
-        <div className="bg-[#070b14] border-b border-slate-800/90 px-2 sm:px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-x-2.5 gap-y-1.5 shrink-0">
+        {/* CHART TOOLBAR: Instrument Selector · Data-Source · CMP · Renko Direction · Brick Size · ATR Config · Wave/Signal Status · Chart & Panel Controls */}
+        <div className="bg-[#070b14] border-b border-slate-800/90 px-2 py-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 shrink-0">
           {/* Left: 5 Instrument Tabs */}
           <div className="flex items-center gap-1 overflow-x-auto no-scrollbar max-w-full">
             {orderedEpics.map(epic => {
@@ -2603,7 +2689,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                   key={epic}
                   type="button"
                   onClick={() => onSelectEpic(epic)}
-                  className={`h-8 sm:h-7 px-2 rounded-md font-mono text-[11px] transition flex items-center gap-1 shrink-0 border whitespace-nowrap ${
+                  className={`h-7 px-2 rounded-md font-mono text-[11px] transition flex items-center gap-1 shrink-0 border whitespace-nowrap ${
                     isSelected
                       ? 'bg-emerald-500/15 text-white border-emerald-400/70 font-extrabold shadow-sm'
                       : 'bg-[#050811] text-slate-400 border-slate-800/90 hover:text-slate-200 hover:border-slate-700'
@@ -2619,12 +2705,19 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
             })}
           </div>
 
-          {/* Center: Clean Unboxed Instrument Title + Data Source Indicator + Telemetry */}
-          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono text-[11px] tabular-nums">
-            <span className="text-xs font-extrabold text-white tracking-tight whitespace-nowrap">
+          {/* Center: Data-Source Status + Current Price + Renko Direction + Brick Size + ATR Config + Wave/Signal Status */}
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[11px] tabular-nums">
+            <span className="text-[11px] font-extrabold text-white tracking-tight whitespace-nowrap hidden xl:inline">
               {activeMeta.display}
             </span>
-            {activeSymbol.dataSource === 'YAHOO' ? (
+            {activeSymbol.dataSourceLabel === 'DATA STALE' ? (
+              <span
+                title="DATA STALE — Capital.com market quote timestamp exceeds freshness threshold or market is paused"
+                className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/70 text-amber-300 text-[10px] font-extrabold whitespace-nowrap"
+              >
+                DATA STALE
+              </span>
+            ) : activeSymbol.dataSource === 'YAHOO' ? (
               <span
                 title={
                   activeSymbol.dataSourceLabel ||
@@ -2646,20 +2739,16 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
               </span>
             ) : activeSymbol.dataSource === 'CAPITAL' ? (
               <span
-                title="Live Capital.com Spot CFD candles and broker quotes"
-                className="text-[10px] font-bold text-emerald-400 whitespace-nowrap"
+                title="CAPITAL.COM LIVE DATA — Genuine live Capital.com Spot CFD candles and fresh broker quotes (Read-Only)"
+                className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-[10px] font-extrabold text-emerald-300 whitespace-nowrap"
               >
-                Capital.com Live
+                CAPITAL.COM LIVE DATA
               </span>
             ) : (
               <span className="text-[10px] font-bold text-slate-400 whitespace-nowrap">
                 Syncing Feed
               </span>
             )}
-            <span className={`font-bold whitespace-nowrap ${isBullTrend ? 'text-emerald-400' : 'text-rose-400'}`}>
-              {isBullTrend ? `↗ BULL (${activeSymbol.greenRun}G)` : `↘ BEAR (${activeSymbol.redRun}R)`}
-            </span>
-            <span className="text-slate-700 hidden sm:inline">·</span>
             <span
               className={`inline-flex items-center gap-1 px-1 rounded whitespace-nowrap ${
                 flashDir === 'up' ? 'animate-flash-up' : flashDir === 'down' ? 'animate-flash-down' : ''
@@ -2676,150 +2765,93 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                 <ArrowDownRight className="w-3 h-3 text-rose-400" />
               ) : null}
             </span>
-            <span className="text-slate-700 hidden md:inline">·</span>
+            <span className="text-slate-700 hidden sm:inline">·</span>
+            <span className={`font-bold whitespace-nowrap ${isBullTrend ? 'text-emerald-400' : 'text-rose-400'}`}>
+              {isBullTrend ? `↗ BULL (${activeSymbol.greenRun}G)` : `↘ BEAR (${activeSymbol.redRun}R)`}
+            </span>
+            <span className="text-slate-700 hidden sm:inline">·</span>
             <span className="text-slate-400 hidden sm:inline whitespace-nowrap">
               Brick <strong className="text-cyan-400">${fmtPrice(activeSymbol.brickSize, activeSymbol.tick)}</strong>
             </span>
+            <span className="text-slate-700 hidden md:inline">·</span>
+            <span className="text-slate-400 hidden md:inline whitespace-nowrap">
+              ATR({activeSymbol.config.atrLen})/{activeSymbol.config.atrDiv}{' '}
+              <strong className="text-slate-200">${fmtPrice(activeSymbol.atr23h, activeSymbol.tick)}</strong>
+            </span>
             <span className="text-slate-700 hidden lg:inline">·</span>
             <span className="text-slate-400 hidden lg:inline whitespace-nowrap">
-              ATR({activeSymbol.config.atrLen}) <strong className="text-slate-200">${fmtPrice(activeSymbol.atr23h, activeSymbol.tick)}</strong>
+              Signal{' '}
+              <strong className={isQualified ? 'text-emerald-400' : 'text-cyan-300'}>
+                {isQualified ? `QUALIFIED (${isBullTrend ? 'BUY' : 'SELL'})` : waveLifecycle}
+              </strong>
             </span>
-            <span className="text-slate-700 hidden xl:inline">·</span>
-            <span className="text-slate-400 hidden xl:inline whitespace-nowrap">
-              Wave <strong className="text-cyan-300">{waveLifecycle}</strong>
-            </span>
-            {(symOpenPos.length > 0 || symPendingOrders.length > 0) && (
-              <span className="text-amber-300 font-bold whitespace-nowrap">
-                · {symOpenPos.length} Open / {symPendingOrders.length} Pend{' '}
-                <span className={symUnrealizedPnl >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
-                  ({symUnrealizedPnl >= 0 ? '+' : '-'}${Math.abs(symUnrealizedPnl).toFixed(2)})
-                </span>
-              </span>
-            )}
           </div>
 
-          {/* Right: Margin %, Mode, Contextual Manual Deploy, Scripts Drawer & TOP-RIGHT FULLSCREEN */}
-          <div className="flex flex-wrap items-center gap-1.5 ml-auto">
-            {editingMarginEpic === activeSymbol.epic ? (
-              <div className="flex items-center gap-1 bg-slate-900 border border-cyan-500/50 rounded-md px-1.5 py-0.5 text-[11px] font-mono">
-                <input
-                  type="number"
-                  step="0.5"
-                  min="0.5"
-                  max="50"
-                  value={tempMargin1}
-                  onChange={e => setTempMargin1(e.target.value)}
-                  className="w-10 bg-[#070a12] border border-slate-700 rounded px-1 py-0.5 text-emerald-400 font-bold text-center"
-                />
-                <span className="text-slate-500">+</span>
-                <input
-                  type="number"
-                  step="0.5"
-                  min="0.5"
-                  max="50"
-                  value={tempMargin2}
-                  onChange={e => setTempMargin2(e.target.value)}
-                  className="w-10 bg-[#070a12] border border-slate-700 rounded px-1 py-0.5 text-cyan-400 font-bold text-center"
-                />
-                <button
-                  type="button"
-                  onClick={() => {
-                    onUpdateSymbolConfig(activeSymbol.epic, {
-                      lot1MarginPct: Math.max(0.5, parseFloat(tempMargin1) || 1),
-                      lot2MarginPct: Math.max(0.5, parseFloat(tempMargin2) || 1),
-                    });
-                    setEditingMarginEpic(null);
-                  }}
-                  className="px-1.5 py-0.5 rounded bg-emerald-600 text-white font-bold text-[10px]"
-                >
-                  Save
-                </button>
-              </div>
-            ) : (
-              <button
-                type="button"
-                onClick={() => {
-                  setEditingMarginEpic(activeSymbol.epic);
-                  setTempMargin1(String(m1));
-                  setTempMargin2(String(m2));
-                }}
-                className="h-8 sm:h-7 flex items-center gap-1 px-2 rounded-md bg-slate-900 hover:bg-slate-800 border border-slate-800 text-[11px] font-mono transition whitespace-nowrap shrink-0"
-                title="Edit Leg 1 + Leg 2 Margin Allocation (%)"
-              >
-                <Percent className="w-3 h-3 text-emerald-400" />
-                <span className="text-slate-300 tabular-nums">
-                  {m1}%+{m2}%
-                </span>
-              </button>
-            )}
-
+          {/* Right: Go to Latest, Scripts, Panel Toggle & Fullscreen (No duplicate upper MANUAL or Lot Size / Deploy controls) */}
+          <div className="flex flex-wrap items-center gap-1 ml-auto">
             <button
               type="button"
-              onClick={() => onUpdateSymbolConfig(activeSymbol.epic, { autoMode: !isAuto })}
-              className={`h-8 sm:h-7 px-2 rounded-md text-[11px] font-mono font-bold flex items-center gap-1 border transition whitespace-nowrap shrink-0 ${
-                isAuto && globalPaused
-                  ? 'bg-amber-500/15 text-amber-300 border-amber-500/40'
-                  : isAuto
-                  ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/50'
-                  : 'bg-amber-500/20 text-amber-300 border-amber-500/50 hover:bg-amber-500/30'
+              onClick={() => updateActiveViewport(cur => ({ ...cur, panOffsetFromRight: 0 }))}
+              title="Recenter Chart to Latest Confirmed Brick"
+              className={`h-7 px-2 rounded-md font-mono text-[10px] font-extrabold flex items-center gap-1 border transition whitespace-nowrap shrink-0 ${
+                activePan > 0
+                  ? 'bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border-amber-400/70'
+                  : 'bg-[#050811] hover:bg-slate-800 text-slate-300 border-slate-800'
               }`}
-              title="Toggle Autonomous vs Manual Execution Mode for this Instrument"
             >
-              <Zap className="w-3 h-3" />
-              <span>{isAuto ? (globalPaused ? 'AUTO (PAUSED)' : 'AUTO') : 'MANUAL'}</span>
+              <RotateCcw className="w-3 h-3 text-amber-400" />
+              <span className="hidden sm:inline">Go to Latest</span>
             </button>
-
-            {!isAuto && (
-              <>
-                {hasActivePos || isFrozen ? (
-                  <div className="h-8 sm:h-7 px-2 rounded-md bg-amber-950/40 border border-amber-500/40 text-amber-300 text-[11px] font-mono font-bold flex items-center gap-1 whitespace-nowrap shrink-0">
-                    <Lock className="w-3 h-3 text-amber-400" />
-                    <span>{activeSymbol.activeSide || 'WAVE'} LOCKED</span>
-                  </div>
-                ) : isQualified ? (
-                  <button
-                    type="button"
-                    disabled={deployingEpic !== null}
-                    onClick={() => handleDeploy(activeSymbol, isBullTrend ? 'BUY' : 'SELL')}
-                    className={`h-8 sm:h-7 px-2.5 rounded-md font-mono text-[11px] font-extrabold flex items-center gap-1 transition shadow-sm whitespace-nowrap shrink-0 ${
-                      isBullTrend
-                        ? 'bg-[#00c49f] hover:bg-[#00b08e] text-slate-950'
-                        : 'bg-[#f43f5e] hover:bg-[#e11d48] text-white'
-                    }`}
-                  >
-                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                    <span>
-                      {deployingEpic === `${activeSymbol.epic}-${isBullTrend ? 'BUY' : 'SELL'}`
-                        ? 'Submitting...'
-                        : isBullTrend
-                        ? `Deploy BUY 1`
-                        : `Deploy SELL 1`}
-                    </span>
-                  </button>
-                ) : (
-                  <div className="h-8 sm:h-7 px-2 rounded-md bg-slate-900/90 border border-slate-800 text-slate-400 text-[10px] font-mono hidden sm:flex items-center gap-1 whitespace-nowrap shrink-0">
-                    <Lock className="w-3 h-3 text-slate-500" />
-                    <span>Wait #2</span>
-                  </div>
-                )}
-              </>
-            )}
 
             {!chartFullscreen && (
               <button
                 type="button"
                 onClick={() => setShowScriptsDrawer(prev => !prev)}
-                className={`h-8 sm:h-7 px-2 rounded-md text-[11px] font-mono font-bold flex items-center gap-1 border transition whitespace-nowrap shrink-0 ${
+                className={`h-7 px-2 rounded-md text-[11px] font-mono font-bold hidden md:flex items-center gap-1 border transition whitespace-nowrap shrink-0 ${
                   showScriptsDrawer
                     ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/50'
                     : 'bg-[#050811] text-slate-300 border-slate-800 hover:bg-slate-800'
                 }`}
-                title="Show or collapse Strategy Scripts & Exporter below chart"
+                title="Show or collapse Strategy Scripts & Exporter"
               >
                 <FileCode className="w-3.5 h-3.5 text-emerald-400" />
-                <span className="hidden md:inline">Scripts</span>
+                <span className="hidden xl:inline">Scripts</span>
               </button>
             )}
+
+            {/* Desktop Right Panel Collapse/Expand Button */}
+            <button
+              type="button"
+              onClick={() => setShowRightPanelDesktop(prev => !prev)}
+              className={`h-7 px-2 rounded-md font-mono text-[11px] font-bold hidden lg:flex items-center gap-1 border transition whitespace-nowrap shrink-0 ${
+                showRightPanelDesktop
+                  ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/40'
+                  : 'bg-[#050811] text-slate-300 border-slate-800 hover:bg-slate-800'
+              }`}
+              title={showRightPanelDesktop ? 'Collapse Right Panel for Maximum Chart Width' : 'Expand Right Strategy Panel'}
+            >
+              {showRightPanelDesktop ? (
+                <PanelRightClose className="w-3.5 h-3.5 text-cyan-400" />
+              ) : (
+                <PanelRightOpen className="w-3.5 h-3.5 text-cyan-400" />
+              )}
+              <span className="hidden xl:inline">{showRightPanelDesktop ? 'Panel' : 'Show Panel'}</span>
+            </button>
+
+            {/* iPad / iPhone Slide-Over Right Panel Button */}
+            <button
+              type="button"
+              onClick={() => setShowMobileRightDrawer(prev => !prev)}
+              className={`h-7 px-2 rounded-md font-mono text-[11px] font-bold flex lg:hidden items-center gap-1 border transition whitespace-nowrap shrink-0 ${
+                showMobileRightDrawer
+                  ? 'bg-cyan-500/20 text-cyan-300 border-cyan-400/60'
+                  : 'bg-[#050811] text-cyan-300 border-slate-800 hover:bg-slate-800'
+              }`}
+              title="Open Instrument & Strategy Panel"
+            >
+              <Sliders className="w-3.5 h-3.5 text-cyan-400" />
+              <span>Panel</span>
+            </button>
 
             {/* TOP-RIGHT INSIDE-CHART FULLSCREEN / EXIT FULLSCREEN CONTROL */}
             <button
@@ -2827,7 +2859,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
               onClick={() => setChartFullscreen(prev => !prev)}
               aria-label={chartFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen'}
               title={chartFullscreen ? 'Exit Fullscreen (Esc)' : 'Expand Chart to Fullscreen'}
-              className={`h-9 sm:h-7 px-2.5 rounded-md font-mono text-[11px] font-extrabold flex items-center gap-1 border transition whitespace-nowrap shrink-0 touch-manipulation ${
+              className={`h-7 px-2 rounded-md font-mono text-[11px] font-extrabold flex items-center gap-1 border transition whitespace-nowrap shrink-0 touch-manipulation ${
                 chartFullscreen
                   ? 'bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border-amber-400/70'
                   : 'bg-slate-800/90 hover:bg-slate-700 text-slate-100 border-slate-700'
@@ -2836,7 +2868,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
               {chartFullscreen ? (
                 <>
                   <Minimize2 className="w-3.5 h-3.5 text-amber-300" />
-                  <span>Exit Fullscreen</span>
+                  <span>Exit</span>
                 </>
               ) : (
                 <>
@@ -3143,7 +3175,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                 <button
                   type="button"
                   disabled={submittingManualOrder || !stagedRiskPreview.isValid}
-                  onClick={() => void submitChartLimitOrderDirect()}
+                  onClick={() => stageOrderForConfirmationModal()}
                   className={`px-3.5 py-1.5 rounded-lg font-extrabold text-xs shadow transition disabled:opacity-40 ${
                     manualOrderDir === 'BUY'
                       ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950'
@@ -3152,7 +3184,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                 >
                   {submittingManualOrder
                     ? 'Placing Limit Order...'
-                    : `Place ${manualOrderDir} LIMIT (${manualQuantity} Lots)`}
+                    : `Review & Confirm ${manualOrderDir} LIMIT (${manualQuantity} Lots)`}
                 </button>
               </div>
             </div>
@@ -3242,7 +3274,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                 </div>
               ) : (
                 <span className="text-slate-400">
-                  Drag to pan · Pinch or bottom buttons to zoom · Tap or right-click for limit ticket
+                  Drag to pan · Pinch or bottom buttons to zoom · Double-tap or right-click for limit order ticket
                 </span>
               )}
 
@@ -3313,8 +3345,14 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                 }}
                 showHud={showHud}
                 onToggleHud={() => setShowHud(prev => !prev)}
-                showTunerDrawer={showTunerDrawer}
-                onToggleTunerDrawer={() => setShowTunerDrawer(prev => !prev)}
+                showTunerDrawer={showRightPanelDesktop || showMobileRightDrawer}
+                onToggleTunerDrawer={() => {
+                  if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+                    setShowMobileRightDrawer(prev => !prev);
+                  } else {
+                    setShowRightPanelDesktop(prev => !prev);
+                  }
+                }}
                 manualTicketOpen={manualTicketOpen}
                 onToggleOrderTicket={() => {
                   if (manualTicketOpen) {
@@ -3332,7 +3370,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                 onRefresh={onRefresh}
               />
 
-              {/* Interactive Renko Chart Canvas */}
+              {/* Interactive Renko Chart Canvas (Full-Height Flex Container — Zero Vertical Page Scroll) */}
               <div
                 ref={chartCanvasRef}
                 onContextMenu={handleChartContextMenu}
@@ -3351,6 +3389,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                       longPressTimerRef.current = null;
                     }
                     pointerDownInfoRef.current = null;
+                    lastTapRef.current = null;
                     setIsDraggingChart(false);
                     const dist = Math.hypot(
                       e.touches[0].clientX - e.touches[1].clientX,
@@ -3365,6 +3404,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                 }}
                 onTouchMove={e => {
                   if (e.touches.length === 2 && pinchStartRef.current) {
+                    lastTapRef.current = null;
                     const dist = Math.hypot(
                       e.touches[0].clientX - e.touches[1].clientX,
                       e.touches[0].clientY - e.touches[1].clientY
@@ -3392,11 +3432,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                   }
                 }}
                 style={{ touchAction: 'none' }}
-                className={`relative flex-1 ${
-                  chartFullscreen
-                    ? 'min-h-0 h-full'
-                    : 'min-h-[420px] sm:min-h-[540px] lg:min-h-[calc(100dvh-235px)]'
-                } select-none overflow-hidden ${
+                className={`relative flex-1 min-h-0 h-full select-none overflow-hidden ${
                   draggingLevel
                     ? 'cursor-ns-resize'
                     : activeTool !== 'pointer' || crosshairEnabled
@@ -3488,7 +3524,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                   </div>
                 )}
 
-                {/* MOBILE / TABLET / DESKTOP SINGLE-TAP FLOATING CHART LIMIT BAR */}
+                {/* DOUBLE-TAP FLOATING ORDER-ENTRY WINDOW (Displays Selected Instrument, Order Direction, and Selected Price; Requires Confirmation Modal) */}
                 {tapTradeBar && !contextMenu && (
                   <div
                     style={{
@@ -3500,12 +3536,26 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                     onMouseDown={e => e.stopPropagation()}
                     onTouchStart={e => e.stopPropagation()}
                     onPointerDown={e => e.stopPropagation()}
-                    className="absolute z-45 rounded-xl bg-[#070b14]/98 border border-blue-500/70 shadow-2xl p-2.5 font-mono text-xs space-y-2 backdrop-blur-md w-64 sm:w-72"
+                    className="absolute z-45 rounded-xl bg-[#070b14]/98 border border-blue-500/70 shadow-2xl p-2.5 font-mono text-xs space-y-2 backdrop-blur-md w-68 sm:w-76"
                   >
-                    <div className="flex items-center justify-between border-b border-slate-800 pb-1 text-[11px]">
-                      <span className="font-extrabold text-blue-300 tabular-nums">
-                        LIMIT @ ${fmtPrice(tapTradeBar.price, activeSymbol.tick)}
-                      </span>
+                    <div className="flex items-center justify-between border-b border-slate-800 pb-1.5 text-[11px]">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-extrabold text-white">{activeSymbol.epic}</span>
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[9px] font-extrabold ${
+                              manualOrderDir === 'BUY'
+                                ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                                : 'bg-rose-500/20 text-rose-300 border border-rose-500/40'
+                            }`}
+                          >
+                            {manualOrderDir} LIMIT
+                          </span>
+                        </div>
+                        <div className="text-[10px] text-blue-300 font-bold tabular-nums mt-0.5">
+                          Selected Price: ${fmtPrice(tapTradeBar.price, activeSymbol.tick)}
+                        </div>
+                      </div>
                       <button
                         type="button"
                         onClick={() => setTapTradeBar(null)}
@@ -3539,16 +3589,16 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                       <button
                         type="button"
                         disabled={submittingManualOrder}
-                        onClick={() => void submitChartLimitOrderDirect('BUY', tapTradeBar.price)}
-                        className="px-2 py-2 rounded-lg bg-blue-500/20 hover:bg-blue-500/35 border border-blue-400/70 text-blue-200 font-extrabold text-[11px] text-center tabular-nums disabled:opacity-40"
+                        onClick={() => stageOrderForConfirmationModal('BUY', tapTradeBar.price)}
+                        className="px-2 py-2 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-400/70 text-emerald-200 font-extrabold text-[10px] text-center tabular-nums disabled:opacity-40"
                       >
                         BUY LIMIT @ ${fmtPrice(tapTradeBar.price, activeSymbol.tick)}
                       </button>
                       <button
                         type="button"
                         disabled={submittingManualOrder}
-                        onClick={() => void submitChartLimitOrderDirect('SELL', tapTradeBar.price)}
-                        className="px-2 py-2 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/35 border border-indigo-400/70 text-indigo-200 font-extrabold text-[11px] text-center tabular-nums disabled:opacity-40"
+                        onClick={() => stageOrderForConfirmationModal('SELL', tapTradeBar.price)}
+                        className="px-2 py-2 rounded-lg bg-rose-500/20 hover:bg-rose-500/35 border border-rose-400/70 text-rose-200 font-extrabold text-[10px] text-center tabular-nums disabled:opacity-40"
                       >
                         SELL LIMIT @ ${fmtPrice(tapTradeBar.price, activeSymbol.tick)}
                       </button>
@@ -3556,7 +3606,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                   </div>
                 )}
 
-                {/* RIGHT-CLICK / LONG-PRESS CHART LIMIT ORDER MENU */}
+                {/* RIGHT-CLICK CHART LIMIT ORDER MENU (Stages Order & Opens Confirmation Modal) */}
                 {contextMenu && (
                   <div
                     style={{
@@ -3637,7 +3687,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                         type="button"
                         disabled={submittingManualOrder}
                         onClick={() =>
-                          void submitChartLimitOrderDirect('BUY', parseFloat(manualLimitPrice) || contextMenu.price)
+                          stageOrderForConfirmationModal('BUY', parseFloat(manualLimitPrice) || contextMenu.price)
                         }
                         className="w-full text-left px-2.5 py-2 rounded-lg bg-blue-500/20 hover:bg-blue-500/35 border border-blue-400/60 text-blue-200 font-extrabold flex items-center justify-between transition tabular-nums disabled:opacity-40"
                       >
@@ -3651,7 +3701,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                         type="button"
                         disabled={submittingManualOrder}
                         onClick={() =>
-                          void submitChartLimitOrderDirect('SELL', parseFloat(manualLimitPrice) || contextMenu.price)
+                          stageOrderForConfirmationModal('SELL', parseFloat(manualLimitPrice) || contextMenu.price)
                         }
                         className="w-full text-left px-2.5 py-2 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/35 border border-indigo-400/60 text-indigo-200 font-extrabold flex items-center justify-between transition tabular-nums disabled:opacity-40"
                       >
@@ -4239,422 +4289,511 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
               onPanNewer={handlePanRight}
               onJumpToLatest={() => updateActiveViewport(cur => ({ ...cur, panOffsetFromRight: 0 }))}
             />
+
+            {/* COMPACT MOBILE / IPAD QUICK STATUS BAR (< lg) — Keeps Chart 100% Width While Exposing Key Strategy Levels & Drawer Trigger */}
+            <div className="flex lg:hidden items-center justify-between gap-2 px-2.5 py-1 bg-[#070b14] border-t border-slate-800/90 font-mono text-[10px] shrink-0 overflow-x-auto no-scrollbar">
+              <div className="flex items-center gap-2 whitespace-nowrap tabular-nums">
+                <span className="font-extrabold text-white">{activeSymbol.epic}</span>
+                <span className="text-amber-300 font-bold">${fmtPrice(activeSymbol.cmp, activeSymbol.tick)}</span>
+                <span className="text-cyan-400">Brick ${fmtPrice(activeSymbol.brickSize, activeSymbol.tick)}</span>
+                <span className="text-slate-400">
+                  {isBullTrend ? `BUY1 $${fmtPrice(displayBuy1, activeSymbol.tick)}` : `SELL1 $${fmtPrice(displaySell1, activeSymbol.tick)}`}
+                </span>
+                <span className="text-rose-400">SL ${fmtPrice(activeRevStopLoss, activeSymbol.tick)}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowMobileRightDrawer(true)}
+                className="px-2 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/40 text-cyan-300 font-bold whitespace-nowrap shrink-0 flex items-center gap-1"
+              >
+                <Sliders className="w-3 h-3" />
+                <span>Strategy &amp; Levels</span>
+              </button>
+            </div>
           </div>
 
-          {/* PERMANENT RIGHT COLUMN MATCHING REFERENCE SCREENSHOT: ACTIVE INSTRUMENT CARD + RENKO STRATEGY TUNER */}
-          <div className="w-80 lg:w-88 xl:w-96 shrink-0 bg-[#070b14] border-l border-slate-800/90 p-2.5 flex flex-col gap-2.5 overflow-y-auto">
-            {/* TOP RIGHT CARD: SELECTED INSTRUMENT LIVE MONITOR */}
-            <div className="rounded-2xl p-3.5 bg-[#090d14] border border-slate-800/90 space-y-3 font-mono">
-              {/* 1. Header: Tag Box, Title + LIVE badge, Subtitle + MANUAL/AUTO Button */}
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <div
-                    className={`w-9 h-9 rounded-xl flex items-center justify-center font-mono font-bold text-xs tracking-wider shrink-0 border ${activeMeta.tagClass}`}
-                  >
-                    {activeMeta.tag}
+          {/* COMPACT 10-SECTION RIGHT-SIDE PANEL (Desktop Permanent/Collapsible Dock + iPad/iPhone Slide-Over Sheet) */}
+          {(() => {
+            const renderCompactRightPanelContent = (isMobileSheet: boolean) => (
+              <div className="space-y-2 font-mono text-xs">
+                {/* Mobile Sheet Header */}
+                {isMobileSheet && (
+                  <div className="flex items-center justify-between pb-1.5 border-b border-slate-800">
+                    <span className="text-xs font-extrabold text-cyan-300 uppercase tracking-wider">
+                      Instrument &amp; Renko Strategy Panel
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowMobileRightDrawer(false)}
+                      className="px-2 py-0.5 rounded bg-slate-800 text-slate-200 text-xs font-bold"
+                    >
+                      Close ✕
+                    </button>
                   </div>
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-base font-extrabold text-white tracking-tight leading-none">
-                        {activeSymbol.epic}
+                )}
+
+                {/* CARD A: SECTIONS 1–9 (Instrument, CMP, Bid/Ask, ATR/Brick, Signal, Levels, SL/TP, Positions, Margin, Mode) */}
+                <div className="rounded-xl p-2.5 bg-[#090d14] border border-slate-800/90 space-y-2">
+                  {/* Section 1 & 9: Selected Instrument, Data Source & MANUAL/AUTO Execution Mode */}
+                  <div className="flex items-center justify-between gap-1.5">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <div
+                        className={`w-7 h-7 rounded-lg flex items-center justify-center font-mono font-bold text-[10px] tracking-wider shrink-0 border ${activeMeta.tagClass}`}
+                      >
+                        {activeMeta.tag}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1">
+                          <span className="text-sm font-extrabold text-white tracking-tight leading-none">
+                            {activeSymbol.epic}
+                          </span>
+                          {activeSymbol.dataSource === 'CAPITAL' ? (
+                            <span className="text-[8px] font-bold px-1 py-0.5 rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+                              LIVE
+                            </span>
+                          ) : activeSymbol.dataSource === 'YAHOO' ? (
+                            <span className="text-[8px] font-bold px-1 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/40">
+                              FALLBACK
+                            </span>
+                          ) : (
+                            <span className="text-[8px] font-bold px-1 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/40">
+                              CACHED SEED
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[10px] text-slate-400 font-sans truncate">
+                          {activeMeta.subtitle}
+                        </div>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => onUpdateSymbolConfig(activeSymbol.epic, { autoMode: !isAuto })}
+                      className={`px-2 py-1 rounded-lg text-[10px] font-mono font-bold flex items-center gap-1 border transition shrink-0 ${
+                        isAuto
+                          ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/50'
+                          : 'bg-[#111726] hover:bg-slate-800 text-amber-300 border-amber-500/40'
+                      }`}
+                    >
+                      <Zap className={`w-3 h-3 ${isAuto ? 'text-emerald-400 animate-pulse' : 'text-amber-400'}`} />
+                      <span>{isAuto ? 'AUTO' : 'MANUAL'}</span>
+                    </button>
+                  </div>
+
+                  {/* Section 1, 2 & 3: Current Market Price, Bid/Ask, ATR(23h) & Renko Brick Size */}
+                  <div
+                    className={`rounded-lg bg-[#0d131f]/90 border border-slate-800/80 p-2 transition-colors ${
+                      flashDir === 'up' ? 'animate-flash-up' : flashDir === 'down' ? 'animate-flash-down' : ''
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1.5">
+                      <div>
+                        <div className="text-[8px] uppercase tracking-wider text-slate-400 font-semibold">
+                          CURRENT MARKET PRICE
+                        </div>
+                        <div className="flex items-baseline gap-1.5 mt-0.5">
+                          <span className="text-base font-extrabold text-white tracking-tight tabular-nums leading-none">
+                            ${fmtPrice(activeSymbol.cmp, activeSymbol.tick)}
+                          </span>
+                          <span
+                            className={`text-[10px] font-bold tabular-nums ${
+                              (activeSymbol.change24h || 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                            }`}
+                          >
+                            {(activeSymbol.change24h || 0) >= 0 ? '+' : ''}
+                            {(activeSymbol.change24h || 0).toFixed(2)}%
+                          </span>
+                        </div>
+                      </div>
+
+                      <span
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-bold border shrink-0 ${
+                          isBullTrend
+                            ? 'bg-emerald-950/60 text-emerald-400 border-emerald-500/40'
+                            : 'bg-rose-950/60 text-rose-400 border-rose-500/40'
+                        }`}
+                      >
+                        {isBullTrend
+                          ? `↗ BULL (${activeSymbol.greenRun || 1}G)`
+                          : `↘ BEAR (${activeSymbol.redRun || 1}R)`}
                       </span>
-                      {activeSymbol.dataSource === 'CAPITAL' ? (
-                        <span className="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
-                          LIVE
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-1 mt-1.5 pt-1.5 border-t border-slate-800/60 text-[10px] text-slate-400 tabular-nums">
+                      <div>
+                        Bid: <span className="text-slate-200">${fmtPrice(activeSymbol.bid || activeSymbol.cmp, activeSymbol.tick)}</span>
+                      </div>
+                      <div className="text-right">
+                        Ask: <span className="text-slate-200">${fmtPrice(activeSymbol.ask || activeSymbol.cmp, activeSymbol.tick)}</span>
+                      </div>
+                      <div>
+                        ATR({activeSymbol.config.atrLen}):{' '}
+                        <strong className="text-slate-200">${fmtPrice(activeSymbol.atr23h, activeSymbol.tick)}</strong>
+                      </div>
+                      <div className="text-right">
+                        Brick (/{activeSymbol.config.atrDiv}):{' '}
+                        <strong className="text-cyan-400">${fmtPrice(activeSymbol.brickSize, activeSymbol.tick)}</strong>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Section 4, 5 & 6: Signal Status, Qualification Progress, Buy 1/2 or Sell 1/2, Reversal SL & Target TP */}
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[10px] px-0.5">
+                      <span className="text-slate-400">Signal Qualification:</span>
+                      {hasActivePos || isFrozen ? (
+                        <span className="text-amber-400 font-extrabold flex items-center gap-1">
+                          <Lock className="w-3 h-3 text-amber-400" />
+                          <span>FROZEN ({activeSymbol.activeSide || (isBullTrend ? 'BUY' : 'SELL')})</span>
                         </span>
-                      ) : activeSymbol.dataSource === 'YAHOO' ? (
-                        <span className="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/40">
-                          FALLBACK DATA
+                      ) : isQualified ? (
+                        <span className={`font-extrabold ${isBullTrend ? 'text-emerald-400' : 'text-rose-400'}`}>
+                          ✓ QUALIFIED {isBullTrend ? 'LONG (2/2)' : 'SHORT (2/2)'}
                         </span>
                       ) : (
-                        <span className="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/40">
-                          CACHED SEED DATA
+                        <span className="text-slate-200 font-bold">
+                          WAITING BRICK ({isBullTrend ? activeSymbol.greenRun % 2 || 1 : activeSymbol.redRun % 2 || 1}/2)
                         </span>
                       )}
                     </div>
-                    <div className="text-[11px] text-slate-400 font-sans truncate mt-0.5">
-                      {activeMeta.subtitle}
+
+                    <div className="rounded-lg bg-[#0d131f]/90 border border-slate-800/80 px-1.5 py-1.5 grid grid-cols-2 gap-1.5 text-[10px] tabular-nums">
+                      {isBullTrend ? (
+                        <>
+                          <div className="bg-[#070b14] px-2 py-1 rounded border border-slate-800/70 flex justify-between">
+                            <span className="text-slate-400">BUY 1:</span>
+                            <strong className="text-emerald-400">${fmtPrice(displayBuy1, activeSymbol.tick)}</strong>
+                          </div>
+                          <div className="bg-[#070b14] px-2 py-1 rounded border border-slate-800/70 flex justify-between">
+                            <span className="text-slate-400">BUY 2:</span>
+                            <strong className="text-cyan-400">${fmtPrice(displayBuy2, activeSymbol.tick)}</strong>
+                          </div>
+                          <div className="bg-[#070b14] px-2 py-1 rounded border border-slate-800/70 flex justify-between">
+                            <span className="text-rose-400/90">REV SL:</span>
+                            <strong className="text-rose-400">${fmtPrice(activeRevStopLoss, activeSymbol.tick)}</strong>
+                          </div>
+                          <div className="bg-[#070b14] px-2 py-1 rounded border border-slate-800/70 flex justify-between">
+                            <span className="text-slate-400">TARGET TP:</span>
+                            <strong className="text-amber-400">${fmtPrice(displayLongTp, activeSymbol.tick)}</strong>
+                          </div>
+                        </>
+                      ) : (
+                        <>
+                          <div className="bg-[#070b14] px-2 py-1 rounded border border-slate-800/70 flex justify-between">
+                            <span className="text-slate-400">SELL 1:</span>
+                            <strong className="text-rose-400">${fmtPrice(displaySell1, activeSymbol.tick)}</strong>
+                          </div>
+                          <div className="bg-[#070b14] px-2 py-1 rounded border border-slate-800/70 flex justify-between">
+                            <span className="text-slate-400">SELL 2:</span>
+                            <strong className="text-cyan-400">${fmtPrice(displaySell2, activeSymbol.tick)}</strong>
+                          </div>
+                          <div className="bg-[#070b14] px-2 py-1 rounded border border-slate-800/70 flex justify-between">
+                            <span className="text-rose-400/90">REV SL:</span>
+                            <strong className="text-rose-400">${fmtPrice(activeRevStopLoss, activeSymbol.tick)}</strong>
+                          </div>
+                          <div className="bg-[#070b14] px-2 py-1 rounded border border-slate-800/70 flex justify-between">
+                            <span className="text-slate-400">TARGET TP:</span>
+                            <strong className="text-amber-400">${fmtPrice(displayShortTp, activeSymbol.tick)}</strong>
+                          </div>
+                        </>
+                      )}
                     </div>
                   </div>
-                </div>
 
-                <button
-                  type="button"
-                  onClick={() => onUpdateSymbolConfig(activeSymbol.epic, { autoMode: !isAuto })}
-                  className={`px-2.5 py-1.5 rounded-xl text-[11px] font-mono font-bold flex items-center gap-1 border transition shrink-0 ${
-                    isAuto
-                      ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/50'
-                      : 'bg-[#111726] hover:bg-slate-800 text-slate-200 border-slate-700/80'
-                  }`}
-                >
-                  <Zap className={`w-3 h-3 ${isAuto ? 'text-emerald-400 animate-pulse' : 'text-slate-400'}`} />
-                  <span>{isAuto ? 'AUTO' : 'MANUAL'}</span>
-                </button>
-              </div>
-
-              {/* 2. Current Market Price & ATR Inset Card */}
-              <div
-                className={`rounded-xl bg-[#0d131f]/90 border border-slate-800/80 p-3 transition-colors ${
-                  flashDir === 'up' ? 'animate-flash-up' : flashDir === 'down' ? 'animate-flash-down' : ''
-                }`}
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="text-[9px] uppercase tracking-wider text-slate-400 font-semibold">
-                      CURRENT MARKET PRICE
+                  {/* Section 7: Open Positions, Pending Orders & Unrealized P&L */}
+                  <div className="grid grid-cols-3 pt-1.5 border-t border-slate-800/80 text-[10px]">
+                    <div>
+                      <div className="text-[9px] text-slate-400">Open Positions</div>
+                      <div className={`font-extrabold ${symOpenPos.length > 0 ? 'text-emerald-400' : 'text-white'}`}>
+                        {symOpenPos.length} {symOpenPos.length === 1 ? 'Deal' : 'Deals'}
+                      </div>
                     </div>
-                    <div className="flex items-baseline gap-1.5 mt-1 flex-wrap">
-                      <span className="text-xl font-extrabold text-white tracking-tight tabular-nums leading-none">
-                        ${fmtPrice(activeSymbol.cmp, activeSymbol.tick)}
-                      </span>
-                      <span
-                        className={`text-[11px] font-bold tabular-nums ${
-                          (activeSymbol.change24h || 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                    <div>
+                      <div className="text-[9px] text-slate-400">Pending Orders</div>
+                      <div className={`font-extrabold ${symPendingOrders.length > 0 ? 'text-cyan-400' : 'text-white'}`}>
+                        {symPendingOrders.length} {symPendingOrders.length === 1 ? 'Limit' : 'Limits'}
+                      </div>
+                    </div>
+                    <div className="text-right">
+                      <div className="text-[9px] text-slate-400">Unrealized P&amp;L</div>
+                      <div
+                        className={`font-extrabold tabular-nums ${
+                          symOpenPos.length === 0
+                            ? 'text-white'
+                            : symUnrealizedPnl >= 0
+                            ? 'text-emerald-400'
+                            : 'text-rose-400'
                         }`}
                       >
-                        {(activeSymbol.change24h || 0) >= 0 ? '+' : ''}
-                        {(activeSymbol.change24h || 0).toFixed(2)}%
-                      </span>
+                        {symOpenPos.length === 0
+                          ? '$0.00'
+                          : `${symUnrealizedPnl >= 0 ? '+' : '-'}$${Math.abs(symUnrealizedPnl).toFixed(2)}`}
+                      </div>
                     </div>
                   </div>
 
-                  <span
-                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-[11px] font-bold border shrink-0 ${
-                      isBullTrend
-                        ? 'bg-emerald-950/60 text-emerald-400 border-emerald-500/40'
-                        : 'bg-rose-950/60 text-rose-400 border-rose-500/40'
-                    }`}
-                  >
-                    <span>
-                      {isBullTrend
-                        ? `↗ BULL (${activeSymbol.greenRun || 1}G)`
-                        : `↘ BEAR (${activeSymbol.redRun || 1}R)`}
-                    </span>
-                  </span>
-                </div>
+                  {/* Section 8: Margin Allocation & Position Size (Lower Right-Side Control) */}
+                  <div className="space-y-1.5 text-[10px] pt-1 border-t border-slate-800/60">
+                    <div className="flex items-center justify-between gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingMarginEpic(editingMarginEpic === activeSymbol.epic ? null : activeSymbol.epic);
+                          setTempMargin1(String(m1));
+                          setTempMargin2(String(m2));
+                        }}
+                        className="px-2 py-1 rounded-lg bg-[#0d131f] hover:bg-slate-800/90 border border-slate-800 text-white font-bold flex items-center gap-1 transition shrink-0"
+                      >
+                        <Percent className="w-3 h-3 text-emerald-400 shrink-0" />
+                        <span>
+                          Margin: {m1}%+{m2}% ({totalMarginPct}%)
+                        </span>
+                      </button>
 
-                <div className="space-y-1 mt-2.5 pt-2 border-t border-slate-800/60 text-[10px] text-slate-400 tabular-nums">
+                      <div className="text-slate-400 text-[10px] tabular-nums truncate">
+                        Lots:{' '}
+                        <span className="text-slate-200 font-semibold">
+                          {activeSymbol.diagnostics?.proposedQtyLeg1 || activeSymbol.config.lot1Size || 0} +{' '}
+                          {activeSymbol.diagnostics?.proposedQtyLeg2 || activeSymbol.config.lot2Size || 0}
+                        </span>
+                      </div>
+                    </div>
+
+                    {editingMarginEpic === activeSymbol.epic && (
+                      <div className="flex items-center justify-between gap-1.5 bg-[#070b14] border border-cyan-500/50 rounded-lg px-2 py-1 text-[10px] font-mono">
+                        <span className="text-slate-400">Leg1 + Leg2 %:</span>
+                        <div className="flex items-center gap-1">
+                          <input
+                            type="number"
+                            step="0.5"
+                            min="0.5"
+                            max="50"
+                            value={tempMargin1}
+                            onChange={e => setTempMargin1(e.target.value)}
+                            className="w-11 bg-[#050811] border border-slate-700 rounded px-1 py-0.5 text-emerald-400 font-bold text-center"
+                          />
+                          <span className="text-slate-500">+</span>
+                          <input
+                            type="number"
+                            step="0.5"
+                            min="0.5"
+                            max="50"
+                            value={tempMargin2}
+                            onChange={e => setTempMargin2(e.target.value)}
+                            className="w-11 bg-[#050811] border border-slate-700 rounded px-1 py-0.5 text-cyan-400 font-bold text-center"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onUpdateSymbolConfig(activeSymbol.epic, {
+                                lot1MarginPct: Math.max(0.5, parseFloat(tempMargin1) || 1),
+                                lot2MarginPct: Math.max(0.5, parseFloat(tempMargin2) || 1),
+                              });
+                              setEditingMarginEpic(null);
+                            }}
+                            className="px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[10px]"
+                          >
+                            Save
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Section 9 Action Banner: Manual / Autonomous Execution Status */}
                   <div>
-                    Bid: <span className="text-slate-200">${fmtPrice(activeSymbol.bid || activeSymbol.cmp, activeSymbol.tick)}</span> · Ask:{' '}
-                    <span className="text-slate-200">${fmtPrice(activeSymbol.ask || activeSymbol.cmp, activeSymbol.tick)}</span>
-                  </div>
-                  <div>
-                    ATR 23h: <strong className="text-slate-200">${fmtPrice(activeSymbol.atr23h, activeSymbol.tick)}</strong> · Brick:{' '}
-                    <strong className="text-cyan-400">${fmtPrice(activeSymbol.brickSize, activeSymbol.tick)}</strong>
-                  </div>
-                </div>
-              </div>
-
-              {/* 3. Signal Status + Unified 4-Column Strategy Levels */}
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between text-[11px] px-0.5">
-                  <span className="text-slate-400">Signal Status:</span>
-                  {hasActivePos || isFrozen ? (
-                    <span className="text-amber-400 font-extrabold flex items-center gap-1">
-                      <Lock className="w-3 h-3 text-amber-400" />
-                      <span>FROZEN ({activeSymbol.activeSide || (isBullTrend ? 'BUY' : 'SELL')})</span>
-                    </span>
-                  ) : isQualified ? (
-                    <span className={`font-extrabold ${isBullTrend ? 'text-emerald-400' : 'text-rose-400'}`}>
-                      ✓ QUALIFIED {isBullTrend ? 'LONG' : 'SHORT'}
-                    </span>
-                  ) : (
-                    <span className="text-slate-200 font-bold">
-                      WAITING BRICK ({isBullTrend ? activeSymbol.greenRun % 2 || 1 : activeSymbol.redRun % 2 || 1}/2)
-                    </span>
-                  )}
-                </div>
-
-                <div className="rounded-xl bg-[#0d131f]/90 border border-slate-800/80 px-2 py-2 grid grid-cols-4 gap-1 text-center">
-                  {isBullTrend ? (
-                    <>
-                      <div>
-                        <div className="text-[9px] text-slate-400 uppercase">BUY 1</div>
-                        <div className="text-[11px] font-extrabold text-emerald-400 mt-0.5 tabular-nums truncate">
-                          ${fmtPrice(displayBuy1, activeSymbol.tick)}
-                        </div>
+                    {hasActivePos || isFrozen ? (
+                      <div className="w-full py-1.5 px-2 rounded-lg border border-amber-500/45 bg-amber-950/20 text-amber-400 text-[10px] font-bold flex items-center justify-center gap-1">
+                        <Lock className="w-3 h-3 text-amber-400 shrink-0" />
+                        <span className="truncate">{activeSymbol.activeSide || 'WAVE'} Package Active · Locked</span>
                       </div>
-                      <div>
-                        <div className="text-[9px] text-slate-400 uppercase">BUY 2</div>
-                        <div className="text-[11px] font-extrabold text-cyan-400 mt-0.5 tabular-nums truncate">
-                          ${fmtPrice(displayBuy2, activeSymbol.tick)}
-                        </div>
+                    ) : isQualified && !isAuto ? (
+                      <button
+                        type="button"
+                        disabled={deployingEpic !== null}
+                        onClick={() => handleDeploy(activeSymbol, isBullTrend ? 'BUY' : 'SELL')}
+                        className={`w-full py-1.5 px-2.5 rounded-lg text-[11px] font-extrabold flex items-center justify-center gap-1 shadow transition ${
+                          isBullTrend
+                            ? 'bg-[#00b894] hover:bg-[#00a884] text-white'
+                            : 'bg-[#f43f5e] hover:bg-[#e11d48] text-white'
+                        }`}
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          {deployingEpic === `${activeSymbol.epic}-${isBullTrend ? 'BUY' : 'SELL'}`
+                            ? 'Submitting...'
+                            : isBullTrend
+                            ? `Deploy Qualified Long (${totalMarginPct}%)`
+                            : `Deploy Qualified Short (${totalMarginPct}%)`}
+                        </span>
+                      </button>
+                    ) : (
+                      <div className="w-full py-1.5 px-2 rounded-lg border border-slate-800/90 bg-[#0d131f]/70 text-slate-300 text-[10px] font-bold flex items-center justify-center gap-1">
+                        <Lock className="w-3 h-3 text-slate-400 shrink-0" />
+                        <span className="truncate">MANUAL mode — Auto execution disabled</span>
                       </div>
-                      <div>
-                        <div className="text-[9px] text-rose-400/90 uppercase">REV SL</div>
-                        <div className="text-[11px] font-extrabold text-rose-400 mt-0.5 tabular-nums truncate">
-                          ${fmtPrice(activeRevStopLoss, activeSymbol.tick)}
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-[9px] text-slate-400 uppercase">TARGET TP</div>
-                        <div className="text-[11px] font-extrabold text-amber-400 mt-0.5 tabular-nums truncate">
-                          ${fmtPrice(displayLongTp, activeSymbol.tick)}
-                        </div>
-                      </div>
-                    </>
-                  ) : (
-                    <>
-                      <div>
-                        <div className="text-[9px] text-slate-400 uppercase">SELL 1</div>
-                        <div className="text-[11px] font-extrabold text-rose-400 mt-0.5 tabular-nums truncate">
-                          ${fmtPrice(displaySell1, activeSymbol.tick)}
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-[9px] text-slate-400 uppercase">SELL 2</div>
-                        <div className="text-[11px] font-extrabold text-cyan-400 mt-0.5 tabular-nums truncate">
-                          ${fmtPrice(displaySell2, activeSymbol.tick)}
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-[9px] text-rose-400/90 uppercase">REV SL</div>
-                        <div className="text-[11px] font-extrabold text-rose-400 mt-0.5 tabular-nums truncate">
-                          ${fmtPrice(activeRevStopLoss, activeSymbol.tick)}
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-[9px] text-slate-400 uppercase">TARGET TP</div>
-                        <div className="text-[11px] font-extrabold text-amber-400 mt-0.5 tabular-nums truncate">
-                          ${fmtPrice(displayShortTp, activeSymbol.tick)}
-                        </div>
-                      </div>
-                    </>
-                  )}
-                </div>
-              </div>
-
-              {/* 4. Open Positions, Pending Orders & Unrealized P&L */}
-              <div className="grid grid-cols-3 pt-2 border-t border-slate-800/80 text-[11px]">
-                <div>
-                  <div className="text-[9px] text-slate-400">Open Positions</div>
-                  <div className={`font-extrabold mt-0.5 ${symOpenPos.length > 0 ? 'text-emerald-400' : 'text-white'}`}>
-                    {symOpenPos.length} {symOpenPos.length === 1 ? 'Deal' : 'Deals'}
+                    )}
                   </div>
                 </div>
-                <div>
-                  <div className="text-[9px] text-slate-400">Pending Orders</div>
-                  <div className={`font-extrabold mt-0.5 ${symPendingOrders.length > 0 ? 'text-cyan-400' : 'text-white'}`}>
-                    {symPendingOrders.length} {symPendingOrders.length === 1 ? 'Limit' : 'Limits'}
-                  </div>
-                </div>
-                <div className="text-right">
-                  <div className="text-[9px] text-slate-400">Unrealized P&amp;L</div>
-                  <div
-                    className={`font-extrabold mt-0.5 tabular-nums ${
-                      symOpenPos.length === 0
-                        ? 'text-white'
-                        : symUnrealizedPnl >= 0
-                        ? 'text-emerald-400'
-                        : 'text-rose-400'
-                    }`}
-                  >
-                    {symOpenPos.length === 0
-                      ? '$0.00'
-                      : `${symUnrealizedPnl >= 0 ? '+' : '-'}$${Math.abs(symUnrealizedPnl).toFixed(2)}`}
-                  </div>
-                </div>
-              </div>
 
-              {/* 5. Margin Allocation Pill & Contract Sizing */}
-              <div className="flex items-center justify-between gap-2 text-[11px] pt-0.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEditingMarginEpic(editingMarginEpic === activeSymbol.epic ? null : activeSymbol.epic);
-                    setTempMargin1(String(m1));
-                    setTempMargin2(String(m2));
-                  }}
-                  className="px-2.5 py-1.5 rounded-xl bg-[#0d131f] hover:bg-slate-800/90 border border-slate-800 text-white font-bold flex items-center gap-1.5 transition shrink-0"
-                >
-                  <Percent className="w-3 h-3 text-emerald-400 shrink-0" />
-                  <span>
-                    Margin: {m1}% + {m2}% ({totalMarginPct}%)
-                  </span>
-                  <Sliders className="w-3 h-3 text-slate-400 shrink-0" />
-                </button>
-
-                <div className="text-slate-400 text-[10px] tabular-nums truncate">
-                  Size:{' '}
-                  <span className="text-slate-200 font-semibold">
-                    {activeSymbol.diagnostics?.proposedQtyLeg1 || activeSymbol.config.lot1Size || 0} +{' '}
-                    {activeSymbol.diagnostics?.proposedQtyLeg2 || activeSymbol.config.lot2Size || 0}
-                  </span>
-                  {activeSymbol.brokerSpecs?.effectiveLeverage ? (
-                    <span className="text-amber-400/90 ml-1">
-                      · {activeSymbol.brokerSpecs.effectiveLeverage}x
-                    </span>
-                  ) : null}
-                </div>
-              </div>
-
-              {/* 6. Mode / Action Footer */}
-              <div>
-                {hasActivePos || isFrozen ? (
-                  <div className="w-full py-2 px-2.5 rounded-xl border border-amber-500/45 bg-amber-950/20 text-amber-400 text-[11px] font-bold flex items-center justify-center gap-1.5">
-                    <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                    <span className="truncate">{activeSymbol.activeSide || 'WAVE'} Package Active · Locked</span>
-                  </div>
-                ) : isQualified && !isAuto ? (
+                {/* CARD B: SECTION 10 — COLLAPSIBLE RENKO STRATEGY SETTINGS */}
+                <div className="rounded-xl p-2.5 bg-[#090d14] border border-slate-800/90 space-y-2">
                   <button
                     type="button"
-                    disabled={deployingEpic !== null}
-                    onClick={() => handleDeploy(activeSymbol, isBullTrend ? 'BUY' : 'SELL')}
-                    className={`w-full py-2.5 px-3 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 shadow-lg transition ${
-                      isBullTrend
-                        ? 'bg-[#00b894] hover:bg-[#00a884] text-white'
-                        : 'bg-[#f43f5e] hover:bg-[#e11d48] text-white'
-                    }`}
+                    onClick={() => setShowStrategyTunerSection(prev => !prev)}
+                    className="w-full flex items-center justify-between text-left"
                   >
-                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                    <span>
-                      {deployingEpic === `${activeSymbol.epic}-${isBullTrend ? 'BUY' : 'SELL'}`
-                        ? 'Submitting...'
-                        : isBullTrend
-                        ? `Deploy Qualified Long (${totalMarginPct}%)`
-                        : `Deploy Qualified Short (${totalMarginPct}%)`}
-                    </span>
+                    <div className="flex items-center gap-1.5 text-cyan-400 font-extrabold text-[11px]">
+                      <Sliders className="w-3.5 h-3.5" />
+                      <span className="text-white">Renko Strategy Settings</span>
+                    </div>
+                    {showStrategyTunerSection ? (
+                      <ChevronUp className="w-3.5 h-3.5 text-slate-400" />
+                    ) : (
+                      <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                    )}
                   </button>
-                ) : (
-                  <div className="w-full py-2 px-2.5 rounded-xl border border-slate-800/90 bg-[#0d131f]/70 text-slate-300 text-[11px] font-bold flex items-center justify-center gap-1.5">
-                    <Lock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                    <span className="truncate">MANUAL mode — Automatic execution disabled</span>
+
+                  {showStrategyTunerSection && (
+                    <div className="space-y-2 pt-1.5 border-t border-slate-800/80">
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <div>
+                          <label className="block text-[9px] text-slate-400 mb-0.5">ATR Length (23h)</label>
+                          <input
+                            type="number"
+                            min={1}
+                            max={50}
+                            value={activeSymbol.config.atrLen}
+                            onChange={e =>
+                              onUpdateSymbolConfig(activeSymbol.epic, {
+                                atrLen: Math.max(1, parseInt(e.target.value, 10) || 5),
+                              })
+                            }
+                            className="w-full bg-[#050811] border border-slate-800 rounded px-2 py-1 text-white font-bold text-[11px]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[9px] text-slate-400 mb-0.5">ATR Divisor</label>
+                          <input
+                            type="number"
+                            step="0.5"
+                            min={0.5}
+                            max={50}
+                            value={activeSymbol.config.atrDiv}
+                            onChange={e =>
+                              onUpdateSymbolConfig(activeSymbol.epic, {
+                                atrDiv: Math.max(0.5, parseFloat(e.target.value) || 5),
+                              })
+                            }
+                            className="w-full bg-[#050811] border border-slate-800 rounded px-2 py-1 text-white font-bold text-[11px]"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-[9px] text-emerald-400 mb-0.5">Green = BUY</label>
+                          <input
+                            type="number"
+                            min={1}
+                            max={10}
+                            value={activeSymbol.config.greenBuy}
+                            onChange={e =>
+                              onUpdateSymbolConfig(activeSymbol.epic, {
+                                greenBuy: Math.max(1, parseInt(e.target.value, 10) || 2),
+                              })
+                            }
+                            className="w-full bg-[#050811] border border-slate-800 rounded px-2 py-1 text-white font-bold text-[11px]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[9px] text-rose-400 mb-0.5">Red = EXIT (Locked 1)</label>
+                          <input
+                            type="number"
+                            disabled
+                            value={1}
+                            className="w-full bg-[#050811]/60 border border-slate-800/60 rounded px-2 py-1 text-slate-400 font-bold text-[11px] cursor-not-allowed"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-[9px] text-rose-400 mb-0.5">Red = SELL</label>
+                          <input
+                            type="number"
+                            min={1}
+                            max={10}
+                            value={activeSymbol.config.redSell}
+                            onChange={e =>
+                              onUpdateSymbolConfig(activeSymbol.epic, {
+                                redSell: Math.max(1, parseInt(e.target.value, 10) || 2),
+                              })
+                            }
+                            className="w-full bg-[#050811] border border-slate-800 rounded px-2 py-1 text-white font-bold text-[11px]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[9px] text-emerald-400 mb-0.5">Green = COVER (Locked 1)</label>
+                          <input
+                            type="number"
+                            disabled
+                            value={1}
+                            className="w-full bg-[#050811]/60 border border-slate-800/60 rounded px-2 py-1 text-slate-400 font-bold text-[11px] cursor-not-allowed"
+                          />
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-[9px] text-slate-400 mb-0.5">
+                          Entry Model (Backend-Authoritative)
+                        </label>
+                        <select
+                          value={activeSymbol.config.entryMode}
+                          onChange={e =>
+                            onUpdateSymbolConfig(activeSymbol.epic, {
+                              entryMode: e.target.value as 'while_holds' | 'first_crossover',
+                            })
+                          }
+                          className="w-full bg-[#050811] border border-slate-800 rounded px-2 py-1 text-white font-bold text-[10px]"
+                        >
+                          <option value="while_holds">
+                            While condition holds (Execute on BUY 1 / SELL 1)
+                          </option>
+                          <option value="first_crossover">
+                            First crossover only (Wait fresh reversal)
+                          </option>
+                        </select>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+
+            return (
+              <>
+                {/* Desktop Compact Right Panel (lg+) */}
+                {showRightPanelDesktop && (
+                  <div className="hidden lg:flex w-72 xl:w-80 shrink-0 bg-[#070b14] border-l border-slate-800/90 p-2 flex-col gap-2 overflow-y-auto">
+                    {renderCompactRightPanelContent(false)}
                   </div>
                 )}
-              </div>
-            </div>
 
-            {/* BOTTOM RIGHT CARD: RENKO STRATEGY TUNER (ALWAYS VISIBLE AS IN REFERENCE SCREENSHOT) */}
-            <div className="rounded-2xl p-3.5 bg-[#090d14] border border-slate-800/90 space-y-2.5 font-mono text-xs">
-              <div className="flex items-center justify-between border-b border-slate-800 pb-2">
-                <div className="flex items-center gap-1.5 text-cyan-400 font-extrabold">
-                  <Sliders className="w-3.5 h-3.5" />
-                  <span className="text-white">Renko Strategy Tuner</span>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2">
-                <div className="p-2 rounded-xl bg-[#0d131f] border border-slate-800/80">
-                  <span className="text-slate-400 text-[10px] block">Live Brick Size</span>
-                  <span className="text-emerald-400 font-extrabold text-xs tabular-nums">
-                    ${fmtPrice(activeSymbol.brickSize, activeSymbol.tick)}
-                  </span>
-                </div>
-                <div className="p-2 rounded-xl bg-[#0d131f] border border-slate-800/80">
-                  <span className="text-slate-400 text-[10px] block">Reversal Stop Loss</span>
-                  <span className="text-rose-400 font-extrabold text-xs tabular-nums">
-                    ${fmtPrice(activeRevStopLoss, activeSymbol.tick)}
-                  </span>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="block text-[10px] text-slate-400 mb-1">ATR Length (23h)</label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={50}
-                    value={activeSymbol.config.atrLen}
-                    onChange={e =>
-                      onUpdateSymbolConfig(activeSymbol.epic, {
-                        atrLen: Math.max(1, parseInt(e.target.value, 10) || 5),
-                      })
-                    }
-                    className="w-full bg-[#050811] border border-slate-800 rounded-lg px-2.5 py-1 text-white font-bold text-xs"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[10px] text-slate-400 mb-1">ATR Divisor</label>
-                  <input
-                    type="number"
-                    step="0.5"
-                    min={0.5}
-                    max={50}
-                    value={activeSymbol.config.atrDiv}
-                    onChange={e =>
-                      onUpdateSymbolConfig(activeSymbol.epic, {
-                        atrDiv: Math.max(0.5, parseFloat(e.target.value) || 5),
-                      })
-                    }
-                    className="w-full bg-[#050811] border border-slate-800 rounded-lg px-2.5 py-1 text-white font-bold text-xs"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-[10px] text-emerald-400 mb-1">Green = BUY</label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={10}
-                    value={activeSymbol.config.greenBuy}
-                    onChange={e =>
-                      onUpdateSymbolConfig(activeSymbol.epic, {
-                        greenBuy: Math.max(1, parseInt(e.target.value, 10) || 2),
-                      })
-                    }
-                    className="w-full bg-[#050811] border border-slate-800 rounded-lg px-2.5 py-1 text-white font-bold text-xs"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[10px] text-rose-400 mb-1">Red = EXIT (Locked 1)</label>
-                  <input
-                    type="number"
-                    disabled
-                    value={1}
-                    className="w-full bg-[#050811]/60 border border-slate-800/60 rounded-lg px-2.5 py-1 text-slate-400 font-bold text-xs cursor-not-allowed"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-[10px] text-rose-400 mb-1">Red = SELL</label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={10}
-                    value={activeSymbol.config.redSell}
-                    onChange={e =>
-                      onUpdateSymbolConfig(activeSymbol.epic, {
-                        redSell: Math.max(1, parseInt(e.target.value, 10) || 2),
-                      })
-                    }
-                    className="w-full bg-[#050811] border border-slate-800 rounded-lg px-2.5 py-1 text-white font-bold text-xs"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[10px] text-emerald-400 mb-1">Green = COVER (Locked 1)</label>
-                  <input
-                    type="number"
-                    disabled
-                    value={1}
-                    className="w-full bg-[#050811]/60 border border-slate-800/60 rounded-lg px-2.5 py-1 text-slate-400 font-bold text-xs cursor-not-allowed"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-[10px] text-slate-400 mb-1">
-                  Entry Model (Backend-Authoritative)
-                </label>
-                <select
-                  value={activeSymbol.config.entryMode}
-                  onChange={e =>
-                    onUpdateSymbolConfig(activeSymbol.epic, {
-                      entryMode: e.target.value as 'while_holds' | 'first_crossover',
-                    })
-                  }
-                  className="w-full bg-[#050811] border border-slate-800 rounded-lg px-2.5 py-1.5 text-white font-bold text-[11px]"
-                >
-                  <option value="while_holds">
-                    While condition holds (Execute on BUY 1 / SELL 1)
-                  </option>
-                  <option value="first_crossover">
-                    First crossover only (Wait fresh reversal)
-                  </option>
-                </select>
-              </div>
-            </div>
-          </div>
+                {/* iPad & iPhone Slide-Over Sheet (< lg) */}
+                {showMobileRightDrawer && (
+                  <div
+                    className="fixed inset-0 z-50 lg:hidden flex justify-end bg-slate-950/70 backdrop-blur-xs"
+                    onClick={() => setShowMobileRightDrawer(false)}
+                  >
+                    <div
+                      className="w-80 max-w-[90vw] h-full bg-[#070b14] border-l border-slate-800 p-3 overflow-y-auto shadow-2xl"
+                      onClick={e => e.stopPropagation()}
+                    >
+                      {renderCompactRightPanelContent(true)}
+                    </div>
+                  </div>
+                )}
+              </>
+            );
+          })()}
         </div>
       </div>
 

@@ -2,7 +2,7 @@
   "globalPaused": true,
   "botRunning": false,
   "emergencyStop": true,
-  "activeTabState": "portfolios",
+  "activeTabState": "terminal",
   "selectedEpicState": "BTCUSD",
   "portfolios": [
     {
@@ -16,7 +16,7 @@
       "marginUsed": 0,
       "dayStartEquity": 902.63,
       "hedgingMode": true,
-      "connected": false,
+      "connected": true,
       "riskMode": "percent_capital",
       "riskPercent": 1,
       "leverage": 500,
