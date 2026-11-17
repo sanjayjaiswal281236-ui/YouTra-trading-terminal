@@ -415,7 +415,7 @@ export const LeftChartToolbar: React.FC<LeftChartToolbarProps> = ({
                   : 'bg-[#0b101b] text-slate-400 border-slate-800 hover:text-white'
               }`}
             >
-              <span>23H HIGH Dashed Line</span>
+              <span>PREV HIGH Dashed Line</span>
               <span className="font-bold">{show23hHigh ? 'ON' : 'OFF'}</span>
             </button>
 
@@ -428,7 +428,7 @@ export const LeftChartToolbar: React.FC<LeftChartToolbarProps> = ({
                   : 'bg-[#0b101b] text-slate-400 border-slate-800 hover:text-white'
               }`}
             >
-              <span>23H LOW Dashed Line</span>
+              <span>PREV LOW Dashed Line</span>
               <span className="font-bold">{show23hLow ? 'ON' : 'OFF'}</span>
             </button>
 

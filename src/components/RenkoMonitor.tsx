@@ -194,8 +194,8 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
     value: string;
   } | null>(null);
 
-  // Per-instrument Zoom, Horizontal Pan & explicit Follow Latest state (NO auto-sliding by default)
-  const DEFAULT_VISIBLE_BRICKS = 100;
+  // Per-instrument Zoom, Horizontal Pan, Vertical Price Pan & explicit Follow Latest state (NO auto-sliding by default)
+  const DEFAULT_VISIBLE_BRICKS = 50;
   const [viewportByEpic, setViewportByEpic] = useState<Record<string, ChartViewportState>>({});
   const getDefaultViewportForEpic = (epic: SymbolEpic): ChartViewportState => {
     const epicTotal = symbols[epic]?.bricksHistory?.length || 0;
@@ -203,12 +203,16 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
       visibleBrickCount: Math.min(DEFAULT_VISIBLE_BRICKS, Math.max(10, epicTotal || DEFAULT_VISIBLE_BRICKS)),
       panOffsetFromRight: 0,
       followLatest: false,
+      pricePanOffset: 0,
+      priceScaleFactor: 1.0,
     };
   };
   const currentViewport = viewportByEpic[selectedEpic] || getDefaultViewportForEpic(selectedEpic);
   const visibleBrickCount = currentViewport.visibleBrickCount;
   const panOffsetFromRight = currentViewport.panOffsetFromRight;
   const followLatest = currentViewport.followLatest;
+  const pricePanOffset = currentViewport.pricePanOffset || 0;
+  const priceScaleFactor = currentViewport.priceScaleFactor || 1.0;
 
   const updateActiveViewport = (updater: (cur: ChartViewportState) => ChartViewportState) => {
     setViewportByEpic(prev => {
@@ -218,6 +222,8 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
         next.visibleBrickCount === base.visibleBrickCount &&
         next.panOffsetFromRight === base.panOffsetFromRight &&
         next.followLatest === base.followLatest &&
+        (next.pricePanOffset || 0) === (base.pricePanOffset || 0) &&
+        Math.abs((next.priceScaleFactor || 1.0) - (base.priceScaleFactor || 1.0)) < 0.001 &&
         prev[selectedEpic]
       ) {
         return prev;
@@ -227,10 +233,15 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
   };
   const prevBrickLenByEpicRef = useRef<Record<string, number>>({});
 
-  // Drag-to-pan mouse/touch & pinch-zoom state
+  // Drag-to-pan mouse/touch & pinch-zoom state (both horizontal history and vertical price scale)
   const [isDraggingChart, setIsDraggingChart] = useState<boolean>(false);
   const dragStartXRef = useRef<number | null>(null);
+  const dragStartYRef = useRef<number | null>(null);
   const dragStartPanRef = useRef<number>(0);
+  const dragStartPricePanRef = useRef<number>(0);
+  const dragStartPriceScaleRef = useRef<number>(1.0);
+  const isDraggingYAxisRef = useRef<boolean>(false);
+  const lastYAxisTapRef = useRef<number>(0);
   const pinchStartRef = useRef<{ dist: number; visible: number } | null>(null);
   const plotAreaRef = useRef<HTMLDivElement | null>(null);
 
@@ -561,6 +572,8 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
             visibleBrickCount: Math.min(DEFAULT_VISIBLE_BRICKS, Math.max(10, total || DEFAULT_VISIBLE_BRICKS)),
             panOffsetFromRight: 0,
             followLatest: false,
+            pricePanOffset: 0,
+            priceScaleFactor: 1.0,
           };
           changed = true;
         }
@@ -758,24 +771,44 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
     if (activeRevStopLoss > 0) allPrices.push(activeRevStopLoss);
   }
 
-  // Always include 23H HIGH and 23H LOW in Y-axis range when toggled visible so the dashed lines remain on-chart
-  if (show23hHigh && activeSymbol.high23h > 0) {
-    allPrices.push(activeSymbol.high23h);
+  // Always include PREV HIGH and PREV LOW in Y-axis range when toggled visible so the dashed lines remain on-chart
+  const effectivePrevHigh =
+    activeSymbol.prevDayHigh && activeSymbol.prevDayHigh > 0
+      ? activeSymbol.prevDayHigh
+      : activeSymbol.high23h;
+  const effectivePrevLow =
+    activeSymbol.prevDayLow && activeSymbol.prevDayLow > 0
+      ? activeSymbol.prevDayLow
+      : activeSymbol.low23h;
+
+  if (show23hHigh && effectivePrevHigh > 0) {
+    allPrices.push(effectivePrevHigh);
   }
-  if (show23hLow && activeSymbol.low23h > 0) {
-    allPrices.push(activeSymbol.low23h);
+  if (show23hLow && effectivePrevLow > 0) {
+    allPrices.push(effectivePrevLow);
   }
 
   const minPrice = allPrices.length ? Math.min(...allPrices) : activeSymbol.cmp * 0.98;
   const maxPrice = allPrices.length ? Math.max(...allPrices) : activeSymbol.cmp * 1.02;
   const pad = Math.max(bs * 1.2, (maxPrice - minPrice) * 0.1, activeSymbol.tick * 5);
-  const yMin = draggingLevel ? draggingLevel.yMinLocked : minPrice - pad;
-  const yMax = draggingLevel ? draggingLevel.yMaxLocked : maxPrice + pad;
+  const baseYMin = draggingLevel ? draggingLevel.yMinLocked : minPrice - pad;
+  const baseYMax = draggingLevel ? draggingLevel.yMaxLocked : maxPrice + pad;
+  const baseRange = Math.max(0.0001, baseYMax - baseYMin);
+  const baseCenter = (baseYMin + baseYMax) / 2;
+
+  // Combined Model:
+  // - priceScaleFactor stretches/compresses the vertical price range (default 1.0).
+  //   Dragging UP on right price scale increases scale (>1.0), zooming in & stretching bricks taller.
+  // - pricePanOffset slides the visible price center up/down (dragging inside chart canvas).
+  const effScale = Math.max(0.15, Math.min(25.0, priceScaleFactor));
+  const scaledRange = baseRange / effScale;
+  const centerPrice = baseCenter + pricePanOffset;
+  const yMin = centerPrice - scaledRange / 2;
+  const yMax = centerPrice + scaledRange / 2;
   const yRange = Math.max(0.0001, yMax - yMin);
 
   const priceToYPercent = (p: number) => {
-    const pct = 5 + ((yMax - p) / yRange) * 90;
-    return Math.max(2.5, Math.min(97.5, pct));
+    return 5 + ((yMax - p) / yRange) * 90;
   };
 
   const yPercentToPrice = (yPct: number) => {
@@ -1696,27 +1729,27 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
     }
   }
 
-  // 2d. Rolling 23-Hour High & Low Dashed Reference Lines (§6 — Independently Toggled)
-  if (show23hHigh && activeSymbol.high23h > 0) {
+  // 2d. Previous Day High & Low Dashed Reference Lines (Prior Session — Independently Toggled)
+  if (show23hHigh && effectivePrevHigh > 0) {
     rawLevels.push({
       id: 'high23h',
-      label: `23H HIGH $${fmtPrice(activeSymbol.high23h, activeSymbol.tick)}`,
-      price: activeSymbol.high23h,
-      trueYPct: priceToYPercent(activeSymbol.high23h),
-      badgeYPct: priceToYPercent(activeSymbol.high23h),
+      label: `PREV HIGH $${fmtPrice(effectivePrevHigh, activeSymbol.tick)}`,
+      price: effectivePrevHigh,
+      trueYPct: priceToYPercent(effectivePrevHigh),
+      badgeYPct: priceToYPercent(effectivePrevHigh),
       lineClass: 'border-t-2 border-dashed border-fuchsia-400/90',
       badgeClass: 'bg-fuchsia-950/95 text-fuchsia-200 border border-fuchsia-400/75 font-extrabold shadow-md',
       priority: 88,
     });
   }
 
-  if (show23hLow && activeSymbol.low23h > 0) {
+  if (show23hLow && effectivePrevLow > 0) {
     rawLevels.push({
       id: 'low23h',
-      label: `23H LOW $${fmtPrice(activeSymbol.low23h, activeSymbol.tick)}`,
-      price: activeSymbol.low23h,
-      trueYPct: priceToYPercent(activeSymbol.low23h),
-      badgeYPct: priceToYPercent(activeSymbol.low23h),
+      label: `PREV LOW $${fmtPrice(effectivePrevLow, activeSymbol.tick)}`,
+      price: effectivePrevLow,
+      trueYPct: priceToYPercent(effectivePrevLow),
+      badgeYPct: priceToYPercent(effectivePrevLow),
       lineClass: 'border-t-2 border-dashed border-sky-400/90',
       badgeClass: 'bg-sky-950/95 text-sky-200 border border-sky-400/75 font-extrabold shadow-md',
       priority: 87,
@@ -2254,6 +2287,8 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
       ...cur,
       visibleBrickCount: Math.min(DEFAULT_VISIBLE_BRICKS, Math.max(10, totalBricksCount || DEFAULT_VISIBLE_BRICKS)),
       panOffsetFromRight: 0,
+      pricePanOffset: 0,
+      priceScaleFactor: 1.0,
     }));
   };
 
@@ -2263,6 +2298,8 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
       ...cur,
       visibleBrickCount: Math.max(10, totalBricksCount),
       panOffsetFromRight: 0,
+      pricePanOffset: 0,
+      priceScaleFactor: 1.0,
     }));
   };
 
@@ -2432,7 +2469,10 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
     pointerDownInfoRef.current = { x: clientX, y: clientY, ts: Date.now(), moved: false };
     setIsDraggingChart(false);
     dragStartXRef.current = clientX;
+    dragStartYRef.current = clientY;
     dragStartPanRef.current = activePan;
+    dragStartPricePanRef.current = pricePanOffset;
+    isDraggingYAxisRef.current = false;
   };
 
   const handlePointerMove = (clientX: number, clientY: number) => {
@@ -2446,12 +2486,10 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
       const dx = clientX - pointerDownInfoRef.current.x;
       const dy = clientY - pointerDownInfoRef.current.y;
       const dist = Math.hypot(dx, dy);
-      if (dist > 12) {
+      if (dist > 8) {
         pointerDownInfoRef.current.moved = true;
         lastTapRef.current = null;
-        if (Math.abs(dx) >= Math.abs(dy) * 1.1) {
-          setIsDraggingChart(true);
-        }
+        setIsDraggingChart(true);
       }
     }
 
@@ -2476,16 +2514,34 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
     if (
       activeTool === 'pointer' &&
       dragStartXRef.current !== null &&
+      dragStartYRef.current !== null &&
       pointerDownInfoRef.current?.moved &&
       !draggingLevelRef.current
     ) {
       const rawDeltaX = clientX - dragStartXRef.current;
-      if (Math.abs(rawDeltaX) > 12) {
-        const effectiveDeltaX = rawDeltaX > 0 ? rawDeltaX - 12 : rawDeltaX + 12;
+      const rawDeltaY = clientY - dragStartYRef.current;
+
+      let nextPan = dragStartPanRef.current;
+      if (Math.abs(rawDeltaX) > 8 && !isDraggingYAxisRef.current) {
+        const effectiveDeltaX = rawDeltaX > 0 ? rawDeltaX - 8 : rawDeltaX + 8;
         const pxPerBrick = Math.max(4, (rect.width * 0.96) / Math.max(8, visibleBricks.length));
         const brickDelta = Math.round(effectiveDeltaX / pxPerBrick);
-        const nextPan = Math.min(maxPan, Math.max(0, dragStartPanRef.current + brickDelta));
-        updateActiveViewport(cur => ({ ...cur, panOffsetFromRight: nextPan }));
+        nextPan = Math.min(maxPan, Math.max(0, dragStartPanRef.current + brickDelta));
+      }
+
+      let nextPricePan = dragStartPricePanRef.current;
+      if (Math.abs(rawDeltaY) > 3 && !isDraggingYAxisRef.current) {
+        // Direct manipulation: dragging DOWN (rawDeltaY > 0) slides prices and bricks DOWN (pricePan increases)
+        const priceDelta = (rawDeltaY / Math.max(50, rect.height * 0.9)) * yRange;
+        nextPricePan = dragStartPricePanRef.current + priceDelta;
+      }
+
+      if (!isDraggingYAxisRef.current) {
+        updateActiveViewport(cur => ({
+          ...cur,
+          panOffsetFromRight: nextPan,
+          pricePanOffset: nextPricePan,
+        }));
       }
     }
   };
@@ -2499,6 +2555,8 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
     pointerDownInfoRef.current = null;
     setIsDraggingChart(false);
     dragStartXRef.current = null;
+    dragStartYRef.current = null;
+    isDraggingYAxisRef.current = false;
 
     if (
       activeTool === 'pointer' &&
@@ -2578,6 +2636,67 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
     e.preventDefault();
     if (activeTool !== 'pointer') return;
     openContextMenuAtCoord(e.clientX, e.clientY);
+  };
+
+  // Dedicated Combined Model: Right-Axis Price Scale Vertical Stretch (TradingView-style Y-zoom)
+  // Cross-device: desktop mouse, iPad touch/stylus, mobile phones, all monitor sizes.
+  const handlePriceScalePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    e.stopPropagation();
+
+    // Double tap / double click detection to reset vertical scale & pan
+    const now = Date.now();
+    if (now - lastYAxisTapRef.current < 320) {
+      updateActiveViewport(cur => ({
+        ...cur,
+        priceScaleFactor: 1.0,
+        pricePanOffset: 0,
+      }));
+      lastYAxisTapRef.current = 0;
+      isDraggingYAxisRef.current = false;
+      return;
+    }
+    lastYAxisTapRef.current = now;
+
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Browser fallback
+    }
+
+    isDraggingYAxisRef.current = true;
+    dragStartYRef.current = e.clientY;
+    dragStartPriceScaleRef.current = priceScaleFactor;
+    setIsDraggingChart(true);
+  };
+
+  const handlePriceScalePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!isDraggingYAxisRef.current || dragStartYRef.current === null) return;
+    e.stopPropagation();
+
+    // Dragging UP (e.clientY < dragStartY) stretches the price scale vertically (zoom in, taller bricks)
+    // Dragging DOWN (e.clientY > dragStartY) compresses the price scale (zoom out, shorter bricks)
+    const deltaY = dragStartYRef.current - e.clientY;
+    const scaleMultiplier = Math.exp(deltaY * 0.006);
+    const nextScale = Math.max(0.15, Math.min(25.0, dragStartPriceScaleRef.current * scaleMultiplier));
+
+    updateActiveViewport(cur => ({
+      ...cur,
+      priceScaleFactor: nextScale,
+    }));
+  };
+
+  const handlePriceScalePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!isDraggingYAxisRef.current) return;
+    e.stopPropagation();
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // Ignore
+    }
+    isDraggingYAxisRef.current = false;
+    dragStartYRef.current = null;
+    setIsDraggingChart(false);
   };
 
   const hoveredBrick =
@@ -3908,15 +4027,15 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                         </strong>
                       </div>
                       <div>
-                        <span className="text-fuchsia-300 text-[10px]">23H HIGH:</span>{' '}
+                        <span className="text-fuchsia-300 text-[10px]">PREV HIGH:</span>{' '}
                         <strong className="text-fuchsia-200 font-bold">
-                          ${fmtPrice(activeSymbol.high23h || 0, activeSymbol.tick)}
+                          ${fmtPrice(activeSymbol.prevDayHigh || activeSymbol.high23h || 0, activeSymbol.tick)}
                         </strong>
                       </div>
                       <div>
-                        <span className="text-sky-300 text-[10px]">23H LOW:</span>{' '}
+                        <span className="text-sky-300 text-[10px]">PREV LOW:</span>{' '}
                         <strong className="text-sky-200 font-bold">
-                          ${fmtPrice(activeSymbol.low23h || 0, activeSymbol.tick)}
+                          ${fmtPrice(activeSymbol.prevDayLow || activeSymbol.low23h || 0, activeSymbol.tick)}
                         </strong>
                       </div>
                       <div className="col-span-2 border-t border-slate-800/80 pt-1">
@@ -3939,10 +4058,10 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                   </div>
                 )}
 
-                {/* PLOT AREA + GRID + OVERLAP-FREE RENKO BRICKS (Shares exact left-0 right-32 sm:right-44 with Drawings & Crosshair) */}
+                {/* PLOT AREA + GRID + OVERLAP-FREE RENKO BRICKS (Shares exact left-0 right-20 sm:right-24 with Drawings & Crosshair) */}
                 <div
                   ref={plotAreaRef}
-                  className="absolute inset-y-0 left-0 right-32 sm:right-44 pointer-events-none border-r border-slate-700/80"
+                  className="absolute inset-y-0 left-0 right-20 sm:right-24 pointer-events-none border-r border-slate-700/80 overflow-hidden"
                 >
                   {/* Crisp 1px Horizontal Price Grid Lines */}
                   {yGridTicks.map((t, idx) => (
@@ -4128,22 +4247,32 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                   brickSize={bs}
                 />
 
-                {/* Right-Side TradingView-Style Price Scale Axis Gutter (Anti-Overlap & Anti-Truncation) */}
-                <div className="absolute inset-y-0 right-0 w-32 sm:w-44 bg-[#060a14]/95 pointer-events-none z-10">
+                {/* Right-Side TradingView-Style Price Scale Axis Gutter (Narrow w-20 sm:w-24, Vertically Stretchable & Zoomable) */}
+                <div
+                  onPointerDown={handlePriceScalePointerDown}
+                  onPointerMove={handlePriceScalePointerMove}
+                  onPointerUp={handlePriceScalePointerUp}
+                  onPointerCancel={handlePriceScalePointerUp}
+                  onDoubleClick={e => {
+                    e.stopPropagation();
+                    updateActiveViewport(cur => ({ ...cur, priceScaleFactor: 1.0, pricePanOffset: 0 }));
+                  }}
+                  style={{ touchAction: 'none' }}
+                  title="Drag up to stretch price scale (zoom in) · Drag down to compress · Double-tap to reset"
+                  className="absolute inset-y-0 right-0 w-20 sm:w-24 bg-[#060a14]/95 z-10 border-l border-slate-700/80 cursor-ns-resize select-none overflow-hidden touch-none"
+                >
                   {yGridTicks.map((t, idx) => {
-                    const collidesWithLevel = sortedLevels.some(
-                      lvl => Math.abs(lvl.badgeYPct - t.yPct) < 4.5
-                    );
+                    const collidesWithCMP = Math.abs(priceToYPercent(activeSymbol.cmp) - t.yPct) < 3.5;
                     const collidesWithCrosshair =
                       (crosshairEnabled || activeTool === 'crosshair') &&
                       crosshairPos !== null &&
-                      Math.abs(crosshairPos.yPct - t.yPct) < 4.5;
-                    if (collidesWithLevel || collidesWithCrosshair) return null;
+                      Math.abs(crosshairPos.yPct - t.yPct) < 3.5;
+                    if (collidesWithCMP || collidesWithCrosshair) return null;
                     return (
                       <span
                         key={idx}
                         style={{ top: `${t.yPct}%` }}
-                        className="absolute left-3 -translate-y-1/2 text-[11px] font-mono font-medium text-slate-300 tabular-nums whitespace-nowrap"
+                        className="absolute left-2 -translate-y-1/2 text-[10px] sm:text-[10.5px] font-mono font-medium text-slate-400 tabular-nums whitespace-nowrap pointer-events-none"
                       >
                         ${fmtPrice(t.val, activeSymbol.tick)}
                       </span>
@@ -4156,17 +4285,17 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                   <div className="absolute inset-0 pointer-events-none z-25 overflow-hidden">
                     <div
                       style={{ top: `${crosshairPos.yPct}%` }}
-                      className="absolute left-0 right-32 sm:right-44 border-t border-dotted border-cyan-400/80"
+                      className="absolute left-0 right-20 sm:right-24 border-t border-dotted border-cyan-400/80"
                     />
                     <div
                       style={{ top: `${crosshairPos.yPct}%` }}
-                      className="absolute right-2 -translate-y-1/2 z-30 flex justify-end"
+                      className="absolute right-1 -translate-y-1/2 z-30 flex justify-end"
                     >
-                      <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-cyan-950/95 text-cyan-200 border border-cyan-400/75 font-extrabold shadow-lg tabular-nums whitespace-nowrap">
+                      <span className="font-mono text-[10px] sm:text-[10.5px] px-1.5 py-0.5 rounded bg-cyan-950/95 text-cyan-200 border border-cyan-400/75 font-extrabold shadow-lg tabular-nums whitespace-nowrap">
                         ${fmtPrice(crosshairPos.price, activeSymbol.tick)}
                       </span>
                     </div>
-                    <div className="absolute inset-y-0 left-0 right-32 sm:right-44 overflow-hidden">
+                    <div className="absolute inset-y-0 left-0 right-20 sm:right-24 overflow-hidden">
                       <div
                         style={{ left: `${crosshairPos.xPct}%` }}
                         className="absolute top-0 bottom-0 border-l border-dotted border-cyan-400/80"
@@ -4195,7 +4324,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                           onMouseDown={isDraggable ? e => startLevelDrag(lvl, e) : undefined}
                           onTouchStart={isDraggable ? e => startLevelDrag(lvl, e) : undefined}
                           onPointerDown={isDraggable ? e => startLevelDrag(lvl, e) : undefined}
-                          className={`group/dragline absolute left-2 right-32 sm:right-44 h-11 -translate-y-1/2 flex items-center select-none ${
+                          className={`group/dragline absolute left-2 right-20 sm:right-24 h-11 -translate-y-1/2 flex items-center select-none ${
                             isDraggable ? 'cursor-ns-resize' : ''
                           } ${isActiveDraggingThis ? 'z-40' : 'z-25'}`}
                           title={isDraggable ? `Drag ${lvl.shortRole || 'level'} vertically` : undefined}
@@ -4348,14 +4477,16 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                       ) : (
                         <div
                           style={{ top: `${lvl.trueYPct}%` }}
-                          className={`absolute left-2 right-32 sm:right-44 ${lvl.lineClass} z-15 pointer-events-none flex items-center`}
+                          className={`absolute left-2 right-20 sm:right-24 ${lvl.lineClass} z-15 pointer-events-none flex items-center`}
                         >
-                          {(lvl.id === 'high23h' || lvl.id === 'low23h') && (
+                          {!lvl.isCmp && (
                             <span
-                              className={`ml-2 -translate-y-1/2 px-2 py-0.5 rounded text-[11px] font-mono font-extrabold whitespace-nowrap tabular-nums shadow ${
+                              className={`ml-2 -translate-y-1/2 px-2 py-0.5 rounded text-[10px] sm:text-[10.5px] font-mono font-extrabold whitespace-nowrap tabular-nums shadow ${
                                 lvl.id === 'high23h'
                                   ? 'bg-fuchsia-950/95 text-fuchsia-100 border border-fuchsia-400/75'
-                                  : 'bg-sky-950/95 text-sky-100 border border-sky-400/75'
+                                  : lvl.id === 'low23h'
+                                  ? 'bg-sky-950/95 text-sky-100 border border-sky-400/75'
+                                  : lvl.badgeClass || 'bg-slate-900/90 text-white border border-slate-600'
                               }`}
                             >
                               {lvl.label}
@@ -4364,74 +4495,23 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                         </div>
                       )}
 
-                      {/* Right-Hand Price Scale Badge (Full Crisp Untruncated Label) */}
-                      <div
-                        style={{
-                          top: `${lvl.badgeYPct}%`,
-                          touchAction: isDraggable ? 'none' : undefined,
-                        }}
-                        className={`absolute right-2 -translate-y-1/2 flex items-center justify-end w-28 sm:w-40 gap-1 ${
-                          isActiveDraggingThis ? 'z-40' : 'z-20'
-                        }`}
-                      >
-                        <span
-                          onMouseDown={isDraggable ? e => startLevelDrag(lvl, e) : undefined}
-                          onTouchStart={isDraggable ? e => startLevelDrag(lvl, e) : undefined}
-                          onPointerDown={isDraggable ? e => startLevelDrag(lvl, e) : undefined}
-                          onClick={
-                            lvl.actionPosition
-                              ? e => {
-                                  e.stopPropagation();
-                                  setSelectedManualDealId(lvl.actionPosition!.dealId || lvl.actionPosition!.id);
-                                }
-                              : undefined
-                          }
-                          className={`font-mono text-[10.5px] sm:text-[11px] px-2 py-0.5 rounded text-right tabular-nums whitespace-nowrap inline-flex items-center gap-0.5 ${
-                            lvl.badgeClass
-                          } ${isDraggable ? 'cursor-ns-resize select-none' : ''}`}
-                          title={isDraggable ? 'Hold and drag vertically to adjust price level' : undefined}
+                      {/* Right-Hand Price Scale Badge — ONLY CMP is rendered on the right price scale */}
+                      {lvl.isCmp && (
+                        <div
+                          style={{
+                            top: `${lvl.badgeYPct}%`,
+                          }}
+                          className="absolute right-1 -translate-y-1/2 flex items-center justify-end z-20 pointer-events-none"
                         >
-                          <span>{lvl.label}</span>
-                        </span>
-
-                        {lvl.onRemoveLevel && (
-                          <button
-                            type="button"
-                            onMouseDown={e => e.stopPropagation()}
-                            onTouchStart={e => e.stopPropagation()}
-                            onPointerDown={e => e.stopPropagation()}
-                            onClick={e => {
-                              e.stopPropagation();
-                              lvl.onRemoveLevel!();
-                            }}
-                            className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-rose-600 text-slate-200 hover:text-white font-mono text-[10px] font-extrabold shrink-0 shadow"
-                            title="Remove SL / TP level"
+                          <span
+                            className={`font-mono text-[10px] sm:text-[10.5px] px-1.5 py-0.5 rounded text-right tabular-nums whitespace-nowrap inline-flex items-center gap-0.5 ${
+                              lvl.badgeClass
+                            }`}
                           >
-                            ✕
-                          </button>
-                        )}
-
-                        {isEntryRow && lvl.actionPosition && !lvl.onRemoveLevel && (
-                          <button
-                            type="button"
-                            onMouseDown={e => e.stopPropagation()}
-                            onTouchStart={e => e.stopPropagation()}
-                            onPointerDown={e => e.stopPropagation()}
-                            onClick={e => {
-                              e.stopPropagation();
-                              void onClosePosition(lvl.actionPosition!.id);
-                            }}
-                            className="px-1.5 py-0.5 rounded bg-rose-600 hover:bg-rose-500 text-white font-mono text-[10px] font-extrabold shrink-0 shadow"
-                            title={
-                              lvl.actionPosition.orderStatus === 'WORKING'
-                                ? 'Cancel Working Order'
-                                : 'Close Open Position'
-                            }
-                          >
-                            ✕
-                          </button>
-                        )}
-                      </div>
+                            <span>{lvl.label}</span>
+                          </span>
+                        </div>
+                      )}
                     </React.Fragment>
                   );
                 })}
@@ -4458,8 +4538,8 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                     );
                   })}
                 </div>
-                <div className="w-32 sm:w-44 shrink-0 border-l border-slate-700/80 px-2 flex items-center justify-center">
-                  <span className="text-[10px] font-mono font-semibold text-slate-400 uppercase tracking-wider">
+                <div className="w-20 sm:w-24 shrink-0 border-l border-slate-700/80 px-1 flex items-center justify-center">
+                  <span className="text-[9px] font-mono font-semibold text-slate-400 uppercase tracking-tight truncate">
                     Price (USD)
                   </span>
                 </div>

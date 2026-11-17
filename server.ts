@@ -1536,6 +1536,8 @@ interface SymbolMarket {
   brickSize: number;
   high23h: number;
   low23h: number;
+  prevDayHigh?: number;
+  prevDayLow?: number;
   rolling23hBarsCount?: number;
   rolling23hWindowStart?: number;
   rolling23hWindowEnd?: number;
@@ -2530,6 +2532,8 @@ export const symbolsState: Record<SymbolEpic, SymbolMarket> = {
     brickSize: 0,
     high23h: 0,
     low23h: 0,
+    prevDayHigh: 0,
+    prevDayLow: 0,
     lastClose: 0,
     trend: 1,
     greenRun: 0,
@@ -2589,6 +2593,8 @@ export const symbolsState: Record<SymbolEpic, SymbolMarket> = {
     brickSize: 0,
     high23h: 0,
     low23h: 0,
+    prevDayHigh: 0,
+    prevDayLow: 0,
     lastClose: 0,
     trend: 1,
     greenRun: 0,
@@ -2648,6 +2654,8 @@ export const symbolsState: Record<SymbolEpic, SymbolMarket> = {
     brickSize: 0,
     high23h: 0,
     low23h: 0,
+    prevDayHigh: 0,
+    prevDayLow: 0,
     lastClose: 0,
     trend: 1,
     greenRun: 0,
@@ -2707,6 +2715,8 @@ export const symbolsState: Record<SymbolEpic, SymbolMarket> = {
     brickSize: 0,
     high23h: 0,
     low23h: 0,
+    prevDayHigh: 0,
+    prevDayLow: 0,
     lastClose: 0,
     trend: 1,
     greenRun: 0,
@@ -2766,6 +2776,8 @@ export const symbolsState: Record<SymbolEpic, SymbolMarket> = {
     brickSize: 0,
     high23h: 0,
     low23h: 0,
+    prevDayHigh: 0,
+    prevDayLow: 0,
     lastClose: 0,
     trend: 1,
     greenRun: 0,
@@ -9587,6 +9599,54 @@ function computeRolling23hHighLow(
 }
 
 /**
+ * Computes Previous Day High and Low from completed source candles (Prior Session).
+ */
+function computePreviousDayHighLow(
+  candles: Array<{ timestamp: number; open: number; high: number; low: number; close: number; confirmed?: boolean }>,
+  tick: number
+): { prevDayHigh: number; prevDayLow: number } {
+  const completed = candles.filter(
+    c =>
+      c.confirmed !== false &&
+      Number.isFinite(c.high) &&
+      Number.isFinite(c.low) &&
+      c.high > 0 &&
+      c.low > 0 &&
+      c.high >= c.low
+  );
+  if (!completed.length) return { prevDayHigh: 0, prevDayLow: 0 };
+  const sorted = [...completed].sort((a, b) => a.timestamp - b.timestamp);
+  const latestTs = sorted[sorted.length - 1].timestamp;
+  const currentDayStartTs = Math.floor(latestTs / 86400) * 86400;
+  const prevDayStartTs = currentDayStartTs - 86400;
+
+  let prevDayCandles = sorted.filter(c => c.timestamp >= prevDayStartTs && c.timestamp < currentDayStartTs);
+  if (prevDayCandles.length === 0) {
+    const priorCandles = sorted.filter(c => c.timestamp < currentDayStartTs);
+    if (priorCandles.length > 0) {
+      const lastPriorTs = priorCandles[priorCandles.length - 1].timestamp;
+      const priorDayStart = Math.floor(lastPriorTs / 86400) * 86400;
+      prevDayCandles = priorCandles.filter(c => c.timestamp >= priorDayStart && c.timestamp < priorDayStart + 86400);
+    }
+  }
+  if (prevDayCandles.length === 0) {
+    prevDayCandles = sorted.filter(c => c.timestamp >= latestTs - 48 * 3600 && c.timestamp < latestTs - 24 * 3600);
+  }
+  if (prevDayCandles.length === 0) {
+    prevDayCandles = sorted.slice(-96, -20);
+  }
+  if (prevDayCandles.length === 0) {
+    prevDayCandles = sorted;
+  }
+  const rawHigh = Math.max(...prevDayCandles.map(c => c.high));
+  const rawLow = Math.min(...prevDayCandles.map(c => c.low));
+  return {
+    prevDayHigh: rnd(rawHigh, tick),
+    prevDayLow: rnd(rawLow, tick),
+  };
+}
+
+/**
  * Computes a deterministic, lookback-invariant initial Renko grid anchor on the canonical
  * zero-origin brick lattice { k * brickSize }.
  * Because brickSize is already quantized to `tick`, every lattice point `k * brickSize`
@@ -9732,6 +9792,11 @@ export async function recomputeRenkoForSymbol(
   sym.rolling23hBarsCount = rollingHl.barsCount;
   sym.rolling23hWindowStart = rollingHl.windowStartTs;
   sym.rolling23hWindowEnd = rollingHl.windowEndTs;
+
+  // Compute Previous Day High and Low from completed source candles (Prior Session)
+  const prevDayHl = computePreviousDayHighLow(finalizedCandles, sym.tick);
+  sym.prevDayHigh = prevDayHl.prevDayHigh;
+  sym.prevDayLow = prevDayHl.prevDayLow;
 
   // Compute ATR(5) on the trailing <=480 completed source candles so deeper brick history never shifts ATR or brick size
   const atrWindowCandles = finalizedCandles.length > 480 ? finalizedCandles.slice(-480) : finalizedCandles;

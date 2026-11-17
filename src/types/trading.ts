@@ -190,6 +190,8 @@ export interface SymbolMarket {
   brickSize: number;
   high23h: number;
   low23h: number;
+  prevDayHigh?: number;
+  prevDayLow?: number;
   rolling23hBarsCount?: number;
   rolling23hWindowStart?: number;
   rolling23hWindowEnd?: number;

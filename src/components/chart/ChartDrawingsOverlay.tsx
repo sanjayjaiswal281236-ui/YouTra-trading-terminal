@@ -117,7 +117,7 @@ export const ChartDrawingsOverlay: React.FC<ChartDrawingsOverlayProps> = ({
   };
 
   return (
-    <div className="absolute inset-y-0 left-0 right-32 sm:right-44 pointer-events-none z-25 overflow-hidden">
+    <div className="absolute inset-y-0 left-0 right-20 sm:right-24 pointer-events-none z-25 overflow-hidden">
       {/* Vector Trendlines */}
       <svg
         shapeRendering="geometricPrecision"

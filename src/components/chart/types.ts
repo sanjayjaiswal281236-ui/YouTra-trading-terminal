@@ -59,4 +59,6 @@ export interface ChartViewportState {
   visibleBrickCount: number;
   panOffsetFromRight: number;
   followLatest: boolean;
+  pricePanOffset?: number;
+  priceScaleFactor?: number;
 }
