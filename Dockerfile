@@ -2,8 +2,8 @@ FROM node:22-slim
 
 WORKDIR /app
 
-COPY package.json .npmrc* ./
-RUN npm install --legacy-peer-deps --no-audit --no-fund
+COPY package.json package-lock.json* ./
+RUN npm install --no-audit --no-fund
 
 COPY . .
 RUN npm run build
