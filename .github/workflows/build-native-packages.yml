@@ -2,8 +2,6 @@ name: Build Private Native Installers (Android APK, iPhone/iPad IPA, MacBook DMG
 
 on:
   workflow_dispatch:
-  push:
-    branches: [ main, master ]
 
 jobs:
   build-android-apk:
@@ -20,7 +18,7 @@ jobs:
           java-version: '17'
       - name: Install Dependencies & Build Web Assets
         run: |
-          npm install
+          npm install --legacy-peer-deps
           VITE_CLOUD_BACKEND_URL=${{ vars.CLOUD_BACKEND_URL || 'https://ais-pre-ukiwoxzq7gyn342x7gid2o-327306794524.europe-west2.run.app' }} npm run build
           npx cap sync android
       - name: Build Signed Sideloadable APK
@@ -44,12 +42,12 @@ jobs:
           node-version: 22
       - name: Build Frontend & Package macOS DMG
         run: |
-          npm install
+          npm install --legacy-peer-deps
           VITE_CLOUD_BACKEND_URL=${{ vars.CLOUD_BACKEND_URL || 'https://ais-pre-ukiwoxzq7gyn342x7gid2o-327306794524.europe-west2.run.app' }} npm run build
           rm -rf macos-electron/app-dist
           cp -R dist macos-electron/app-dist
           cd macos-electron
-          npm install
+          npm install --legacy-peer-deps
           npx electron-builder --mac dmg zip --arm64 --x64 -c.mac.identity=null
       - name: Upload MacBook DMG Installer
         uses: actions/upload-artifact@v4
@@ -67,7 +65,7 @@ jobs:
           node-version: 22
       - name: Sync Capacitor iOS & iPadOS Project
         run: |
-          npm install
+          npm install --legacy-peer-deps
           VITE_CLOUD_BACKEND_URL=${{ vars.CLOUD_BACKEND_URL || 'https://ais-pre-ukiwoxzq7gyn342x7gid2o-327306794524.europe-west2.run.app' }} npm run build
           npx cap sync ios
       - name: Build Xcode Archive & Package Sideloadable IPA (AltStore / Sideloadly / Xcode)
