@@ -344,6 +344,21 @@
         "timestampIso": { "type": "string", "format": "date-time" }
       },
       "required": ["auditId", "endpoint", "action", "operatorId", "outcome", "timestampMs", "timestampIso"]
+    },
+    "TerminalSafetyControlState": {
+      "title": "TerminalSafetyControlState",
+      "description": "Durable server-only emergencyStop and globalPaused safety control state preserved across restarts.",
+      "type": "object",
+      "properties": {
+        "emergencyStop": { "type": "boolean" },
+        "globalPaused": { "type": "boolean" },
+        "updatedAtMs": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedByOperatorId": { "type": "string", "maxLength": 128 },
+        "updatedBySessionId": { "type": "string", "maxLength": 128 },
+        "reason": { "type": "string", "maxLength": 512 }
+      },
+      "required": ["emergencyStop", "globalPaused", "updatedAtMs", "updatedAt"]
     }
   },
   "firestore": {
@@ -388,6 +403,12 @@
         "$ref": "#/entities/TerminalOperatorAuditLogRecord"
       },
       "description": "Server-only operator recovery audit log. Client access strictly denied."
+    },
+    "/terminal_system_control/{controlDocId}": {
+      "schema": {
+        "$ref": "#/entities/TerminalSafetyControlState"
+      },
+      "description": "Server-only deployment authority and durable emergencyStop/globalPaused safety control documents. Client access strictly denied."
     }
   }
 }

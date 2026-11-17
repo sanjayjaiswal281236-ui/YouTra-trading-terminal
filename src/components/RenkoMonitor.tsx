@@ -47,8 +47,10 @@ interface RenkoMonitorProps {
   logs: LogEntry[];
   selectedEpic: SymbolEpic;
   globalPaused?: boolean;
+  emergencyStop?: boolean;
   authStatus?: 'CONNECTED' | 'REFRESHING' | 'EXPIRED' | 'DISCONNECTED';
   onToggleGlobalPause?: (paused: boolean) => Promise<void>;
+  onResumeEmergency?: () => Promise<void> | void;
   onSelectEpic: (epic: SymbolEpic) => void;
   onRefresh: () => void;
   onUpdateSymbolConfig: (epic: SymbolEpic, config: Partial<SymbolStrategyConfig>) => Promise<void>;
@@ -135,6 +137,8 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
   positions,
   selectedEpic,
   globalPaused = false,
+  emergencyStop = false,
+  onResumeEmergency,
   onSelectEpic,
   onRefresh,
   onUpdateSymbolConfig,
@@ -1925,8 +1929,9 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
       }
     }
 
+    const defaultSl = getDefaultSlTpPrice('SL', direction, resolvedEntry, orderType === 'MARKET');
     setManualLimitPrice(resolvedEntry.toFixed(decimals));
-    setManualStopLoss('');
+    setManualStopLoss(defaultSl.toFixed(decimals));
     setManualTakeProfit('');
     setManualOrderFeedback(null);
     setStagedIdempotencyKey(`ord-${activeSymbol.epic}-${Date.now()}`);
@@ -1947,10 +1952,15 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
   };
 
   // Stage order and open mandatory Confirmation Modal before any broker submission
-  const stageOrderForConfirmationModal = (directionOverride?: 'BUY' | 'SELL', limitPriceOverride?: number) => {
+  const stageOrderForConfirmationModal = (
+    directionOverride?: 'BUY' | 'SELL',
+    limitPriceOverride?: number,
+    orderTypeOverride?: 'MARKET' | 'LIMIT'
+  ) => {
     const dir = directionOverride || manualOrderDir;
+    const effOrderType = orderTypeOverride || manualOrderType;
     setManualOrderDir(dir);
-    setManualOrderType('LIMIT');
+    setManualOrderType(effOrderType);
 
     const qty = parseFloat(manualQuantity);
     if (!qty || qty <= 0) {
@@ -1959,28 +1969,72 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
       return;
     }
 
-    const lmtPrice =
-      limitPriceOverride !== undefined && limitPriceOverride > 0
+    const ask = activeSymbol.ask || activeSymbol.cmp;
+    const bid = activeSymbol.bid || activeSymbol.cmp;
+    const effRefPrice =
+      effOrderType === 'MARKET'
+        ? dir === 'BUY'
+          ? ask
+          : bid
+        : limitPriceOverride !== undefined && limitPriceOverride > 0
         ? limitPriceOverride
         : parseFloat(manualLimitPrice) || contextMenu?.price || tapTradeBar?.price || 0;
 
-    if (!lmtPrice || lmtPrice <= 0) {
-      setManualOrderFeedback({ ok: false, message: 'Enter a valid limit entry price > 0' });
-      setChartToast({ ok: false, message: 'Enter a valid limit entry price > 0' });
+    if (!effRefPrice || effRefPrice <= 0) {
+      setManualOrderFeedback({
+        ok: false,
+        message: effOrderType === 'MARKET' ? 'Live market quote unavailable' : 'Enter a valid limit entry price > 0',
+      });
+      setChartToast({
+        ok: false,
+        message: effOrderType === 'MARKET' ? 'Live market quote unavailable' : 'Enter a valid limit entry price > 0',
+      });
       return;
     }
 
-    setManualLimitPrice(lmtPrice.toFixed(priceDecimals));
+    if (effOrderType === 'LIMIT') {
+      setManualLimitPrice(effRefPrice.toFixed(priceDecimals));
+    }
+
+    // Ensure protective SL is staged & matches selected BUY/SELL direction relative to entry reference
+    const slBoundRef = effOrderType === 'MARKET' ? (dir === 'BUY' ? bid : ask) : effRefPrice;
+    const parsedSl = manualStopLoss.trim() && parseFloat(manualStopLoss) > 0 ? parseFloat(manualStopLoss) : null;
+    if (
+      !parsedSl ||
+      (dir === 'BUY' && parsedSl >= slBoundRef - minBrokerDist) ||
+      (dir === 'SELL' && parsedSl <= slBoundRef + minBrokerDist)
+    ) {
+      const alignedSl = getDefaultSlTpPrice('SL', dir, effRefPrice, effOrderType === 'MARKET');
+      setManualStopLoss(alignedSl.toFixed(priceDecimals));
+    }
+
+    const parsedTp = manualTakeProfit.trim() && parseFloat(manualTakeProfit) > 0 ? parseFloat(manualTakeProfit) : null;
+    if (parsedTp !== null) {
+      const tpBoundRef = effOrderType === 'MARKET' ? (dir === 'BUY' ? ask : bid) : effRefPrice;
+      if (
+        (dir === 'BUY' && parsedTp <= tpBoundRef + minBrokerDist) ||
+        (dir === 'SELL' && parsedTp >= tpBoundRef - minBrokerDist)
+      ) {
+        const alignedTp = getDefaultSlTpPrice('TP', dir, effRefPrice, effOrderType === 'MARKET');
+        setManualTakeProfit(alignedTp.toFixed(priceDecimals));
+      }
+    }
+
     setStagedIdempotencyKey(`ord-${activeSymbol.epic}-${Date.now()}`);
     setManualOrderFeedback(null);
     setConfirmNewOrderModalOpen(true);
   };
 
-  // Confirmed Limit Order submission to Capital.com (only invoked from explicit Confirmation Modal)
-  const submitChartLimitOrderDirect = async (directionOverride?: 'BUY' | 'SELL', limitPriceOverride?: number) => {
+  // Confirmed Market/Limit Order submission to Capital.com (only invoked from explicit Confirmation Modal)
+  const submitChartLimitOrderDirect = async (
+    directionOverride?: 'BUY' | 'SELL',
+    limitPriceOverride?: number,
+    orderTypeOverride?: 'MARKET' | 'LIMIT'
+  ) => {
     const dir = directionOverride || manualOrderDir;
+    const effOrderType = orderTypeOverride || manualOrderType;
     setManualOrderDir(dir);
-    setManualOrderType('LIMIT');
+    setManualOrderType(effOrderType);
 
     const qty = parseFloat(manualQuantity);
     if (!qty || qty <= 0) {
@@ -1989,36 +2043,53 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
       return;
     }
 
+    const ask = activeSymbol.ask || activeSymbol.cmp;
+    const bid = activeSymbol.bid || activeSymbol.cmp;
     const lmtPrice =
-      limitPriceOverride !== undefined && limitPriceOverride > 0
+      effOrderType === 'MARKET'
+        ? dir === 'BUY'
+          ? ask
+          : bid
+        : limitPriceOverride !== undefined && limitPriceOverride > 0
         ? limitPriceOverride
         : parseFloat(manualLimitPrice) || contextMenu?.price || tapTradeBar?.price || 0;
 
     if (!lmtPrice || lmtPrice <= 0) {
-      setManualOrderFeedback({ ok: false, message: 'Enter a valid limit entry price > 0' });
-      setChartToast({ ok: false, message: 'Enter a valid limit entry price > 0' });
+      setManualOrderFeedback({
+        ok: false,
+        message: effOrderType === 'MARKET' ? 'Live market quote unavailable' : 'Enter a valid limit entry price > 0',
+      });
+      setChartToast({
+        ok: false,
+        message: effOrderType === 'MARKET' ? 'Live market quote unavailable' : 'Enter a valid limit entry price > 0',
+      });
       return;
     }
 
-    let slPrice = manualStopLoss.trim() && parseFloat(manualStopLoss) > 0 ? parseFloat(manualStopLoss) : null;
+    let slPrice =
+      manualStopLoss.trim() && parseFloat(manualStopLoss) > 0
+        ? parseFloat(manualStopLoss)
+        : getDefaultSlTpPrice('SL', dir, lmtPrice, effOrderType === 'MARKET');
     let tpPrice = manualTakeProfit.trim() && parseFloat(manualTakeProfit) > 0 ? parseFloat(manualTakeProfit) : null;
 
-    // Ensure any auto-staged SL/TP aligns with the selected BUY/SELL direction relative to lmtPrice
-    if (slPrice !== null) {
-      if (dir === 'BUY' && slPrice >= lmtPrice - minBrokerDist) {
-        slPrice = getDefaultSlTpPrice('SL', 'BUY', lmtPrice, false);
-        setManualStopLoss(slPrice.toFixed(priceDecimals));
-      } else if (dir === 'SELL' && slPrice <= lmtPrice + minBrokerDist) {
-        slPrice = getDefaultSlTpPrice('SL', 'SELL', lmtPrice, false);
-        setManualStopLoss(slPrice.toFixed(priceDecimals));
-      }
+    // Ensure SL/TP aligns with the selected BUY/SELL direction
+    const isMkt = effOrderType === 'MARKET';
+    const slBoundRef = isMkt ? (dir === 'BUY' ? bid : ask) : lmtPrice;
+    if (dir === 'BUY' && slPrice >= slBoundRef - minBrokerDist) {
+      slPrice = getDefaultSlTpPrice('SL', 'BUY', lmtPrice, isMkt);
+      setManualStopLoss(slPrice.toFixed(priceDecimals));
+    } else if (dir === 'SELL' && slPrice <= slBoundRef + minBrokerDist) {
+      slPrice = getDefaultSlTpPrice('SL', 'SELL', lmtPrice, isMkt);
+      setManualStopLoss(slPrice.toFixed(priceDecimals));
     }
+
     if (tpPrice !== null) {
-      if (dir === 'BUY' && tpPrice <= lmtPrice + minBrokerDist) {
-        tpPrice = getDefaultSlTpPrice('TP', 'BUY', lmtPrice, false);
+      const tpBoundRef = isMkt ? (dir === 'BUY' ? ask : bid) : lmtPrice;
+      if (dir === 'BUY' && tpPrice <= tpBoundRef + minBrokerDist) {
+        tpPrice = getDefaultSlTpPrice('TP', 'BUY', lmtPrice, isMkt);
         setManualTakeProfit(tpPrice.toFixed(priceDecimals));
-      } else if (dir === 'SELL' && tpPrice >= lmtPrice - minBrokerDist) {
-        tpPrice = getDefaultSlTpPrice('TP', 'SELL', lmtPrice, false);
+      } else if (dir === 'SELL' && tpPrice >= tpBoundRef - minBrokerDist) {
+        tpPrice = getDefaultSlTpPrice('TP', 'SELL', lmtPrice, isMkt);
         setManualTakeProfit(tpPrice.toFixed(priceDecimals));
       }
     }
@@ -2034,9 +2105,9 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
         body: JSON.stringify({
           epic: activeSymbol.epic,
           direction: dir,
-          orderType: 'LIMIT',
+          orderType: effOrderType,
           size: qty,
-          limitPrice: lmtPrice,
+          ...(effOrderType === 'LIMIT' ? { limitPrice: lmtPrice } : {}),
           stopLoss: slPrice,
           takeProfit: tpPrice,
           confirmed: true,
@@ -2046,6 +2117,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
       const data = await res.json();
       if (res.ok && (data.success || data.ok)) {
         const createdId = data.order?.dealId || data.receipt?.dealId || 'OK';
+        const execPrice = Number(data.order?.entryPrice || lmtPrice);
         setSelectedManualDealId(createdId);
         setConfirmNewOrderModalOpen(false);
         setContextMenu(null);
@@ -2053,22 +2125,22 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
         setManualTicketOpen(false);
         setManualOrderFeedback({
           ok: true,
-          message: `LIVE ${dir} LIMIT (${qty} Lots @ $${fmtPrice(lmtPrice, activeSymbol.tick)}) placed on Capital.com [ID: ${createdId}]`,
+          message: `LIVE ${dir} ${effOrderType} (${qty} Lots @ $${fmtPrice(execPrice, activeSymbol.tick)}) placed on Capital.com [ID: ${createdId}]`,
         });
         setChartToast({
           ok: true,
-          message: `BROKER CONFIRMED: ${dir} LIMIT ${qty} Lots @ $${fmtPrice(lmtPrice, activeSymbol.tick)} — Drag SL or TP on chart to adjust [ID: ${createdId}]`,
+          message: `BROKER CONFIRMED: ${dir} ${effOrderType} ${qty} Lots @ $${fmtPrice(execPrice, activeSymbol.tick)} — Drag SL or TP on chart to adjust [ID: ${createdId}]`,
         });
         onRefresh();
       } else {
         setConfirmNewOrderModalOpen(false);
-        const errMsg = data.error || 'Broker rejected limit order';
+        const errMsg = data.error || `Broker rejected ${effOrderType.toLowerCase()} order`;
         setManualOrderFeedback({ ok: false, message: errMsg });
         setChartToast({ ok: false, message: errMsg });
       }
     } catch (err: any) {
       setConfirmNewOrderModalOpen(false);
-      const errMsg = err?.message || 'Network error submitting limit order';
+      const errMsg = err?.message || `Network error submitting ${effOrderType.toLowerCase()} order`;
       setManualOrderFeedback({ ok: false, message: errMsg });
       setChartToast({ ok: false, message: errMsg });
     } finally {
@@ -2229,14 +2301,14 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
     const exactClickedPrice = snapPriceToTick(yPercentToPrice(rawYPct));
     const safeXPct = Math.max(3, Math.min(58, rawXPct));
 
-    // Do NOT pre-fill SL or TP prices while placing the Limit order
     const ask = activeSymbol.ask || activeSymbol.cmp;
     const inferredDir: 'BUY' | 'SELL' = exactClickedPrice < ask ? 'BUY' : 'SELL';
+    const defaultSl = getDefaultSlTpPrice('SL', inferredDir, exactClickedPrice, false);
 
     setManualOrderDir(inferredDir);
     setManualOrderType('LIMIT');
     setManualLimitPrice(exactClickedPrice.toFixed(decimals));
-    setManualStopLoss('');
+    setManualStopLoss(defaultSl.toFixed(decimals));
     setManualTakeProfit('');
     if (!manualQuantity || parseFloat(manualQuantity) <= 0) {
       setManualQuantity(String(activeSymbol.minDealSize || activeSymbol.config.lot1Size || 0.01));
@@ -2467,11 +2539,12 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
           const decimals = activeSymbol.tick < 0.01 ? 4 : activeSymbol.tick < 0.1 ? 2 : 1;
           const ask = activeSymbol.ask || activeSymbol.cmp;
           const inferredDir: 'BUY' | 'SELL' = tappedPx < ask ? 'BUY' : 'SELL';
+          const defaultSl = getDefaultSlTpPrice('SL', inferredDir, tappedPx, false);
 
           setManualOrderDir(inferredDir);
           setManualOrderType('LIMIT');
           setManualLimitPrice(tappedPx.toFixed(decimals));
-          setManualStopLoss('');
+          setManualStopLoss(defaultSl.toFixed(decimals));
           setManualTakeProfit('');
           setManualOrderFeedback(null);
           setTapTradeBar({
@@ -2582,7 +2655,9 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
       }
     }
 
-    if (!validationError && slPx !== null) {
+    if (!validationError && (!slPx || slPx <= 0)) {
+      validationError = 'Protective Stop Loss is required for all manual orders.';
+    } else if (!validationError && slPx !== null) {
       const boundRef = manualOrderType === 'LIMIT' ? entryPx : manualOrderDir === 'BUY' ? bid : ask;
       if (manualOrderDir === 'BUY' && (slPx >= boundRef || boundRef - slPx < minBrokerDist - 1e-7)) {
         validationError = `BUY Stop Loss $${fmtPrice(slPx, activeSymbol.tick)} must be below ${manualOrderType === 'LIMIT' ? 'Limit Entry' : 'Bid'} $${fmtPrice(boundRef, activeSymbol.tick)} (min dist $${fmtPrice(minBrokerDist, activeSymbol.tick)})`;
@@ -2900,6 +2975,26 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
             </div>
           )}
 
+        {emergencyStop && (
+          <div className="bg-rose-950/70 border-b border-rose-500/60 px-3 py-1.5 font-mono text-[11px] text-rose-100 flex items-center justify-between gap-2 shrink-0">
+            <span className="flex items-center gap-2 truncate">
+              <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0" />
+              <span>
+                <strong className="text-rose-300">EMERGENCY STOP ACTIVE:</strong> Manual and autonomous orders are halted. AUTO trading remains off after unlock.
+              </span>
+            </span>
+            {onResumeEmergency && (
+              <button
+                type="button"
+                onClick={onResumeEmergency}
+                className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-[10px] shrink-0"
+              >
+                Unlock Manual Trading
+              </button>
+            )}
+          </div>
+        )}
+
         {showLevels && (
           <div className="bg-[#060a12] border-b border-indigo-500/30 px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] shrink-0">
             <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1">
@@ -3045,8 +3140,29 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
 
               <div>
                 <label className="block text-[10px] text-slate-400 mb-0.5">2. Order Type</label>
-                <div className="py-1.5 px-2 rounded-lg font-extrabold border bg-blue-500/20 text-blue-300 border-blue-400/60 text-center">
-                  LIMIT ONLY
+                <div className="grid grid-cols-2 gap-1">
+                  <button
+                    type="button"
+                    onClick={() => openManualOrderTicket(manualOrderDir, 'LIMIT')}
+                    className={`py-1.5 rounded-lg font-extrabold border ${
+                      manualOrderType === 'LIMIT'
+                        ? 'bg-blue-500/25 text-blue-200 border-blue-400'
+                        : 'bg-slate-900 text-slate-400 border-slate-800'
+                    }`}
+                  >
+                    LIMIT
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openManualOrderTicket(manualOrderDir, 'MARKET')}
+                    className={`py-1.5 rounded-lg font-extrabold border ${
+                      manualOrderType === 'MARKET'
+                        ? 'bg-indigo-500/30 text-indigo-200 border-indigo-400'
+                        : 'bg-slate-900 text-slate-400 border-slate-800'
+                    }`}
+                  >
+                    MARKET
+                  </button>
                 </div>
               </div>
 
@@ -3065,27 +3181,41 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                 />
               </div>
 
-              <div>
-                <div className="flex items-center justify-between text-[10px] text-blue-300 mb-0.5">
-                  <span>4. Limit Entry</span>
-                  <button
-                    type="button"
-                    onClick={() => setPickingChartLimitPrice(!pickingChartLimitPrice)}
-                    className={`text-[9px] px-1 rounded ${
-                      pickingChartLimitPrice ? 'bg-amber-400 text-slate-950 font-extrabold' : 'bg-blue-500/20 text-blue-300'
-                    }`}
-                  >
-                    {pickingChartLimitPrice ? 'Tap Chart...' : 'Tap ⊹'}
-                  </button>
+              {manualOrderType === 'LIMIT' ? (
+                <div>
+                  <div className="flex items-center justify-between text-[10px] text-blue-300 mb-0.5">
+                    <span>4. Limit Entry</span>
+                    <button
+                      type="button"
+                      onClick={() => setPickingChartLimitPrice(!pickingChartLimitPrice)}
+                      className={`text-[9px] px-1 rounded ${
+                        pickingChartLimitPrice ? 'bg-amber-400 text-slate-950 font-extrabold' : 'bg-blue-500/20 text-blue-300'
+                      }`}
+                    >
+                      {pickingChartLimitPrice ? 'Tap Chart...' : 'Tap ⊹'}
+                    </button>
+                  </div>
+                  <input
+                    type="number"
+                    step={activeSymbol.tick}
+                    value={manualLimitPrice}
+                    onChange={e => setManualLimitPrice(e.target.value)}
+                    className="w-full bg-[#060911] border border-blue-500/70 rounded-lg px-2 py-1.5 text-blue-300 font-extrabold focus:border-blue-400 focus:outline-none tabular-nums"
+                  />
                 </div>
-                <input
-                  type="number"
-                  step={activeSymbol.tick}
-                  value={manualLimitPrice}
-                  onChange={e => setManualLimitPrice(e.target.value)}
-                  className="w-full bg-[#060911] border border-blue-500/70 rounded-lg px-2 py-1.5 text-blue-300 font-extrabold focus:border-blue-400 focus:outline-none tabular-nums"
-                />
-              </div>
+              ) : (
+                <div>
+                  <label className="block text-[10px] text-indigo-300 mb-0.5">
+                    4. Market Quote ({manualOrderDir === 'BUY' ? 'Ask' : 'Bid'})
+                  </label>
+                  <div className="w-full bg-[#060911] border border-indigo-500/50 rounded-lg px-2 py-1.5 text-indigo-200 font-extrabold tabular-nums">
+                    ${fmtPrice(
+                      manualOrderDir === 'BUY' ? activeSymbol.ask || activeSymbol.cmp : activeSymbol.bid || activeSymbol.cmp,
+                      activeSymbol.tick
+                    )}
+                  </div>
+                </div>
+              )}
 
               <div>
                 <div className="flex items-center justify-between text-[10px] text-rose-300 mb-0.5">
@@ -3183,8 +3313,8 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                   }`}
                 >
                   {submittingManualOrder
-                    ? 'Placing Limit Order...'
-                    : `Review & Confirm ${manualOrderDir} LIMIT (${manualQuantity} Lots)`}
+                    ? `Placing ${manualOrderType === 'MARKET' ? 'Market' : 'Limit'} Order...`
+                    : `Review & Confirm ${manualOrderDir} ${manualOrderType} (${manualQuantity} Lots)`}
                 </button>
               </div>
             </div>
@@ -3589,7 +3719,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                       <button
                         type="button"
                         disabled={submittingManualOrder}
-                        onClick={() => stageOrderForConfirmationModal('BUY', tapTradeBar.price)}
+                        onClick={() => stageOrderForConfirmationModal('BUY', tapTradeBar.price, 'LIMIT')}
                         className="px-2 py-2 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-400/70 text-emerald-200 font-extrabold text-[10px] text-center tabular-nums disabled:opacity-40"
                       >
                         BUY LIMIT @ ${fmtPrice(tapTradeBar.price, activeSymbol.tick)}
@@ -3597,7 +3727,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                       <button
                         type="button"
                         disabled={submittingManualOrder}
-                        onClick={() => stageOrderForConfirmationModal('SELL', tapTradeBar.price)}
+                        onClick={() => stageOrderForConfirmationModal('SELL', tapTradeBar.price, 'LIMIT')}
                         className="px-2 py-2 rounded-lg bg-rose-500/20 hover:bg-rose-500/35 border border-rose-400/70 text-rose-200 font-extrabold text-[10px] text-center tabular-nums disabled:opacity-40"
                       >
                         SELL LIMIT @ ${fmtPrice(tapTradeBar.price, activeSymbol.tick)}
@@ -3687,7 +3817,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                         type="button"
                         disabled={submittingManualOrder}
                         onClick={() =>
-                          stageOrderForConfirmationModal('BUY', parseFloat(manualLimitPrice) || contextMenu.price)
+                          stageOrderForConfirmationModal('BUY', parseFloat(manualLimitPrice) || contextMenu.price, 'LIMIT')
                         }
                         className="w-full text-left px-2.5 py-2 rounded-lg bg-blue-500/20 hover:bg-blue-500/35 border border-blue-400/60 text-blue-200 font-extrabold flex items-center justify-between transition tabular-nums disabled:opacity-40"
                       >
@@ -3701,7 +3831,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                         type="button"
                         disabled={submittingManualOrder}
                         onClick={() =>
-                          stageOrderForConfirmationModal('SELL', parseFloat(manualLimitPrice) || contextMenu.price)
+                          stageOrderForConfirmationModal('SELL', parseFloat(manualLimitPrice) || contextMenu.price, 'LIMIT')
                         }
                         className="w-full text-left px-2.5 py-2 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/35 border border-indigo-400/60 text-indigo-200 font-extrabold flex items-center justify-between transition tabular-nums disabled:opacity-40"
                       >
@@ -4895,6 +5025,12 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
               <strong>Live Execution &amp; Non-Guaranteed Stop Notice:</strong> This order will be submitted to your connected Live Capital.com account (`guaranteedStop: false`). Standard stops are subject to market gapping and slippage.
             </div>
 
+            {!stagedRiskPreview.isValid && stagedRiskPreview.validationError && (
+              <div className="p-2.5 rounded-lg bg-rose-950/50 border border-rose-500/60 text-[11px] text-rose-200 font-bold">
+                {stagedRiskPreview.validationError}
+              </div>
+            )}
+
             <div className="flex justify-end gap-2.5 pt-2 border-t border-slate-800">
               <button
                 type="button"
@@ -4906,9 +5042,9 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
               </button>
               <button
                 type="button"
-                disabled={submittingManualOrder}
+                disabled={submittingManualOrder || !stagedRiskPreview.isValid}
                 onClick={handleSubmitManualOrder}
-                className={`px-5 py-2 rounded-lg font-extrabold shadow-lg ${
+                className={`px-5 py-2 rounded-lg font-extrabold shadow-lg disabled:opacity-40 ${
                   manualOrderDir === 'BUY'
                     ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950'
                     : 'bg-rose-600 hover:bg-rose-500 text-white'

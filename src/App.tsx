@@ -187,12 +187,13 @@ function TerminalWorkspace({
     try {
       await apiFetch('/api/bot/panic-stop', {
         method: 'POST',
-        headers: { Accept: 'application/json' },
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ confirmed: true, reason: 'Operator UI Emergency Stop' }),
       });
       setEmergencyStop(true);
       setGlobalPaused(true);
       setRunning(false);
-      setPositions([]);
+      // Preserve open positions in UI so operator can still perform risk-reducing closures during Emergency Stop
       fetchBotStatus();
     } catch (err) {
       console.warn(err);
@@ -201,13 +202,21 @@ function TerminalWorkspace({
 
   const handleResumeEmergency = async () => {
     try {
-      await apiFetch('/api/bot/resume-emergency', {
+      const res = await apiFetch('/api/bot/resume-emergency', {
         method: 'POST',
-        headers: { Accept: 'application/json' },
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ confirmed: true, reason: 'Operator UI emergency release' }),
       });
-      setEmergencyStop(false);
-      setGlobalPaused(false);
-      setRunning(true);
+      if (res.ok) {
+        const data = await res.json().catch(() => ({}));
+        setEmergencyStop(Boolean(data.emergencyStop ?? false));
+        if (typeof data.globalPaused === 'boolean') {
+          setGlobalPaused(data.globalPaused);
+        }
+        if (typeof data.running === 'boolean') {
+          setRunning(data.running);
+        }
+      }
       fetchBotStatus();
     } catch (err) {
       console.warn(err);
@@ -244,7 +253,7 @@ function TerminalWorkspace({
       const res = await apiFetch('/api/bot/deploy-package', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({ epic, direction, lot1MarginPct, lot2MarginPct, idempotencyKey }),
+        body: JSON.stringify({ epic, direction, lot1MarginPct, lot2MarginPct, confirmed: true, idempotencyKey }),
       });
       const contentType = res.headers.get('content-type') || '';
       if (res.ok && contentType.includes('application/json')) {
@@ -260,7 +269,12 @@ function TerminalWorkspace({
 
   const handleClosePosition = async (id: string) => {
     try {
-      await apiFetch(`/api/bot/positions/${id}`, { method: 'DELETE' });
+      const idempotencyKey = `close-${id}-${Date.now()}`;
+      await apiFetch(`/api/bot/positions/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ confirmed: true, riskReducing: true, idempotencyKey }),
+      });
       fetchBotStatus();
     } catch (err) {
       console.error(err);
@@ -336,8 +350,10 @@ function TerminalWorkspace({
             logs={logs}
             selectedEpic={selectedEpic}
             globalPaused={globalPaused}
+            emergencyStop={emergencyStop}
             authStatus={authStatus}
             onToggleGlobalPause={handleToggleGlobalPause}
+            onResumeEmergency={handleResumeEmergency}
             onSelectEpic={handleSelectEpic}
             onRefresh={fetchBotStatus}
             onUpdateSymbolConfig={handleUpdateSymbolConfig}

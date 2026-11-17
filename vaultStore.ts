@@ -321,6 +321,16 @@ export interface DeploymentAuthorityRecord {
   notes?: string;
 }
 
+export interface SafetyControlStateRecord {
+  emergencyStop: boolean;
+  globalPaused: boolean;
+  updatedAtMs: number;
+  updatedAt: string;
+  updatedByOperatorId?: string | null;
+  updatedBySessionId?: string | null;
+  reason?: string | null;
+}
+
 export interface BackingStoreAdapter {
   kind: 'firestore' | 'injected_test_store';
   getHealth(): Promise<FirestoreHealthStatus>;
@@ -378,6 +388,12 @@ export interface BackingStoreAdapter {
   ): Promise<{ ok: true; record: DurableTradingStateRecord } | { ok: false; reason: string }>;
   appendOperatorAuditLog(entry: OperatorAuditLogRecord): Promise<void>;
   listOperatorAuditLogs(limit?: number): Promise<OperatorAuditLogRecord[]>;
+  getSafetyControlState(): Promise<
+    { ok: true; exists: boolean; data: SafetyControlStateRecord | null } | { ok: false; errorCode: string; message: string }
+  >;
+  saveSafetyControlState(
+    state: SafetyControlStateRecord
+  ): Promise<{ ok: true; record: SafetyControlStateRecord } | { ok: false; reason: string }>;
   resolveExecutionIntentTransactionally(params: {
     intentId: string;
     resolution: 'CONFIRMED' | 'REJECTED';
@@ -1670,6 +1686,61 @@ export class RealFirestoreAdapter implements BackingStoreAdapter {
     }
   }
 
+  async getSafetyControlState(): Promise<
+    { ok: true; exists: boolean; data: SafetyControlStateRecord | null } | { ok: false; errorCode: string; message: string }
+  > {
+    if (isCandidateVerificationMode() && this.databaseId === PRODUCTION_FIRESTORE_DB_ID) {
+      return {
+        ok: false,
+        errorCode: 'CANDIDATE_MODE_PRODUCTION_FIRESTORE_BLOCKED',
+        message: 'Candidate verification mode cannot read production safety state.',
+      };
+    }
+    if (this.initError) {
+      return { ok: false, errorCode: this.initError.code, message: this.initError.message };
+    }
+    if (!this.db) {
+      return { ok: false, errorCode: 'FIRESTORE_UNAVAILABLE', message: 'Persistent Firestore storage is not initialized.' };
+    }
+    try {
+      const snap = await this.db.collection(SYSTEM_CONTROL_COLLECTION).doc('safety_state').get();
+      if (!snap.exists) {
+        return { ok: true, exists: false, data: null };
+      }
+      return { ok: true, exists: true, data: snap.data() as SafetyControlStateRecord };
+    } catch (err: any) {
+      const classified = classifyFirestoreError(err);
+      return { ok: false, errorCode: classified.code, message: classified.message };
+    }
+  }
+
+  async saveSafetyControlState(
+    state: SafetyControlStateRecord
+  ): Promise<{ ok: true; record: SafetyControlStateRecord } | { ok: false; reason: string }> {
+    if (isCandidateVerificationMode()) {
+      return {
+        ok: false,
+        reason: 'CANDIDATE_VERIFICATION_MODE_LOCKED: Candidate revisions cannot mutate durable safety state.',
+      };
+    }
+    if (!this.db) {
+      return { ok: false, reason: 'FIRESTORE_UNCONFIGURED_FAIL_CLOSED: Persistent Firestore storage unavailable.' };
+    }
+    try {
+      const ref = this.db.collection(SYSTEM_CONTROL_COLLECTION).doc('safety_state');
+      const record: SafetyControlStateRecord = {
+        ...state,
+        updatedAtMs: state.updatedAtMs || Date.now(),
+        updatedAt: state.updatedAt || new Date().toISOString(),
+      };
+      await ref.set(record, { merge: false });
+      return { ok: true, record };
+    } catch (err: any) {
+      const classified = classifyFirestoreError(err);
+      return { ok: false, reason: `FIRESTORE_SAFETY_STATE_ERROR (${classified.code}: ${classified.message})` };
+    }
+  }
+
   async resolveExecutionIntentTransactionally(params: {
     intentId: string;
     resolution: 'CONFIRMED' | 'REJECTED';
@@ -1895,12 +1966,18 @@ export class InProcessTestStoreAdapter implements BackingStoreAdapter {
   private intents: Map<string, ExecutionIntentRecord> = new Map();
   private deploymentAuthority: DeploymentAuthorityRecord | null = null;
   private durableTradingState: DurableTradingStateRecord | null = null;
+  private safetyControlState: SafetyControlStateRecord | null = null;
+  private simulatedSafetyStateFailure: boolean = false;
   private operatorAuditLogs: OperatorAuditLogRecord[] = [];
   private simulatedAuditFailure: boolean = false;
   private txChain: Promise<void> = Promise.resolve();
 
   setSimulatedAuditFailureForTest(fail: boolean): void {
     this.simulatedAuditFailure = fail;
+  }
+
+  setSimulatedSafetyStateFailureForTest(fail: boolean): void {
+    this.simulatedSafetyStateFailure = fail;
   }
 
   private runSerializedTx<T>(fn: () => Promise<T>): Promise<T> {
@@ -2708,6 +2785,37 @@ export class InProcessTestStoreAdapter implements BackingStoreAdapter {
     return this.operatorAuditLogs.slice(0, limit).map(r => ({ ...r }));
   }
 
+  async getSafetyControlState(): Promise<
+    { ok: true; exists: boolean; data: SafetyControlStateRecord | null } | { ok: false; errorCode: string; message: string }
+  > {
+    if (this.simulatedSafetyStateFailure) {
+      return {
+        ok: false,
+        errorCode: 'SIMULATED_SAFETY_STATE_READ_FAILURE',
+        message: 'Simulated durable safety control read failure',
+      };
+    }
+    if (!this.safetyControlState) {
+      return { ok: true, exists: false, data: null };
+    }
+    return { ok: true, exists: true, data: { ...this.safetyControlState } };
+  }
+
+  async saveSafetyControlState(
+    state: SafetyControlStateRecord
+  ): Promise<{ ok: true; record: SafetyControlStateRecord } | { ok: false; reason: string }> {
+    if (this.simulatedSafetyStateFailure) {
+      return { ok: false, reason: 'SIMULATED_SAFETY_STATE_WRITE_FAILURE' };
+    }
+    const saved: SafetyControlStateRecord = {
+      ...state,
+      updatedAtMs: state.updatedAtMs || Date.now(),
+      updatedAt: state.updatedAt || new Date().toISOString(),
+    };
+    this.safetyControlState = saved;
+    return { ok: true, record: { ...saved } };
+  }
+
   async resolveExecutionIntentTransactionally(params: {
     intentId: string;
     resolution: 'CONFIRMED' | 'REJECTED';
@@ -2900,6 +3008,7 @@ export class PersistentSecurityStore {
 
   setAdapterForTest(adapter: BackingStoreAdapter): void {
     (this as any).adapter = adapter;
+    this.cachedHealth = null;
   }
 
   getAdapter(): BackingStoreAdapter {
@@ -3256,11 +3365,14 @@ export class PersistentSecurityStore {
   }
 
   async getFirestoreHealth(forceProbe: boolean = false): Promise<FirestoreHealthStatus> {
+    const targetAdapter = this.adapter;
     if (!forceProbe && this.cachedHealth && Date.now() - this.cachedHealth.fetchedAt < 15_000) {
       return this.cachedHealth.status;
     }
-    const status = await this.adapter.getHealth();
-    this.cachedHealth = { status, fetchedAt: Date.now() };
+    const status = await targetAdapter.getHealth();
+    if (this.adapter === targetAdapter) {
+      this.cachedHealth = { status, fetchedAt: Date.now() };
+    }
     return status;
   }
 
@@ -3807,6 +3919,18 @@ export class PersistentSecurityStore {
 
   async listOperatorAuditLogs(limit: number = 100): Promise<OperatorAuditLogRecord[]> {
     return this.adapter.listOperatorAuditLogs(limit);
+  }
+
+  async getSafetyControlState(): Promise<
+    { ok: true; exists: boolean; data: SafetyControlStateRecord | null } | { ok: false; errorCode: string; message: string }
+  > {
+    return this.adapter.getSafetyControlState();
+  }
+
+  async saveSafetyControlState(
+    state: SafetyControlStateRecord
+  ): Promise<{ ok: true; record: SafetyControlStateRecord } | { ok: false; reason: string }> {
+    return this.adapter.saveSafetyControlState(state);
   }
 
   async resolveExecutionIntentTransactionally(params: {

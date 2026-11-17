@@ -1828,7 +1828,7 @@ async function runSafetyRemediationSuite() {
 
     const deployNoKey = await httpJson(baseUrl, 'POST', '/api/bot/deploy-package', {
       headers: auth23,
-      body: { epic: 'XAUUSD', direction: 'BUY' },
+      body: { epic: 'XAUUSD', direction: 'BUY', confirmed: true },
     });
     assert(deployNoKey.status === 400 && String(deployNoKey.data.error).includes('MISSING_IDEMPOTENCY_KEY'), `Expected 400 MISSING_IDEMPOTENCY_KEY on deploy-package POST, got ${deployNoKey.status}`);
 
@@ -1901,11 +1901,11 @@ async function runSafetyRemediationSuite() {
     // =========================================================================
     // TEST 25: Live Station State File Safety Lock & Strategy Verification
     // =========================================================================
-    console.log('TEST 25: live_station_state.json safety locks (all 5 MANUAL, globalPaused, emergencyStop, botRunning=false) & strategy settings');
+    console.log('TEST 25: live_station_state.json safety locks (all 5 MANUAL, globalPaused, emergencyStop=false, botRunning=false) & strategy settings');
     const liveStatePath = path.join(process.cwd(), 'live_station_state.json');
     const liveState = JSON.parse(fs.readFileSync(liveStatePath, 'utf-8'));
     assert(liveState.globalPaused === true, 'live_station_state.json globalPaused must be true');
-    assert(liveState.emergencyStop === true, 'live_station_state.json emergencyStop must be true');
+    assert(liveState.emergencyStop === false, 'live_station_state.json emergencyStop must be false so manual trading is unlocked');
     assert(liveState.botRunning === false, 'live_station_state.json botRunning must be false');
     for (const ep of ['XAUUSD', 'US100', 'ETHUSD', 'BTCUSD', 'USOIL'] as const) {
       const sc = liveState.symbolConfigs?.[ep];
@@ -1915,7 +1915,7 @@ async function runSafetyRemediationSuite() {
     }
     assert(liveState.symbolConfigs.ETHUSD.atrDiv === 10, 'ETHUSD in live_station_state.json must have atrDiv=10');
     assert(liveState.symbolConfigs.US100.entryMode === 'first_crossover', 'US100 in live_station_state.json must have entryMode=first_crossover');
-    console.log('✓ PASS: live_station_state.json preserves MANUAL / safety locks & approved strategy settings\n');
+    console.log('✓ PASS: live_station_state.json preserves MANUAL / AUTO-paused safety locks & approved strategy settings\n');
     passed++;
 
     console.log('======================================================================');
@@ -1924,7 +1924,7 @@ async function runSafetyRemediationSuite() {
     console.log('======================================================================');
   } finally {
     restoreDefaults();
-    setExecutionFlagsForTest({ globalPaused: true, emergencyStop: true, botRunning: false, disableStateFileWrite: true });
+    setExecutionFlagsForTest({ globalPaused: true, emergencyStop: false, botRunning: false, disableStateFileWrite: true });
     if (fs.existsSync(tempStateFile)) {
       try { fs.unlinkSync(tempStateFile); } catch { /* ignore */ }
     }

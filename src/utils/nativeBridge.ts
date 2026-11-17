@@ -289,6 +289,9 @@ async function executeApiFetch(
   mergedHeaders.set('X-App-Bundle-Id', 'com.sanjay.capitalrenkobot');
   mergedHeaders.set('X-Client-Platform', detectNativePlatform());
   mergedHeaders.set('X-Client-Device-Id', getOrCreateDeviceId());
+  if (!mergedHeaders.has('X-Requested-With')) {
+    mergedHeaders.set('X-Requested-With', 'XMLHttpRequest');
+  }
 
   const sessionToken = getDeviceSessionToken();
   if (sessionToken) {

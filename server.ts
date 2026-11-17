@@ -29,6 +29,7 @@ import {
   type DurableTradingStateRecord,
   type DurableAutoDealEntry,
   type DurableIntentLinkRecord,
+  type OperatorAuditLogRecord,
 } from './vaultStore';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -312,18 +313,56 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   next();
 });
 
-async function isDevelopmentPreviewOrLocal(req?: Request): Promise<boolean> {
+let forceProductionAuthForTest = false;
+let forceProductionRuntimeForTest = false;
+
+export function setSecurityRuntimeFlagsForTest(opts: {
+  forceProductionAuth?: boolean;
+  forceProductionRuntime?: boolean;
+}): void {
+  if (process.env.NODE_ENV === 'production') return;
+  if (typeof opts.forceProductionAuth === 'boolean') forceProductionAuthForTest = opts.forceProductionAuth;
+  if (typeof opts.forceProductionRuntime === 'boolean') forceProductionRuntimeForTest = opts.forceProductionRuntime;
+}
+
+export async function isProductionExecutionEnvironment(): Promise<boolean> {
+  if (forceProductionRuntimeForTest) return true;
+  const runtimeIdentity = await securityStore.getCloudRuntimeIdentity();
+  const appUrl = process.env.APP_URL || '';
+  const serviceName = String(runtimeIdentity.serviceName || '');
+  const isDevService = serviceName.startsWith('ais-dev-') || appUrl.includes('ais-dev-');
+  if (isDevService) return false;
+  if (runtimeIdentity.isCloudRun || process.env.NODE_ENV === 'production') {
+    return true;
+  }
+  return false;
+}
+
+export async function shouldAllowPreviewInMemoryFallback(): Promise<boolean> {
+  if (forceProductionRuntimeForTest) return false;
+  if (process.env.NODE_ENV === 'production') return false;
+  const runtimeIdentity = await securityStore.getCloudRuntimeIdentity();
+  const appUrl = process.env.APP_URL || '';
+  const serviceName = String(runtimeIdentity.serviceName || '');
+  if (runtimeIdentity.isCloudRun && !serviceName.startsWith('ais-dev-') && !appUrl.includes('ais-dev-')) {
+    return false;
+  }
+  return true;
+}
+
+async function isDevelopmentPreviewOrLocal(_req?: Request): Promise<boolean> {
+  if (forceProductionAuthForTest) return false;
   const runtimeIdentity = await securityStore.getCloudRuntimeIdentity();
   const isCloudRun = runtimeIdentity.isCloudRun;
   const appUrl = process.env.APP_URL || null;
-  const reqHost = req ? String(req.headers['x-forwarded-host'] || req.headers.host || '').toLowerCase() : '';
-  return (
-    Boolean(appUrl && appUrl.includes('ais-dev-')) ||
-    reqHost.includes('ais-dev-') ||
-    String(runtimeIdentity.serviceName || '').startsWith('ais-dev-') ||
-    !isCloudRun ||
-    process.env.NODE_ENV !== 'production'
-  );
+  const serviceName = String(runtimeIdentity.serviceName || '');
+  // Security: NEVER trust spoofable Host or X-Forwarded-Host headers to grant preview auth bypass.
+  const isTrustedDevPreview =
+    Boolean(appUrl && appUrl.includes('ais-dev-')) || serviceName.startsWith('ais-dev-');
+  if (isCloudRun) {
+    return isTrustedDevPreview;
+  }
+  return isTrustedDevPreview || process.env.NODE_ENV !== 'production';
 }
 
 // Authentication & Session Endpoints (Mounted ahead of requireAuth guard; backed by shared Firestore + fail-closed Secret Manager check)
@@ -458,7 +497,7 @@ app.post('/api/auth/login', async (req: Request, res: Response) => {
 
   const requestedRole = req.body?.role === 'operator' ? 'operator' : 'terminal_user';
   let issuedRole: 'operator' | 'terminal_user' = 'terminal_user';
-  let issuedPermissions: string[] = ['terminal_read', 'terminal_trade'];
+  let issuedPermissions: string[] = ['terminal_read', 'terminal_trade', 'emergency_release'];
   if (requestedRole === 'operator') {
     const requiredRecoverySecret = (process.env.OPERATOR_RECOVERY_SECRET || '').trim();
     const suppliedOpSecret = String(
@@ -474,7 +513,7 @@ app.post('/api/auth/login', async (req: Request, res: Response) => {
       });
     }
     issuedRole = 'operator';
-    issuedPermissions = ['terminal_read', 'terminal_trade', 'operator_recovery'];
+    issuedPermissions = ['terminal_read', 'terminal_trade', 'emergency_release', 'operator_recovery'];
   }
 
   const rawSessionToken = `cr_live_${crypto.randomBytes(32).toString('base64url')}`;
@@ -628,6 +667,9 @@ app.get('/api/setup/status', async (req: Request, res: Response) => {
       authStatus === 'CONNECTED' &&
       Boolean(p0?.connected),
     backendEngineRunning: !emergencyStop,
+    manualTradingEnabled: !emergencyStop && !isShuttingDown,
+    autoTradingEnabled: isTradingWorkerEnabled() && isLeaderWorker && !globalPaused && !emergencyStop,
+    workerEnabled: isTradingWorkerEnabled(),
     globalPaused,
     terminalLoginActive: isDevPreview ? true : terminalLoginActive,
     terminalSessionExpiresAt: terminalSessionExpiresAt || ephemeralPreviewSessionExpiresAt,
@@ -678,8 +720,10 @@ async function requireAuth(req: Request, res: Response, next: NextFunction): Pro
   if (isDevPreview) {
     (req as any).authSession = {
       sessionId: 'dev-preview-session',
-      deviceId: 'preview',
+      deviceId: 'preview-operator',
       platform: 'web-preview',
+      role: 'operator',
+      permissions: ['terminal_read', 'terminal_trade', 'emergency_release'],
       createdAtMs: Date.now(),
       expiresAtMs: Date.now() + 86400000,
       lastSeenAtMs: Date.now(),
@@ -754,6 +798,283 @@ app.use('/api', (req, res, next) => {
   }
   void requireAuth(req, res, next);
 });
+
+const SERVER_MANUAL_GRANT_BRAND = Symbol('YOUtraServerManualExecutionGrant');
+
+export interface ServerManualExecutionGrant {
+  readonly [SERVER_MANUAL_GRANT_BRAND]: true;
+  readonly grantId: string;
+  readonly operatorId: string;
+  readonly sessionId: string;
+  readonly action: string;
+  readonly issuedAtMs: number;
+}
+
+const previewOperatorAuditMemory: OperatorAuditLogRecord[] = [];
+
+export function isValidServerManualGrant(grant: any): grant is ServerManualExecutionGrant {
+  return Boolean(
+    grant &&
+      typeof grant === 'object' &&
+      grant[SERVER_MANUAL_GRANT_BRAND] === true &&
+      typeof grant.grantId === 'string' &&
+      grant.grantId.length > 0 &&
+      typeof grant.operatorId === 'string' &&
+      grant.operatorId.length > 0 &&
+      typeof grant.sessionId === 'string' &&
+      grant.sessionId.length > 0
+  );
+}
+
+function mintInternalContingentProtectionGrant(epic: string, dealId: string): ServerManualExecutionGrant {
+  return {
+    [SERVER_MANUAL_GRANT_BRAND]: true,
+    grantId: `mgrant-contingent-${epic}-${dealId}-${Date.now()}`,
+    operatorId: 'system-contingent-protection',
+    sessionId: 'internal-contingent-sl-sync',
+    action: 'CONTINGENT_PROTECTION_ATTACH',
+    issuedAtMs: Date.now(),
+  };
+}
+
+export function getPreviewOperatorAuditMemoryForTest(): OperatorAuditLogRecord[] {
+  return [...previewOperatorAuditMemory];
+}
+
+async function recordManualOperatorAudit(params: {
+  endpoint: string;
+  action: string;
+  operatorId: string;
+  sessionId?: string | null;
+  outcome: 'AUTHORIZED' | 'EXECUTED' | 'IDEMPOTENT_REPLAY' | 'DENIED_UNAUTHORIZED' | 'DENIED_VALIDATION' | 'FAILED';
+  reason?: string | null;
+  details?: Record<string, any> | null;
+  strict?: boolean;
+}): Promise<void> {
+  const entry: OperatorAuditLogRecord = {
+    auditId: `man-audit-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
+    endpoint: params.endpoint,
+    action: params.action,
+    operatorId: params.operatorId || 'anonymous',
+    sessionId: params.sessionId || null,
+    outcome: params.outcome,
+    reason: params.reason || null,
+    details: params.details || null,
+    timestampMs: Date.now(),
+    timestampIso: new Date().toISOString(),
+  };
+  try {
+    await securityStore.appendOperatorAuditLog(entry);
+  } catch (err: any) {
+    const allowFallback = await shouldAllowPreviewInMemoryFallback();
+    if (allowFallback && !params.strict) {
+      previewOperatorAuditMemory.unshift(entry);
+      if (previewOperatorAuditMemory.length > 200) previewOperatorAuditMemory.length = 200;
+      return;
+    }
+    if (!allowFallback) {
+      console.error('[ManualOperatorAudit] Production audit log persistence failed (fail closed):', err);
+      if (params.strict) {
+        throw err;
+      }
+      return;
+    }
+    // In isolated preview development only, fall back cleanly on PERMISSION_DENIED/unconfigured
+    const msg = String(err?.message || err || '');
+    if (
+      msg.includes('PERMISSION_DENIED') ||
+      msg.includes('FIRESTORE_UNCONFIGURED_FAIL_CLOSED') ||
+      msg.includes('SIMULATED_AUDIT_LOG_PERSISTENCE_FAILURE')
+    ) {
+      previewOperatorAuditMemory.unshift(entry);
+      if (previewOperatorAuditMemory.length > 200) previewOperatorAuditMemory.length = 200;
+      return;
+    }
+    if (params.strict) {
+      throw err;
+    }
+  }
+}
+
+async function authorizeManualOperatorRequest(
+  req: Request,
+  res: Response,
+  opts: {
+    endpoint: string;
+    action: string;
+    requiredPermission: 'terminal_trade' | 'emergency_release';
+    requireExplicitConfirmation: boolean;
+  }
+): Promise<{
+  operatorId: string;
+  sessionId: string;
+  role: string;
+  grant: ServerManualExecutionGrant;
+} | null> {
+  const authSession: AuthSessionRecord | undefined = (req as any).authSession;
+  const { source: tokenSource } = extractSessionTokenWithSource(req);
+  const isProdRuntime = !(await shouldAllowPreviewInMemoryFallback());
+
+  if (
+    !authSession ||
+    authSession.status !== 'active' ||
+    (typeof authSession.expiresAtMs === 'number' && Date.now() >= authSession.expiresAtMs)
+  ) {
+    await recordManualOperatorAudit({
+      endpoint: opts.endpoint,
+      action: opts.action,
+      operatorId: 'unauthenticated',
+      outcome: 'DENIED_UNAUTHORIZED',
+      reason: 'AUTH_REQUIRED',
+      strict: false,
+    }).catch(() => {});
+    res.status(401).json({
+      success: false,
+      error: 'Authenticated operator session required.',
+      code: 'AUTH_REQUIRED',
+    });
+    return null;
+  }
+
+  const operatorId = String(authSession.deviceId || authSession.sessionId || 'operator');
+  const sessionRole = String(authSession.role || 'terminal_user');
+  const sessionPerms = Array.isArray(authSession.permissions) ? authSession.permissions : [];
+
+  const hasPermission =
+    sessionPerms.includes(opts.requiredPermission) ||
+    sessionPerms.includes('operator_recovery') ||
+    sessionRole === 'operator';
+
+  if (!hasPermission) {
+    await recordManualOperatorAudit({
+      endpoint: opts.endpoint,
+      action: opts.action,
+      operatorId,
+      sessionId: authSession.sessionId,
+      outcome: 'DENIED_UNAUTHORIZED',
+      reason: `INSUFFICIENT_PERMISSION (${opts.requiredPermission} required; role=${sessionRole})`,
+      strict: false,
+    }).catch(() => {});
+    res.status(403).json({
+      success: false,
+      error: `Operator authorization denied: missing required permission '${opts.requiredPermission}'.`,
+      code: 'OPERATOR_AUTHORIZATION_REQUIRED',
+    });
+    return null;
+  }
+
+  // CSRF / Origin validation for browser and cookie-authenticated requests
+  const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+  let refererOrigin = '';
+  if (typeof req.headers.referer === 'string' && req.headers.referer.trim()) {
+    try {
+      refererOrigin = new URL(req.headers.referer.trim()).origin;
+    } catch {
+      refererOrigin = '';
+    }
+  }
+  if (originHeader && !isOriginAllowed(originHeader, req)) {
+    await recordManualOperatorAudit({
+      endpoint: opts.endpoint,
+      action: opts.action,
+      operatorId,
+      sessionId: authSession.sessionId,
+      outcome: 'DENIED_UNAUTHORIZED',
+      reason: `CSRF_ORIGIN_FORBIDDEN (${originHeader})`,
+      strict: false,
+    }).catch(() => {});
+    res.status(403).json({
+      success: false,
+      error: 'Origin not allowed for manual execution or safety control mutation.',
+      code: 'CSRF_ORIGIN_FORBIDDEN',
+    });
+    return null;
+  }
+  if (tokenSource === 'cookie') {
+    const effectiveOrigin = originHeader || refererOrigin;
+    const hasCustomHeader = Boolean(
+      req.headers['x-requested-with'] || req.headers['x-app-bundle-id'] || req.headers['x-csrf-token']
+    );
+    if (!effectiveOrigin || !isOriginAllowed(effectiveOrigin, req) || !hasCustomHeader) {
+      await recordManualOperatorAudit({
+        endpoint: opts.endpoint,
+        action: opts.action,
+        operatorId,
+        sessionId: authSession.sessionId,
+        outcome: 'DENIED_UNAUTHORIZED',
+        reason: 'CSRF_COOKIE_VALIDATION_FAILED',
+        strict: false,
+      }).catch(() => {});
+      res.status(403).json({
+        success: false,
+        error: 'Cookie-authenticated mutations require a valid allowlisted Origin and CSRF custom header.',
+        code: 'CSRF_COOKIE_VALIDATION_FAILED',
+      });
+      return null;
+    }
+  }
+
+  // Never allow client-supplied origin/explicitUserConfirmation fields to bypass confirmed check
+  if (opts.requireExplicitConfirmation && req.body?.confirmed !== true) {
+    await recordManualOperatorAudit({
+      endpoint: opts.endpoint,
+      action: opts.action,
+      operatorId,
+      sessionId: authSession.sessionId,
+      outcome: 'DENIED_VALIDATION',
+      reason: 'EXPLICIT_CONFIRMATION_REQUIRED',
+      strict: false,
+    }).catch(() => {});
+    res.status(400).json({
+      success: false,
+      error: `Explicit confirmed: true payload is required for ${opts.action}. Client origin/explicitUserConfirmation flags never authorize execution.`,
+      code: 'EXPLICIT_CONFIRMATION_REQUIRED',
+    });
+    return null;
+  }
+
+  // Fail-closed durable operator audit persistence in production before mutating broker or safety state
+  try {
+    await recordManualOperatorAudit({
+      endpoint: opts.endpoint,
+      action: `PRE_${opts.action}`,
+      operatorId,
+      sessionId: authSession.sessionId,
+      outcome: 'AUTHORIZED',
+      details: {
+        role: sessionRole,
+        tokenSource,
+        epic: req.body?.epic || null,
+        dealId: req.params?.id || null,
+        idempotencyKey: req.body?.idempotencyKey || null,
+      },
+      strict: isProdRuntime,
+    });
+  } catch (auditErr: any) {
+    res.status(503).json({
+      success: false,
+      error: `Durable operator audit log could not be persisted (${auditErr?.message || auditErr}). Aborting fail-closed.`,
+      code: 'AUDIT_LOG_PERSISTENCE_FAILED',
+    });
+    return null;
+  }
+
+  const grant: ServerManualExecutionGrant = {
+    [SERVER_MANUAL_GRANT_BRAND]: true,
+    grantId: `mgrant-${Date.now()}-${crypto.randomBytes(6).toString('hex')}`,
+    operatorId,
+    sessionId: authSession.sessionId,
+    action: opts.action,
+    issuedAtMs: Date.now(),
+  };
+
+  return {
+    operatorId,
+    sessionId: authSession.sessionId,
+    role: sessionRole,
+    grant,
+  };
+}
 
 async function recordOperatorRecoveryAudit(params: {
   endpoint: string;
@@ -1376,9 +1697,11 @@ interface LogEntry {
 }
 
 // Persistent UI & Engine state across all browsers, phones, iPads, and computers
+// Fail-safe defaults at boot before persisted safety state is hydrated.
 export let globalPaused = true;
 export let botRunning = false;
 export let emergencyStop = true;
+export let safetyPersistenceDegraded = false;
 export let disableStateFileWriteForTest = false;
 
 export function setExecutionFlagsForTest(opts: {
@@ -2993,202 +3316,313 @@ function savePersistentState() {
 }
 
 function loadPersistentState() {
+  const validEpics: SymbolEpic[] = ['XAUUSD', 'US100', 'ETHUSD', 'BTCUSD', 'USOIL'];
+  if (!fs.existsSync(stateFilePath)) {
+    // Missing local state file -> fail safe: halt new exposure until explicit release / durable hydration
+    emergencyStop = true;
+    globalPaused = true;
+    botRunning = false;
+    safetyPersistenceDegraded = true;
+    console.warn('[SafetyState] State file missing; failing safe with emergencyStop=true, globalPaused=true.');
+    return;
+  }
+
   try {
-    const validEpics: SymbolEpic[] = ['XAUUSD', 'US100', 'ETHUSD', 'BTCUSD', 'USOIL'];
-    if (fs.existsSync(stateFilePath)) {
-      const raw = JSON.parse(fs.readFileSync(stateFilePath, 'utf-8'));
-      if (typeof raw.globalPaused === 'boolean') {
-        globalPaused = raw.globalPaused;
-      } else {
-        globalPaused = false;
-      }
-      if (typeof raw.botRunning === 'boolean') botRunning = !globalPaused && raw.botRunning;
-      if (typeof raw.emergencyStop === 'boolean') emergencyStop = raw.emergencyStop;
-      if (raw.activeTabState) activeTabState = raw.activeTabState;
-      if (raw.selectedEpicState && symbolsState[raw.selectedEpicState as SymbolEpic]) {
-        selectedEpicState = raw.selectedEpicState;
-      } else {
-        selectedEpicState = 'XAUUSD';
-      }
-      if (Array.isArray(raw.portfolios) && raw.portfolios.length > 0) {
-        // Enforce single Capital.com account without Demo accounts, strictly the 5 authorized instruments,
-        // and NEVER load broker credentials from live_station_state.json (loaded asynchronously from Firestore vault).
-        const p0 = raw.portfolios[0];
-        const envId = (process.env.CAPITAL_IDENTIFIER || '').trim();
-        const envPw = process.env.CAPITAL_PASSWORD || '';
-        const envKey = (process.env.CAPITAL_API_KEY || '').trim();
-        const hasEnvCreds = Boolean(envId && envPw && envKey);
-        portfolios = [
-          {
-            id: p0.id || 'live-sanjay-1',
-            name: p0.name || 'Sanjay Jaiswal (Live)',
-            identifier: envId,
-            password: envPw,
-            apiKey: envKey,
-            accountId: p0.accountId || (process.env.CAPITAL_ACCOUNT_ID || '').trim(),
-            cst: '',
-            securityToken: '',
-            currency: p0.currency || 'USD',
-            balance: Number(p0.balance) || 0,
-            equity: Number(p0.equity) || 0,
-            availableMargin: Number(p0.availableMargin) || 0,
-            marginUsed: Number(p0.marginUsed) || 0,
-            dayStartEquity: Number(p0.dayStartEquity) || 0,
-            hedgingMode: Boolean(p0.hedgingMode ?? true),
-            connected: hasEnvCreds ? Boolean(p0.connected) : false,
-            riskMode: p0.riskMode || 'percent_capital',
-            riskPercent: Number(p0.riskPercent) || 1.0,
-            leverage: Number(p0.leverage) || 20,
-            symbols: validEpics,
-            circuitBreaker: Boolean(p0.circuitBreaker),
-          },
-        ];
-        if (!hasEnvCreds) {
-          authStatus = 'DISCONNECTED';
-        }
-      }
-      if (Array.isArray(raw.positions)) {
-        positions = raw.positions.filter((p: any) => validEpics.includes(p.epic));
-      }
-      if (raw.frozenPackages) {
-        for (const ep of validEpics) {
-          if (raw.frozenPackages[ep] !== undefined) {
-            frozenPackages[ep] = raw.frozenPackages[ep];
-          }
-        }
-      }
-      if (raw.completedWaveDir) {
-        for (const ep of validEpics) {
-          if (raw.completedWaveDir[ep] !== undefined) {
-            completedWaveDir[ep] = raw.completedWaveDir[ep];
-          }
-        }
-      }
-      if (raw.waveStates) {
-        for (const ep of validEpics) {
-          if (raw.waveStates[ep]) {
-            waveStates[ep] = { ...createInitialWaveState(), ...raw.waveStates[ep], cooldownUntilTs: 0 };
-          }
-        }
-      }
-      if (raw.modeVersions) {
-        for (const ep of validEpics) {
-          if (typeof raw.modeVersions[ep] === 'number') {
-            modeVersions[ep] = raw.modeVersions[ep];
-          }
-        }
-      }
-      if (raw.consumedSignalKeys) {
-        for (const ep of validEpics) {
-          if (raw.consumedSignalKeys[ep] !== undefined) {
-            consumedSignalKeys[ep] = raw.consumedSignalKeys[ep];
-          }
-        }
-      }
-      if (raw.firstCrossoverWaitSignalKey) {
-        for (const ep of validEpics) {
-          if (raw.firstCrossoverWaitSignalKey[ep] !== undefined) {
-            firstCrossoverWaitSignalKey[ep] = raw.firstCrossoverWaitSignalKey[ep];
-          }
-        }
-      }
-      if (raw.lastRejectedSignalAttempt) {
-        for (const ep of validEpics) {
-          if (raw.lastRejectedSignalAttempt[ep] !== undefined) {
-            lastRejectedSignalAttempt[ep] = raw.lastRejectedSignalAttempt[ep];
-          }
-        }
-      }
-      if (raw.instrumentBrokerSpecs) {
-        for (const ep of validEpics) {
-          if (raw.instrumentBrokerSpecs[ep]) {
-            instrumentBrokerSpecs[ep] = { ...instrumentBrokerSpecs[ep], ...raw.instrumentBrokerSpecs[ep] };
-          }
-        }
-      }
-      if (raw.manualDealRegistry) {
-        manualDealRegistry = { ...manualDealRegistry, ...raw.manualDealRegistry };
-      }
-      if (raw.stagedChartTickets) {
-        for (const ep of validEpics) {
-          if (raw.stagedChartTickets[ep] !== undefined) {
-            stagedChartTickets[ep] = raw.stagedChartTickets[ep];
-          }
-        }
-      }
-      if (raw.autoDealRegistry) {
-        autoDealRegistry = { ...autoDealRegistry, ...raw.autoDealRegistry };
-      }
-      if (raw.observedManualDealIds) {
-        observedManualDealIds = { ...observedManualDealIds, ...raw.observedManualDealIds };
-      }
-      if (Array.isArray(raw.manualExternalPositions)) {
-        manualExternalPositions = raw.manualExternalPositions;
-      }
-      if (raw.dailyRiskTracker && typeof raw.dailyRiskTracker.utcDate === 'string') {
-        dailyRiskTracker = {
-          ...dailyRiskTracker,
-          ...raw.dailyRiskTracker,
-          halted: false,
-          haltReason: null,
-          haltedAt: null,
-        };
-      }
-      if (raw.symbolConfigs) {
-        for (const epic of validEpics) {
-          if (raw.symbolConfigs[epic] && symbolsState[epic]) {
-            symbolsState[epic].config = {
-              ...symbolsState[epic].config,
-              ...raw.symbolConfigs[epic],
-              // Strictly enforce 1-confirmed-brick reversal exit (rExit=1, gCover=1) and confirmed candle close finality
-              redExit: 1,
-              greenCover: 1,
-              useHighLow: false,
-            };
-          }
-        }
-      }
-      if (raw.renkoCheckpoints && typeof raw.renkoCheckpoints === 'object') {
-        for (const ep of validEpics) {
-          const epMap = raw.renkoCheckpoints[ep];
-          if (epMap && typeof epMap === 'object') {
-            const cleaned: SymbolRenkoCheckpoints = {};
-            for (const src of ['CAPITAL', 'YAHOO'] as RenkoDataSourceKey[]) {
-              const cp = epMap[src];
-              if (
-                cp &&
-                cp.version === 1 &&
-                cp.epic === ep &&
-                cp.source === src &&
-                typeof cp.brickSize === 'number' &&
-                cp.brickSize > 0 &&
-                typeof cp.checkpointTs === 'number' &&
-                cp.checkpointTs > 0
-              ) {
-                cleaned[src] = cp;
-              }
-            }
-            renkoCheckpoints[ep] = cleaned;
-          }
-        }
-      }
-      if (Array.isArray(raw.logs)) {
-        logs = raw.logs;
-      }
-      const rawPortfolio = Array.isArray(raw.portfolios) ? raw.portfolios[0] : null;
-      if (
-        rawPortfolio &&
-        ['identifier', 'password', 'apiKey', 'cst', 'securityToken'].some(k => k in rawPortfolio)
-      ) {
-        savePersistentState();
+    const raw = JSON.parse(fs.readFileSync(stateFilePath, 'utf-8'));
+    if (!raw || typeof raw !== 'object') {
+      throw new Error('Parsed persistent state is not an object');
+    }
+
+    if (typeof raw.globalPaused === 'boolean') {
+      globalPaused = raw.globalPaused;
+    } else {
+      globalPaused = true;
+    }
+    if (typeof raw.emergencyStop === 'boolean') {
+      emergencyStop = raw.emergencyStop;
+      safetyPersistenceDegraded = false;
+    } else {
+      // Missing or non-boolean emergencyStop field -> fail safe
+      emergencyStop = true;
+      safetyPersistenceDegraded = true;
+      console.warn('[SafetyState] Invalid/missing emergencyStop field; failing safe with emergencyStop=true.');
+    }
+    if (typeof raw.botRunning === 'boolean') {
+      botRunning = !emergencyStop && !globalPaused && raw.botRunning;
+    } else {
+      botRunning = false;
+    }
+    if (raw.activeTabState) activeTabState = raw.activeTabState;
+    if (raw.selectedEpicState && symbolsState[raw.selectedEpicState as SymbolEpic]) {
+      selectedEpicState = raw.selectedEpicState;
+    } else {
+      selectedEpicState = 'XAUUSD';
+    }
+    if (Array.isArray(raw.portfolios) && raw.portfolios.length > 0) {
+      // Enforce single Capital.com account without Demo accounts, strictly the 5 authorized instruments,
+      // and NEVER load broker credentials from live_station_state.json (loaded asynchronously from Firestore vault).
+      const p0 = raw.portfolios[0];
+      const envId = (process.env.CAPITAL_IDENTIFIER || '').trim();
+      const envPw = process.env.CAPITAL_PASSWORD || '';
+      const envKey = (process.env.CAPITAL_API_KEY || '').trim();
+      const hasEnvCreds = Boolean(envId && envPw && envKey);
+      portfolios = [
+        {
+          id: p0.id || 'live-sanjay-1',
+          name: p0.name || 'Sanjay Jaiswal (Live)',
+          identifier: envId,
+          password: envPw,
+          apiKey: envKey,
+          accountId: p0.accountId || (process.env.CAPITAL_ACCOUNT_ID || '').trim(),
+          cst: '',
+          securityToken: '',
+          currency: p0.currency || 'USD',
+          balance: Number(p0.balance) || 0,
+          equity: Number(p0.equity) || 0,
+          availableMargin: Number(p0.availableMargin) || 0,
+          marginUsed: Number(p0.marginUsed) || 0,
+          dayStartEquity: Number(p0.dayStartEquity) || 0,
+          hedgingMode: Boolean(p0.hedgingMode ?? true),
+          connected: hasEnvCreds ? Boolean(p0.connected) : false,
+          riskMode: p0.riskMode || 'percent_capital',
+          riskPercent: Number(p0.riskPercent) || 1.0,
+          leverage: Number(p0.leverage) || 20,
+          symbols: validEpics,
+          circuitBreaker: Boolean(p0.circuitBreaker),
+        },
+      ];
+      if (!hasEnvCreds) {
+        authStatus = 'DISCONNECTED';
       }
     }
+    if (Array.isArray(raw.positions)) {
+      positions = raw.positions.filter((p: any) => validEpics.includes(p.epic));
+    }
+    if (raw.frozenPackages) {
+      for (const ep of validEpics) {
+        if (raw.frozenPackages[ep] !== undefined) {
+          frozenPackages[ep] = raw.frozenPackages[ep];
+        }
+      }
+    }
+    if (raw.completedWaveDir) {
+      for (const ep of validEpics) {
+        if (raw.completedWaveDir[ep] !== undefined) {
+          completedWaveDir[ep] = raw.completedWaveDir[ep];
+        }
+      }
+    }
+    if (raw.waveStates) {
+      for (const ep of validEpics) {
+        if (raw.waveStates[ep]) {
+          waveStates[ep] = { ...createInitialWaveState(), ...raw.waveStates[ep], cooldownUntilTs: 0 };
+        }
+      }
+    }
+    if (raw.modeVersions) {
+      for (const ep of validEpics) {
+        if (typeof raw.modeVersions[ep] === 'number') {
+          modeVersions[ep] = raw.modeVersions[ep];
+        }
+      }
+    }
+    if (raw.consumedSignalKeys) {
+      for (const ep of validEpics) {
+        if (raw.consumedSignalKeys[ep] !== undefined) {
+          consumedSignalKeys[ep] = raw.consumedSignalKeys[ep];
+        }
+      }
+    }
+    if (raw.firstCrossoverWaitSignalKey) {
+      for (const ep of validEpics) {
+        if (raw.firstCrossoverWaitSignalKey[ep] !== undefined) {
+          firstCrossoverWaitSignalKey[ep] = raw.firstCrossoverWaitSignalKey[ep];
+        }
+      }
+    }
+    if (raw.lastRejectedSignalAttempt) {
+      for (const ep of validEpics) {
+        if (raw.lastRejectedSignalAttempt[ep] !== undefined) {
+          lastRejectedSignalAttempt[ep] = raw.lastRejectedSignalAttempt[ep];
+        }
+      }
+    }
+    if (raw.instrumentBrokerSpecs) {
+      for (const ep of validEpics) {
+        if (raw.instrumentBrokerSpecs[ep]) {
+          instrumentBrokerSpecs[ep] = { ...instrumentBrokerSpecs[ep], ...raw.instrumentBrokerSpecs[ep] };
+        }
+      }
+    }
+    if (raw.manualDealRegistry) {
+      manualDealRegistry = { ...manualDealRegistry, ...raw.manualDealRegistry };
+    }
+    if (raw.stagedChartTickets) {
+      for (const ep of validEpics) {
+        if (raw.stagedChartTickets[ep] !== undefined) {
+          stagedChartTickets[ep] = raw.stagedChartTickets[ep];
+        }
+      }
+    }
+    if (raw.autoDealRegistry) {
+      autoDealRegistry = { ...autoDealRegistry, ...raw.autoDealRegistry };
+    }
+    if (raw.observedManualDealIds) {
+      observedManualDealIds = { ...observedManualDealIds, ...raw.observedManualDealIds };
+    }
+    if (Array.isArray(raw.manualExternalPositions)) {
+      manualExternalPositions = raw.manualExternalPositions;
+    }
+    if (raw.dailyRiskTracker && typeof raw.dailyRiskTracker.utcDate === 'string') {
+      dailyRiskTracker = {
+        ...dailyRiskTracker,
+        ...raw.dailyRiskTracker,
+        halted: false,
+        haltReason: null,
+        haltedAt: null,
+      };
+    }
+    if (raw.symbolConfigs) {
+      for (const epic of validEpics) {
+        if (raw.symbolConfigs[epic] && symbolsState[epic]) {
+          symbolsState[epic].config = {
+            ...symbolsState[epic].config,
+            ...raw.symbolConfigs[epic],
+            // Strictly enforce 1-confirmed-brick reversal exit (rExit=1, gCover=1) and confirmed candle close finality
+            redExit: 1,
+            greenCover: 1,
+            useHighLow: false,
+          };
+        }
+      }
+    }
+    if (raw.renkoCheckpoints && typeof raw.renkoCheckpoints === 'object') {
+      for (const ep of validEpics) {
+        const epMap = raw.renkoCheckpoints[ep];
+        if (epMap && typeof epMap === 'object') {
+          const cleaned: SymbolRenkoCheckpoints = {};
+          for (const src of ['CAPITAL', 'YAHOO'] as RenkoDataSourceKey[]) {
+            const cp = epMap[src];
+            if (
+              cp &&
+              cp.version === 1 &&
+              cp.epic === ep &&
+              cp.source === src &&
+              typeof cp.brickSize === 'number' &&
+              cp.brickSize > 0 &&
+              typeof cp.checkpointTs === 'number' &&
+              cp.checkpointTs > 0
+            ) {
+              cleaned[src] = cp;
+            }
+          }
+          renkoCheckpoints[ep] = cleaned;
+        }
+      }
+    }
+    if (Array.isArray(raw.logs)) {
+      logs = raw.logs;
+    }
+    const rawPortfolio = Array.isArray(raw.portfolios) ? raw.portfolios[0] : null;
+    if (
+      rawPortfolio &&
+      ['identifier', 'password', 'apiKey', 'cst', 'securityToken'].some(k => k in rawPortfolio)
+    ) {
+      savePersistentState();
+    }
   } catch (err) {
-    console.error('Error loading persistent state:', err);
+    // Corrupted persistent state -> fail safe: halt new exposure
+    emergencyStop = true;
+    globalPaused = true;
+    botRunning = false;
+    safetyPersistenceDegraded = true;
+    console.error('[SafetyState] Error loading persistent state; failing safe with emergencyStop=true:', err);
   }
 }
 
 loadPersistentState();
+
+export function reloadPersistentStateForTest(): {
+  emergencyStop: boolean;
+  globalPaused: boolean;
+  botRunning: boolean;
+  safetyPersistenceDegraded: boolean;
+} {
+  loadPersistentState();
+  return { emergencyStop, globalPaused, botRunning, safetyPersistenceDegraded };
+}
+
+export async function hydrateSafetyControlState(): Promise<{
+  ok: boolean;
+  emergencyStop: boolean;
+  globalPaused: boolean;
+  source: 'firestore' | 'local_file' | 'fail_safe';
+  reason?: string;
+}> {
+  const res = await securityStore.getSafetyControlState();
+  const isProd = await isProductionExecutionEnvironment();
+  if (!res.ok) {
+    if (isProd) {
+      emergencyStop = true;
+      globalPaused = true;
+      botRunning = false;
+      safetyPersistenceDegraded = true;
+      return {
+        ok: false,
+        emergencyStop: true,
+        globalPaused: true,
+        source: 'fail_safe',
+        reason: `${res.errorCode}: ${res.message}`,
+      };
+    }
+    return {
+      ok: true,
+      emergencyStop,
+      globalPaused,
+      source: safetyPersistenceDegraded ? 'fail_safe' : 'local_file',
+      reason: `${res.errorCode}: ${res.message}`,
+    };
+  }
+
+  if (res.exists) {
+    const rec = res.data;
+    if (!rec || typeof rec.emergencyStop !== 'boolean') {
+      // Corrupted durable safety state -> fail safe
+      emergencyStop = true;
+      globalPaused = true;
+      botRunning = false;
+      safetyPersistenceDegraded = true;
+      return {
+        ok: false,
+        emergencyStop: true,
+        globalPaused: true,
+        source: 'fail_safe',
+        reason: 'CORRUPTED_SAFETY_CONTROL_STATE',
+      };
+    }
+    // Never overwrite durable emergencyStop=true with false
+    emergencyStop = rec.emergencyStop;
+    if (typeof rec.globalPaused === 'boolean' && rec.globalPaused === true) {
+      globalPaused = true;
+    }
+    botRunning = !emergencyStop && !globalPaused && botRunning;
+    safetyPersistenceDegraded = false;
+    return {
+      ok: true,
+      emergencyStop,
+      globalPaused,
+      source: 'firestore',
+    };
+  }
+
+  // No durable safety doc yet: preserve whatever loadPersistentState() safely loaded (including true if missing/corrupt/true)
+  return {
+    ok: !safetyPersistenceDegraded,
+    emergencyStop,
+    globalPaused,
+    source: safetyPersistenceDegraded ? 'fail_safe' : 'local_file',
+  };
+}
 
 async function persistRenkoCheckpointsToVault(): Promise<void> {
   try {
@@ -3275,8 +3709,6 @@ async function hydrateBrokerCredsFromVault(): Promise<void> {
     console.warn('Firestore vault hydration paused (fail-closed):', err);
   }
 }
-
-void hydrateBrokerCredsFromVault();
 
 const BROKER_EPIC_MAP: Record<SymbolEpic, string> = {
   XAUUSD: 'GOLD',
@@ -4614,7 +5046,8 @@ export interface ReconcileDiffResult {
  */
 export async function captureEpicOrdersSnapshot(
   acct: LivePortfolio,
-  epic: SymbolEpic
+  epic: SymbolEpic,
+  channel: 'AUTO' | 'MANUAL' = 'AUTO'
 ): Promise<EpicOrdersSnapshot> {
   const brokerEpic = BROKER_EPIC_MAP[epic] || epic;
   const snapshot: EpicOrdersSnapshot = {
@@ -4623,9 +5056,12 @@ export async function captureEpicOrdersSnapshot(
     items: [],
   };
 
+  const fetchSnapshot = (ep: string, init: RequestInit) =>
+    channel === 'MANUAL' ? manualCapitalFetch(acct, ep, init, { origin: 'MANUAL' }) : capitalFetch(acct, ep, init);
+
   const [woRes, posRes] = await Promise.all([
-    capitalFetch(acct, '/workingorders', { method: 'GET' }),
-    capitalFetch(acct, '/positions', { method: 'GET' }),
+    fetchSnapshot('/workingorders', { method: 'GET' }),
+    fetchSnapshot('/positions', { method: 'GET' }),
   ]);
 
   if (!woRes.ok || !posRes.ok) {
@@ -4682,16 +5118,8 @@ export async function captureEpicOrdersSnapshot(
 }
 
 /**
- * Reconcile an uncertain autonomous execution intent by diffing current broker positions & working orders
- * against the pre-dispatch snapshot AND enforcing strict multi-attribute ownership correlation:
- * - Correlates using intended order type (LIMIT vs MARKET), intended price (intendedPrice / level),
- *   intended stop-loss (stopLevel), intended take-profit (profitLevel), submission timestamp window vs
- *   broker creation timestamp, manualDealRegistry, observedManualDealIds, other waves in autoDealRegistry,
- *   broker dealReference /confirms correlation, and activity audit.
- * - Never assumes /history/activity can distinguish REST API orders from Capital.com Web/Mobile orders
- *   using the same account. If an order cannot be unambiguously attributed, refuses automatic adoption,
- *   preserves the candidate evidence on the intent record, sets MANUAL_REVIEW_REQUIRED, and blocks resubmission.
- * - Never auto-retries.
+ * Reconcile an uncertain execution intent by diffing current broker positions & working orders
+ * against the pre-dispatch snapshot AND enforcing strict multi-attribute ownership correlation.
  */
 export async function reconcileIntentByDiff(
   acct: LivePortfolio,
@@ -4699,10 +5127,25 @@ export async function reconcileIntentByDiff(
   epic: SymbolEpic,
   direction: 'BUY' | 'SELL',
   size: number,
-  snapshot?: EpicOrdersSnapshot | null
+  snapshot?: EpicOrdersSnapshot | null,
+  channel: 'AUTO' | 'MANUAL' = 'AUTO'
 ): Promise<ReconcileDiffResult> {
   const brokerEpic = BROKER_EPIC_MAP[epic] || epic;
-  const intentRecord = await securityStore.getExecutionIntent(intentId);
+  const fetchReconcile = (ep: string, init: RequestInit) =>
+    channel === 'MANUAL' ? manualCapitalFetch(acct, ep, init, { origin: 'MANUAL' }) : capitalFetch(acct, ep, init);
+  const updateIntent = (
+    id: string,
+    status: ExecutionIntentStatus,
+    metadata?: Partial<ExecutionIntentRecord>
+  ) =>
+    channel === 'MANUAL'
+      ? manualCapitalExecutionService.updateManualIntentStatus(id, status, metadata)
+      : securityStore.updateExecutionIntentStatus(id, status, metadata);
+
+  const intentRecord =
+    channel === 'MANUAL'
+      ? await manualCapitalExecutionService.getManualIntent(intentId)
+      : await securityStore.getExecutionIntent(intentId);
   const effectiveSnapshot = snapshot || intentRecord?.preDispatchSnapshot || null;
 
   let woRes: CapitalFetchResult;
@@ -4711,12 +5154,12 @@ export async function reconcileIntentByDiff(
   let confirmRes: CapitalFetchResult | null = null;
   try {
     const confirmPromise = intentRecord?.brokerDealReference
-      ? capitalFetch(acct, `/confirms/${intentRecord.brokerDealReference}`, { method: 'GET' }).catch(() => null)
+      ? fetchReconcile(`/confirms/${intentRecord.brokerDealReference}`, { method: 'GET' }).catch(() => null)
       : Promise.resolve(null);
     [woRes, posRes, actRes, confirmRes] = await Promise.all([
-      capitalFetch(acct, '/workingorders', { method: 'GET' }),
-      capitalFetch(acct, '/positions', { method: 'GET' }),
-      capitalFetch(acct, '/history/activity', { method: 'GET' }).catch(() => ({
+      fetchReconcile('/workingorders', { method: 'GET' }),
+      fetchReconcile('/positions', { method: 'GET' }),
+      fetchReconcile('/history/activity', { method: 'GET' }).catch(() => ({
         ok: true,
         status: 200,
         data: { activities: [] },
@@ -4734,7 +5177,7 @@ export async function reconcileIntentByDiff(
 
   if (!brokerReachable) {
     const notes = 'Broker unreachable during diff reconciliation. MANUAL_REVIEW_REQUIRED. Never auto-retry.';
-    await securityStore.updateExecutionIntentStatus(intentId, 'UNKNOWN_RECONCILIATION_REQUIRED', {
+    await updateIntent(intentId, 'UNKNOWN_RECONCILIATION_REQUIRED', {
       reconciliationStatus: 'MANUAL_REVIEW_REQUIRED',
       reconciliationNotes: notes,
     });
@@ -4748,7 +5191,7 @@ export async function reconcileIntentByDiff(
 
   if (!effectiveSnapshot) {
     const notes = `Incomplete reconciliation evidence for ${intentId}: missing pre-dispatch broker snapshot. MANUAL_REVIEW_REQUIRED. Never auto-retry.`;
-    await securityStore.updateExecutionIntentStatus(intentId, 'MANUAL_REVIEW_REQUIRED', {
+    await updateIntent(intentId, 'MANUAL_REVIEW_REQUIRED', {
       reconciliationStatus: 'MANUAL_REVIEW_REQUIRED',
       reconciliationNotes: notes,
     });
@@ -4854,7 +5297,7 @@ export async function reconcileIntentByDiff(
       (!targetDealId || confirmedDealIdsFromRef.has(targetDealId));
     if (refConfirmed) {
       const notes = `Reconciled non-create intent (${orderType}) via broker /confirms/${intentRecord?.brokerDealReference} for dealId=${targetDealId || 'verified'}.`;
-      await securityStore.updateExecutionIntentStatus(intentId, 'CONFIRMED', {
+      await updateIntent(intentId, 'CONFIRMED', {
         brokerDealId: targetDealId || Array.from(confirmedDealIdsFromRef)[0] || null,
         reconciliationStatus: 'CONFIRMED',
         reconciliationNotes: notes,
@@ -4870,7 +5313,7 @@ export async function reconcileIntentByDiff(
     const targetStillOpen = targetDealId ? currentItems.some(i => i.dealId === targetDealId) : false;
     if ((orderType === 'CANCEL' || orderType === 'CLOSE') && targetDealId && targetStillOpen) {
       const notes = `Non-create intent ${intentId} (${orderType}) target dealId=${targetDealId} still present on Capital.com. No evidence of cancellation/close; MANUAL_REVIEW_REQUIRED.`;
-      await securityStore.updateExecutionIntentStatus(intentId, 'NO_EVIDENCE_OF_EXECUTION', {
+      await updateIntent(intentId, 'NO_EVIDENCE_OF_EXECUTION', {
         reconciliationStatus: 'NO_EVIDENCE_OF_EXECUTION',
         reconciliationNotes: notes,
         ambiguousCandidateEvidence: currentItems.filter(i => i.dealId === targetDealId),
@@ -4884,7 +5327,7 @@ export async function reconcileIntentByDiff(
     }
 
     const notes = `Uncertain non-create mutation ${intentId} (${orderType}, dealId=${targetDealId || 'unknown'}) lacks unambiguous /confirms verification. MANUAL_REVIEW_REQUIRED.`;
-    await securityStore.updateExecutionIntentStatus(intentId, 'MANUAL_REVIEW_REQUIRED', {
+    await updateIntent(intentId, 'MANUAL_REVIEW_REQUIRED', {
       reconciliationStatus: 'MANUAL_REVIEW_REQUIRED',
       reconciliationNotes: notes,
       ambiguousCandidateEvidence: currentItems,
@@ -4908,7 +5351,7 @@ export async function reconcileIntentByDiff(
   // Rule 1: Concurrent manual order activity on the same epic during the uncertain window blocks automatic adoption
   if (lastManualOrderActivityByEpic[epic] >= intentStartMs - 5000 && newItems.length > 0) {
     const notes = `Concurrent manual order activity detected on ${epic} during uncertain submission window. Refusing automatic adoption; MANUAL_REVIEW_REQUIRED.`;
-    await securityStore.updateExecutionIntentStatus(intentId, 'MANUAL_REVIEW_REQUIRED', {
+    await updateIntent(intentId, 'MANUAL_REVIEW_REQUIRED', {
       reconciliationStatus: 'MANUAL_REVIEW_REQUIRED',
       reconciliationNotes: notes,
       ambiguousCandidateEvidence: newItems,
@@ -5100,7 +5543,7 @@ export async function reconcileIntentByDiff(
     const notes = `Candidate broker order(s) rejected during multi-attribute correlation: ${rejectedCandidateReasons.join(
       '; '
     )}. MANUAL_REVIEW_REQUIRED. Never auto-retry.`;
-    await securityStore.updateExecutionIntentStatus(intentId, 'MANUAL_REVIEW_REQUIRED', {
+    await updateIntent(intentId, 'MANUAL_REVIEW_REQUIRED', {
       reconciliationStatus: 'MANUAL_REVIEW_REQUIRED',
       reconciliationNotes: notes,
       ambiguousCandidateEvidence: candidateEvidenceWithActivities,
@@ -5118,7 +5561,7 @@ export async function reconcileIntentByDiff(
   if (verifiedMatches.length === 1) {
     const matched = verifiedMatches[0];
     const notes = `Reconciled by diff: exactly one verified autonomous ${matched.kind} dealId=${matched.dealId} matched all correlation attributes on Capital.com.`;
-    await securityStore.updateExecutionIntentStatus(intentId, 'CONFIRMED', {
+    await updateIntent(intentId, 'CONFIRMED', {
       brokerDealId: matched.dealId,
       reconciliationStatus: 'CONFIRMED',
       reconciliationNotes: notes,
@@ -5136,7 +5579,7 @@ export async function reconcileIntentByDiff(
   // None, and the broker is reachable -> flag as "no evidence of execution", still require operator confirmation before resetting wave
   if (verifiedMatches.length === 0) {
     const notes = 'No evidence of execution found on broker after timeout/5xx diff. Operator confirmation required before resetting wave.';
-    await securityStore.updateExecutionIntentStatus(intentId, 'NO_EVIDENCE_OF_EXECUTION', {
+    await updateIntent(intentId, 'NO_EVIDENCE_OF_EXECUTION', {
       reconciliationStatus: 'NO_EVIDENCE_OF_EXECUTION',
       reconciliationNotes: notes,
     });
@@ -5151,7 +5594,7 @@ export async function reconcileIntentByDiff(
 
   // More than one, or anything ambiguous -> MANUAL_REVIEW_REQUIRED
   const notes = `Ambiguous broker state: ${verifiedMatches.length} matching items detected. MANUAL_REVIEW_REQUIRED. Never auto-retry.`;
-  await securityStore.updateExecutionIntentStatus(intentId, 'MANUAL_REVIEW_REQUIRED', {
+  await updateIntent(intentId, 'MANUAL_REVIEW_REQUIRED', {
     reconciliationStatus: 'MANUAL_REVIEW_REQUIRED',
     reconciliationNotes: notes,
     ambiguousCandidateEvidence: verifiedMatches,
@@ -5609,6 +6052,8 @@ export async function brokerSubmitWorkingLimit(params: {
   sl: number | null;
   intentId?: string;
   origin?: 'AUTO' | 'MANUAL';
+  explicitUserConfirmation?: boolean;
+  serverGrant?: ServerManualExecutionGrant;
 }): Promise<{
   status: 'ACCEPTED' | 'REJECTED';
   dealId: string;
@@ -5618,10 +6063,10 @@ export async function brokerSubmitWorkingLimit(params: {
   reason?: string;
 }> {
   const origin = params.origin || 'AUTO';
+  const isManual = origin === 'MANUAL';
 
-  // Requirement 3: Every autonomous mutating submission must have a valid deterministic intentId.
-  // Reject BEFORE any broker transmission (including test adapters or network transport).
-  if (origin === 'AUTO' && !isValidAutonomousIntentId(params.intentId)) {
+  // Autonomous submissions require deterministic AUTO intentId; manual submissions require non-empty intentId + explicit confirmation.
+  if (!isManual && !isValidAutonomousIntentId(params.intentId)) {
     const reason = `MISSING_DETERMINISTIC_INTENT_ID: Autonomous working limit submission for ${params.epic} rejected before broker transmission because deterministic intentId is missing or invalid (${params.intentId ?? 'undefined'}).`;
     addLog('ERROR', 'Intent-Guard', params.epic, `[INTENT_ID_REQUIRED] ${reason}`);
     return {
@@ -5631,12 +6076,36 @@ export async function brokerSubmitWorkingLimit(params: {
       reason,
     };
   }
-  if (origin === 'MANUAL' && (!params.intentId || typeof params.intentId !== 'string' || !params.intentId.trim())) {
+  if (isManual && (!params.intentId || typeof params.intentId !== 'string' || !params.intentId.trim())) {
     return {
       status: 'REJECTED',
       dealId: '',
       category: 'BROKER_REJECTED',
       reason: 'MISSING_DETERMINISTIC_INTENT_ID: Manual working limit submission requires a non-empty intentId.',
+    };
+  }
+  if (isManual && emergencyStop) {
+    return {
+      status: 'REJECTED',
+      dealId: '',
+      category: 'BROKER_REJECTED',
+      reason: 'MANUAL_EXECUTION_BLOCKED_EMERGENCY_STOP: Emergency stop is active. Trading halted.',
+    };
+  }
+  if (isManual && params.explicitUserConfirmation !== true) {
+    return {
+      status: 'REJECTED',
+      dealId: '',
+      category: 'BROKER_REJECTED',
+      reason: 'MANUAL_CONFIRMATION_REQUIRED: Explicit user confirmation is required for manual working limit order.',
+    };
+  }
+  if (isManual && !(await shouldAllowPreviewInMemoryFallback()) && !isValidServerManualGrant(params.serverGrant)) {
+    return {
+      status: 'REJECTED',
+      dealId: '',
+      category: 'BROKER_REJECTED',
+      reason: 'MANUAL_SERVER_AUTHORIZATION_REQUIRED: Production manual working limit order requires server-minted authorization grant.',
     };
   }
 
@@ -5646,23 +6115,38 @@ export async function brokerSubmitWorkingLimit(params: {
   if (!portfolios.length) {
     return { status: 'REJECTED', dealId: '', category: 'BROKER_REJECTED', reason: 'No connected Capital.com account' };
   }
-  // Hard Final Execution Boundary Guard: Verify distributed lease & fencing token immediately before network socket write
-  const boundaryCheck = await verifyExecutionLeaseAtBoundary(params.epic, 'WORKING_LIMIT');
-  if (!boundaryCheck.ok) {
-    addLog('ERROR', 'Fencing-Boundary', params.epic, `[BOUNDARY_BLOCKED] ${boundaryCheck.reason}`);
-    return {
-      status: 'REJECTED',
-      dealId: '',
-      category: 'BROKER_REJECTED',
-      reason: boundaryCheck.reason || 'Execution lease check failed at socket boundary',
-    };
-  }
+
   const acct = portfolios[0];
+  if (!isManual) {
+    // Hard Final Execution Boundary Guard for AUTO path only: Verify distributed lease & fencing token
+    const boundaryCheck = await verifyExecutionLeaseAtBoundary(params.epic, 'WORKING_LIMIT');
+    if (!boundaryCheck.ok) {
+      addLog('ERROR', 'Fencing-Boundary', params.epic, `[BOUNDARY_BLOCKED] ${boundaryCheck.reason}`);
+      return {
+        status: 'REJECTED',
+        dealId: '',
+        category: 'BROKER_REJECTED',
+        reason: boundaryCheck.reason || 'Execution lease check failed at socket boundary',
+      };
+    }
+  } else {
+    // Independent Manual Live Session & Account Verification (never depends on ENABLE_TRADING_WORKER or worker lease)
+    const manualSess = await manualCapitalExecutionService.ensureManualLiveSession(acct, false);
+    if (!manualSess.ok) {
+      return {
+        status: 'REJECTED',
+        dealId: '',
+        category: 'EXPIRED_SESSION',
+        reason: manualSess.reason || 'Capital.com LIVE session unavailable for manual limit order.',
+      };
+    }
+  }
+
   const sym = symbolsState[params.epic];
   const orderLevel = rnd(params.level, sym.tick);
   const intentId = params.intentId!;
   const inferredLeg: 'LEG1' | 'LEG2' | 'MANUAL' =
-    origin === 'MANUAL' ? 'MANUAL' : intentId.endsWith('-LEG2') ? 'LEG2' : 'LEG1';
+    isManual ? 'MANUAL' : intentId.endsWith('-LEG2') ? 'LEG2' : 'LEG1';
 
   const body: Record<string, any> = {
     epic: params.brokerEpic,
@@ -5676,20 +6160,35 @@ export async function brokerSubmitWorkingLimit(params: {
   if (params.sl && params.sl > 0) body.stopLevel = params.sl;
 
   // Fail-closed pre-dispatch claim + broker snapshot BEFORE mutating fetch()
-  const prep = await ensurePreDispatchIntentAndSnapshot({
-    acct,
-    epic: params.epic,
-    intentId,
-    origin,
-    leg: inferredLeg,
-    direction: params.direction,
-    waveId: waveStates[params.epic]?.waveId || (origin === 'MANUAL' ? 'manual' : 'wave'),
-    intendedPrice: orderLevel,
-    intendedSize: params.size,
-    intendedStopLevel: params.sl,
-    intendedProfitLevel: params.tp,
-    intendedOrderType: 'LIMIT',
-  });
+  const prep = isManual
+    ? await manualCapitalExecutionService.ensurePreDispatchIntentAndSnapshot({
+        acct,
+        epic: params.epic,
+        intentId,
+        origin: 'MANUAL',
+        leg: 'MANUAL',
+        direction: params.direction,
+        waveId: 'manual',
+        intendedPrice: orderLevel,
+        intendedSize: params.size,
+        intendedStopLevel: params.sl,
+        intendedProfitLevel: params.tp,
+        intendedOrderType: 'LIMIT',
+      })
+    : await ensurePreDispatchIntentAndSnapshot({
+        acct,
+        epic: params.epic,
+        intentId,
+        origin,
+        leg: inferredLeg,
+        direction: params.direction,
+        waveId: waveStates[params.epic]?.waveId || 'wave',
+        intendedPrice: orderLevel,
+        intendedSize: params.size,
+        intendedStopLevel: params.sl,
+        intendedProfitLevel: params.tp,
+        intendedOrderType: 'LIMIT',
+      });
   if (!prep.ok) {
     return {
       status: 'REJECTED',
@@ -5699,15 +6198,38 @@ export async function brokerSubmitWorkingLimit(params: {
     };
   }
   const preSnapshot = prep.preSnapshot;
+  const updateIntent = (
+    id: string,
+    status: ExecutionIntentStatus,
+    metadata?: Partial<ExecutionIntentRecord>
+  ) =>
+    isManual
+      ? manualCapitalExecutionService.updateManualIntentStatus(id, status, metadata)
+      : securityStore.updateExecutionIntentStatus(id, status, metadata);
 
   let woRes: CapitalFetchResult;
   try {
-    woRes = await capitalFetch(
-      acct,
-      '/workingorders',
-      { method: 'POST', body: JSON.stringify(body) },
-      { isOrderCreate: true, intentId, epic: params.epic, requireClaimedIntent: true }
-    );
+    woRes = isManual
+      ? await manualCapitalFetch(
+          acct,
+          '/workingorders',
+          { method: 'POST', body: JSON.stringify(body) },
+          {
+            origin: 'MANUAL',
+            explicitUserConfirmation: true,
+            serverGrant: params.serverGrant,
+            isOrderCreate: true,
+            intentId,
+            epic: params.epic,
+            requireClaimedIntent: true,
+          }
+        )
+      : await capitalFetch(
+          acct,
+          '/workingorders',
+          { method: 'POST', body: JSON.stringify(body) },
+          { isOrderCreate: true, intentId, epic: params.epic, requireClaimedIntent: true }
+        );
   } catch (fetchErr: any) {
     const errMsg = fetchErr?.message || String(fetchErr);
     if (errMsg.includes('SIGKILL_SIMULATED')) {
@@ -5717,7 +6239,7 @@ export async function brokerSubmitWorkingLimit(params: {
       errMsg.includes('BROKER_NETWORK_TIMEOUT_RECONCILIATION_REQUIRED') ||
       errMsg.includes('AMBIGUOUS_BROKER_RESPONSE_RECONCILIATION_REQUIRED')
     ) {
-      if (origin === 'MANUAL') {
+      if (isManual) {
         return {
           status: 'REJECTED',
           dealId: '',
@@ -5731,7 +6253,8 @@ export async function brokerSubmitWorkingLimit(params: {
         params.epic,
         params.direction,
         params.size,
-        preSnapshot
+        preSnapshot,
+        'AUTO'
       );
       if (diffResult.outcome === 'CONFIRMED' && diffResult.dealId) {
         addLog('WARN', acct.name, params.epic, `[DIFF-CONFIRMED] Reconciled ${params.direction} LIMIT dealId=${diffResult.dealId} on Capital.com.`);
@@ -5750,10 +6273,11 @@ export async function brokerSubmitWorkingLimit(params: {
       };
     }
 
-    // Pre-send abort before fetch() (telemetry failure, shutdown, stale fence, missing snapshot)
-    const curIntent = await securityStore.getExecutionIntent(intentId);
+    const curIntent = isManual
+      ? await manualCapitalExecutionService.getManualIntent(intentId)
+      : await securityStore.getExecutionIntent(intentId);
     if (curIntent && curIntent.status === 'SUBMISSION_IN_PROGRESS' && !curIntent.activeTransmissionId) {
-      await securityStore.updateExecutionIntentStatus(intentId, 'REJECTED', {
+      await updateIntent(intentId, 'REJECTED', {
         reconciliationNotes: `Pre-send guard aborted before fetch(): ${errMsg}`,
       });
     }
@@ -5766,7 +6290,7 @@ export async function brokerSubmitWorkingLimit(params: {
   }
 
   if (woRes.timedOut || (typeof woRes.status === 'number' && woRes.status >= 500)) {
-    if (origin === 'MANUAL') {
+    if (isManual) {
       return {
         status: 'REJECTED',
         dealId: '',
@@ -5781,7 +6305,8 @@ export async function brokerSubmitWorkingLimit(params: {
       params.epic,
       params.direction,
       params.size,
-      preSnapshot
+      preSnapshot,
+      'AUTO'
     );
     if (diffResult.outcome === 'CONFIRMED' && diffResult.dealId) {
       addLog('WARN', acct.name, params.epic, `[DIFF-CONFIRMED] Reconciled ${params.direction} LIMIT dealId=${diffResult.dealId} on Capital.com.`);
@@ -5801,7 +6326,7 @@ export async function brokerSubmitWorkingLimit(params: {
   }
 
   if (woRes.authFailed) {
-    await securityStore.updateExecutionIntentStatus(intentId, 'REJECTED', {
+    await updateIntent(intentId, 'REJECTED', {
       reconciliationNotes: woRes.error || 'Capital.com session expired',
     });
     return { status: 'REJECTED', dealId: '', category: 'EXPIRED_SESSION', reason: woRes.error || 'Capital.com session expired' };
@@ -5810,18 +6335,20 @@ export async function brokerSubmitWorkingLimit(params: {
   const woData = woRes.data || {};
   if (woRes.ok && woData.dealReference) {
     const dealRef = String(woData.dealReference);
-    await securityStore.updateExecutionIntentStatus(intentId, 'SUBMISSION_IN_PROGRESS', {
+    await updateIntent(intentId, 'SUBMISSION_IN_PROGRESS', {
       brokerDealReference: dealRef,
     });
     if (durableIntentLinks[intentId]) {
       durableIntentLinks[intentId].brokerDealReference = dealRef;
     }
-    const confRes = await capitalFetch(acct, `/confirms/${dealRef}`, { method: 'GET' });
+    const confRes = isManual
+      ? await manualCapitalFetch(acct, `/confirms/${dealRef}`, { method: 'GET' }, { origin: 'MANUAL' })
+      : await capitalFetch(acct, `/confirms/${dealRef}`, { method: 'GET' });
     const confData = confRes.data;
     const dealStatus = String(confData?.dealStatus || '').toUpperCase();
     if (confRes.ok && confData && dealStatus === 'REJECTED') {
       const reason = confData.rejectReason || '';
-      await securityStore.updateExecutionIntentStatus(intentId, 'REJECTED', {
+      await updateIntent(intentId, 'REJECTED', {
         brokerDealReference: dealRef,
         reconciliationNotes: reason || 'REJECTED by Capital.com confirm',
       });
@@ -5843,7 +6370,7 @@ export async function brokerSubmitWorkingLimit(params: {
       resolvedDealId !== dealRef;
 
     if (confirmAccepted) {
-      await securityStore.updateExecutionIntentStatus(intentId, 'CONFIRMED', {
+      await updateIntent(intentId, 'CONFIRMED', {
         brokerDealId: resolvedDealId,
         brokerDealReference: dealRef,
       });
@@ -5852,8 +6379,8 @@ export async function brokerSubmitWorkingLimit(params: {
 
     // Fail-closed: /confirms/{dealRef} failed, timed out, returned unexpected dealStatus, or lacked an authoritative dealId
     const confirmFailNotes = `/confirms/${dealRef} did not return authoritative ACCEPTED confirmation with distinct dealId (ok=${confRes.ok}, status=${confRes.status}, dealStatus=${dealStatus || 'NONE'}, dealId=${resolvedDealId || 'NONE'}).`;
-    if (origin === 'MANUAL') {
-      await securityStore.updateExecutionIntentStatus(intentId, 'UNKNOWN_RECONCILIATION_REQUIRED', {
+    if (isManual) {
+      await updateIntent(intentId, 'UNKNOWN_RECONCILIATION_REQUIRED', {
         brokerDealReference: dealRef,
         reconciliationStatus: 'MANUAL_REVIEW_REQUIRED',
         reconciliationNotes: confirmFailNotes,
@@ -5872,7 +6399,8 @@ export async function brokerSubmitWorkingLimit(params: {
       params.epic,
       params.direction,
       params.size,
-      preSnapshot
+      preSnapshot,
+      'AUTO'
     );
     if (diffResult.outcome === 'CONFIRMED' && diffResult.dealId) {
       return {
@@ -5891,7 +6419,7 @@ export async function brokerSubmitWorkingLimit(params: {
   }
 
   const reason = woRes.error || woData?.errorCode || JSON.stringify(woData);
-  await securityStore.updateExecutionIntentStatus(intentId, 'REJECTED', {
+  await updateIntent(intentId, 'REJECTED', {
     reconciliationNotes: reason,
   });
   return {
@@ -5911,12 +6439,15 @@ export async function brokerSubmitMarketOrder(params: {
   sl: number | null;
   intentId?: string;
   origin?: 'AUTO' | 'MANUAL';
+  explicitUserConfirmation?: boolean;
+  serverGrant?: ServerManualExecutionGrant;
 }): Promise<{ status: 'ACCEPTED' | 'REJECTED'; dealId: string; entryPrice: number; category?: RejectionCategory; reason?: string }> {
   const sym = symbolsState[params.epic];
   const estPrice = params.direction === 'BUY' ? sym.ask || sym.cmp : sym.bid || sym.cmp;
   const origin = params.origin || 'AUTO';
+  const isManual = origin === 'MANUAL';
 
-  if (origin === 'AUTO' && !isValidAutonomousIntentId(params.intentId)) {
+  if (!isManual && !isValidAutonomousIntentId(params.intentId)) {
     const reason = `MISSING_DETERMINISTIC_INTENT_ID: Autonomous market order submission for ${params.epic} rejected before broker transmission because deterministic intentId is missing or invalid (${params.intentId ?? 'undefined'}).`;
     addLog('ERROR', 'Intent-Guard', params.epic, `[INTENT_ID_REQUIRED] ${reason}`);
     return {
@@ -5927,13 +6458,40 @@ export async function brokerSubmitMarketOrder(params: {
       reason,
     };
   }
-  if (origin === 'MANUAL' && (!params.intentId || typeof params.intentId !== 'string' || !params.intentId.trim())) {
+  if (isManual && (!params.intentId || typeof params.intentId !== 'string' || !params.intentId.trim())) {
     return {
       status: 'REJECTED',
       dealId: '',
       entryPrice: estPrice,
       category: 'BROKER_REJECTED',
       reason: 'MISSING_DETERMINISTIC_INTENT_ID: Manual market order submission requires a non-empty intentId.',
+    };
+  }
+  if (isManual && emergencyStop) {
+    return {
+      status: 'REJECTED',
+      dealId: '',
+      entryPrice: estPrice,
+      category: 'BROKER_REJECTED',
+      reason: 'MANUAL_EXECUTION_BLOCKED_EMERGENCY_STOP: Emergency stop is active. Trading halted.',
+    };
+  }
+  if (isManual && params.explicitUserConfirmation !== true) {
+    return {
+      status: 'REJECTED',
+      dealId: '',
+      entryPrice: estPrice,
+      category: 'BROKER_REJECTED',
+      reason: 'MANUAL_CONFIRMATION_REQUIRED: Explicit user confirmation is required for manual market order.',
+    };
+  }
+  if (isManual && !(await shouldAllowPreviewInMemoryFallback()) && !isValidServerManualGrant(params.serverGrant)) {
+    return {
+      status: 'REJECTED',
+      dealId: '',
+      entryPrice: estPrice,
+      category: 'BROKER_REJECTED',
+      reason: 'MANUAL_SERVER_AUTHORIZATION_REQUIRED: Production manual market order requires server-minted authorization grant.',
     };
   }
 
@@ -5943,21 +6501,36 @@ export async function brokerSubmitMarketOrder(params: {
   if (!portfolios.length) {
     return { status: 'REJECTED', dealId: '', entryPrice: estPrice, category: 'BROKER_REJECTED', reason: 'No connected Capital.com account' };
   }
-  const boundaryCheck = await verifyExecutionLeaseAtBoundary(params.epic, 'MARKET_ORDER');
-  if (!boundaryCheck.ok) {
-    addLog('ERROR', 'Fencing-Boundary', params.epic, `[BOUNDARY_BLOCKED] ${boundaryCheck.reason}`);
-    return {
-      status: 'REJECTED',
-      dealId: '',
-      entryPrice: estPrice,
-      category: 'BROKER_REJECTED',
-      reason: boundaryCheck.reason || 'Execution lease check failed at socket boundary',
-    };
-  }
+
   const acct = portfolios[0];
+  if (!isManual) {
+    const boundaryCheck = await verifyExecutionLeaseAtBoundary(params.epic, 'MARKET_ORDER');
+    if (!boundaryCheck.ok) {
+      addLog('ERROR', 'Fencing-Boundary', params.epic, `[BOUNDARY_BLOCKED] ${boundaryCheck.reason}`);
+      return {
+        status: 'REJECTED',
+        dealId: '',
+        entryPrice: estPrice,
+        category: 'BROKER_REJECTED',
+        reason: boundaryCheck.reason || 'Execution lease check failed at socket boundary',
+      };
+    }
+  } else {
+    const manualSess = await manualCapitalExecutionService.ensureManualLiveSession(acct, false);
+    if (!manualSess.ok) {
+      return {
+        status: 'REJECTED',
+        dealId: '',
+        entryPrice: estPrice,
+        category: 'EXPIRED_SESSION',
+        reason: manualSess.reason || 'Capital.com LIVE session unavailable for manual market order.',
+      };
+    }
+  }
+
   const intentId = params.intentId!;
   const inferredLeg: 'LEG1' | 'LEG2' | 'MANUAL' =
-    origin === 'MANUAL' ? 'MANUAL' : intentId.endsWith('-LEG2') ? 'LEG2' : 'LEG1';
+    isManual ? 'MANUAL' : intentId.endsWith('-LEG2') ? 'LEG2' : 'LEG1';
 
   const body: Record<string, any> = {
     epic: params.brokerEpic,
@@ -5968,20 +6541,35 @@ export async function brokerSubmitMarketOrder(params: {
   if (params.tp && params.tp > 0) body.profitLevel = params.tp;
   if (params.sl && params.sl > 0) body.stopLevel = params.sl;
 
-  const prep = await ensurePreDispatchIntentAndSnapshot({
-    acct,
-    epic: params.epic,
-    intentId,
-    origin,
-    leg: inferredLeg,
-    direction: params.direction,
-    waveId: waveStates[params.epic]?.waveId || (origin === 'MANUAL' ? 'manual' : 'wave'),
-    intendedPrice: estPrice,
-    intendedSize: params.size,
-    intendedStopLevel: params.sl,
-    intendedProfitLevel: params.tp,
-    intendedOrderType: 'MARKET',
-  });
+  const prep = isManual
+    ? await manualCapitalExecutionService.ensurePreDispatchIntentAndSnapshot({
+        acct,
+        epic: params.epic,
+        intentId,
+        origin: 'MANUAL',
+        leg: 'MANUAL',
+        direction: params.direction,
+        waveId: 'manual',
+        intendedPrice: estPrice,
+        intendedSize: params.size,
+        intendedStopLevel: params.sl,
+        intendedProfitLevel: params.tp,
+        intendedOrderType: 'MARKET',
+      })
+    : await ensurePreDispatchIntentAndSnapshot({
+        acct,
+        epic: params.epic,
+        intentId,
+        origin,
+        leg: inferredLeg,
+        direction: params.direction,
+        waveId: waveStates[params.epic]?.waveId || 'wave',
+        intendedPrice: estPrice,
+        intendedSize: params.size,
+        intendedStopLevel: params.sl,
+        intendedProfitLevel: params.tp,
+        intendedOrderType: 'MARKET',
+      });
   if (!prep.ok) {
     return {
       status: 'REJECTED',
@@ -5992,15 +6580,38 @@ export async function brokerSubmitMarketOrder(params: {
     };
   }
   const preSnapshot = prep.preSnapshot;
+  const updateIntent = (
+    id: string,
+    status: ExecutionIntentStatus,
+    metadata?: Partial<ExecutionIntentRecord>
+  ) =>
+    isManual
+      ? manualCapitalExecutionService.updateManualIntentStatus(id, status, metadata)
+      : securityStore.updateExecutionIntentStatus(id, status, metadata);
 
   let posRes: CapitalFetchResult;
   try {
-    posRes = await capitalFetch(
-      acct,
-      '/positions',
-      { method: 'POST', body: JSON.stringify(body) },
-      { isOrderCreate: true, intentId, epic: params.epic, requireClaimedIntent: true }
-    );
+    posRes = isManual
+      ? await manualCapitalFetch(
+          acct,
+          '/positions',
+          { method: 'POST', body: JSON.stringify(body) },
+          {
+            origin: 'MANUAL',
+            explicitUserConfirmation: true,
+            serverGrant: params.serverGrant,
+            isOrderCreate: true,
+            intentId,
+            epic: params.epic,
+            requireClaimedIntent: true,
+          }
+        )
+      : await capitalFetch(
+          acct,
+          '/positions',
+          { method: 'POST', body: JSON.stringify(body) },
+          { isOrderCreate: true, intentId, epic: params.epic, requireClaimedIntent: true }
+        );
   } catch (fetchErr: any) {
     const errMsg = fetchErr?.message || String(fetchErr);
     if (errMsg.includes('SIGKILL_SIMULATED')) {
@@ -6010,7 +6621,7 @@ export async function brokerSubmitMarketOrder(params: {
       errMsg.includes('BROKER_NETWORK_TIMEOUT_RECONCILIATION_REQUIRED') ||
       errMsg.includes('AMBIGUOUS_BROKER_RESPONSE_RECONCILIATION_REQUIRED')
     ) {
-      if (origin === 'MANUAL') {
+      if (isManual) {
         return {
           status: 'REJECTED',
           dealId: '',
@@ -6025,7 +6636,8 @@ export async function brokerSubmitMarketOrder(params: {
         params.epic,
         params.direction,
         params.size,
-        preSnapshot
+        preSnapshot,
+        'AUTO'
       );
       if (diffResult.outcome === 'CONFIRMED' && diffResult.dealId) {
         addLog('WARN', acct.name, params.epic, `[DIFF-CONFIRMED] Reconciled ${params.direction} MARKET dealId=${diffResult.dealId} on Capital.com.`);
@@ -6044,9 +6656,11 @@ export async function brokerSubmitMarketOrder(params: {
       };
     }
 
-    const curIntent = await securityStore.getExecutionIntent(intentId);
+    const curIntent = isManual
+      ? await manualCapitalExecutionService.getManualIntent(intentId)
+      : await securityStore.getExecutionIntent(intentId);
     if (curIntent && curIntent.status === 'SUBMISSION_IN_PROGRESS' && !curIntent.activeTransmissionId) {
-      await securityStore.updateExecutionIntentStatus(intentId, 'REJECTED', {
+      await updateIntent(intentId, 'REJECTED', {
         reconciliationNotes: `Pre-send guard aborted before fetch(): ${errMsg}`,
       });
     }
@@ -6060,7 +6674,7 @@ export async function brokerSubmitMarketOrder(params: {
   }
 
   if (posRes.timedOut || (typeof posRes.status === 'number' && posRes.status >= 500)) {
-    if (origin === 'MANUAL') {
+    if (isManual) {
       return {
         status: 'REJECTED',
         dealId: '',
@@ -6076,7 +6690,8 @@ export async function brokerSubmitMarketOrder(params: {
       params.epic,
       params.direction,
       params.size,
-      preSnapshot
+      preSnapshot,
+      'AUTO'
     );
     if (diffResult.outcome === 'CONFIRMED' && diffResult.dealId) {
       addLog('WARN', acct.name, params.epic, `[DIFF-CONFIRMED] Reconciled ${params.direction} MARKET dealId=${diffResult.dealId} on Capital.com.`);
@@ -6095,7 +6710,7 @@ export async function brokerSubmitMarketOrder(params: {
     };
   }
   if (posRes.authFailed) {
-    await securityStore.updateExecutionIntentStatus(intentId, 'REJECTED', {
+    await updateIntent(intentId, 'REJECTED', {
       reconciliationNotes: posRes.error || 'Session expired',
     });
     return { status: 'REJECTED', dealId: '', entryPrice: estPrice, category: 'EXPIRED_SESSION', reason: posRes.error || 'Session expired' };
@@ -6104,15 +6719,17 @@ export async function brokerSubmitMarketOrder(params: {
   const posData = posRes.data || {};
   if (posRes.ok && posData.dealReference) {
     const dealRef = String(posData.dealReference);
-    await securityStore.updateExecutionIntentStatus(intentId, 'SUBMISSION_IN_PROGRESS', {
+    await updateIntent(intentId, 'SUBMISSION_IN_PROGRESS', {
       brokerDealReference: dealRef,
     });
-    const confRes = await capitalFetch(acct, `/confirms/${dealRef}`, { method: 'GET' });
+    const confRes = isManual
+      ? await manualCapitalFetch(acct, `/confirms/${dealRef}`, { method: 'GET' }, { origin: 'MANUAL' })
+      : await capitalFetch(acct, `/confirms/${dealRef}`, { method: 'GET' });
     const confData = confRes.data;
     const dealStatus = String(confData?.dealStatus || '').toUpperCase();
     if (confRes.ok && confData && dealStatus === 'REJECTED') {
       const reason = confData.rejectReason || '';
-      await securityStore.updateExecutionIntentStatus(intentId, 'REJECTED', {
+      await updateIntent(intentId, 'REJECTED', {
         brokerDealReference: dealRef,
         reconciliationNotes: reason || 'REJECTED by Capital.com confirm',
       });
@@ -6136,7 +6753,7 @@ export async function brokerSubmitMarketOrder(params: {
       resolvedDealId !== dealRef;
 
     if (confirmAccepted) {
-      await securityStore.updateExecutionIntentStatus(intentId, 'CONFIRMED', {
+      await updateIntent(intentId, 'CONFIRMED', {
         brokerDealId: resolvedDealId,
         brokerDealReference: dealRef,
       });
@@ -6144,8 +6761,8 @@ export async function brokerSubmitMarketOrder(params: {
     }
 
     const confirmFailNotes = `/confirms/${dealRef} did not return authoritative ACCEPTED confirmation with distinct dealId (ok=${confRes.ok}, status=${confRes.status}, dealStatus=${dealStatus || 'NONE'}, dealId=${resolvedDealId || 'NONE'}).`;
-    if (origin === 'MANUAL') {
-      await securityStore.updateExecutionIntentStatus(intentId, 'UNKNOWN_RECONCILIATION_REQUIRED', {
+    if (isManual) {
+      await updateIntent(intentId, 'UNKNOWN_RECONCILIATION_REQUIRED', {
         brokerDealReference: dealRef,
         reconciliationStatus: 'MANUAL_REVIEW_REQUIRED',
         reconciliationNotes: confirmFailNotes,
@@ -6165,7 +6782,8 @@ export async function brokerSubmitMarketOrder(params: {
       params.epic,
       params.direction,
       params.size,
-      preSnapshot
+      preSnapshot,
+      'AUTO'
     );
     if (diffResult.outcome === 'CONFIRMED' && diffResult.dealId) {
       return {
@@ -6184,7 +6802,7 @@ export async function brokerSubmitMarketOrder(params: {
   }
 
   const reason = posRes.error || posData?.errorCode || JSON.stringify(posData);
-  await securityStore.updateExecutionIntentStatus(intentId, 'REJECTED', {
+  await updateIntent(intentId, 'REJECTED', {
     reconciliationNotes: reason,
   });
   return {
@@ -6200,7 +6818,15 @@ export async function brokerCancelWorkingOrder(
   epic: SymbolEpic,
   dealId: string,
   intentId?: string,
-  meta?: { origin?: 'AUTO' | 'MANUAL'; leg?: 'LEG1' | 'LEG2' | 'MANUAL'; direction?: 'BUY' | 'SELL'; waveId?: string | null }
+  meta?: {
+    origin?: 'AUTO' | 'MANUAL';
+    leg?: 'LEG1' | 'LEG2' | 'MANUAL';
+    direction?: 'BUY' | 'SELL';
+    waveId?: string | null;
+    explicitUserConfirmation?: boolean;
+    serverGrant?: ServerManualExecutionGrant;
+    riskReducingAction?: boolean;
+  }
 ): Promise<boolean> {
   if (!dealId) return true;
   if (activeTestBrokerAdapter) {
@@ -6214,41 +6840,111 @@ export async function brokerCancelWorkingOrder(
   }
   if (!portfolios.length) return true;
   const acct = portfolios[0];
-  const boundaryCheck = await verifyExecutionLeaseAtBoundary(epic, 'CANCEL_WORKING_ORDER');
-  if (!boundaryCheck.ok) {
-    addLog('ERROR', 'Fencing-Boundary', epic, `[BOUNDARY_BLOCKED] ${boundaryCheck.reason}`);
-    return false;
+  const origin = meta?.origin || 'AUTO';
+  const isManual = origin === 'MANUAL';
+
+  if (!isManual) {
+    const boundaryCheck = await verifyExecutionLeaseAtBoundary(epic, 'CANCEL_WORKING_ORDER');
+    if (!boundaryCheck.ok) {
+      addLog('ERROR', 'Fencing-Boundary', epic, `[BOUNDARY_BLOCKED] ${boundaryCheck.reason}`);
+      return false;
+    }
+  } else {
+    // Working-order cancellation reduces pending exposure; permitted even when Emergency Stop is active for authenticated operators.
+    if (meta?.explicitUserConfirmation !== true) {
+      return false;
+    }
+    if (!(await shouldAllowPreviewInMemoryFallback()) && !isValidServerManualGrant(meta?.serverGrant)) {
+      addLog('ERROR', 'Manual-Guard', epic, `[MANUAL_SERVER_AUTHORIZATION_REQUIRED] Cancel refused without server grant.`);
+      return false;
+    }
+    const manualSess = await manualCapitalExecutionService.ensureManualLiveSession(acct, false);
+    if (!manualSess.ok) {
+      addLog('ERROR', 'Manual-Session', epic, `[MANUAL_CANCEL_SESSION_FAILED] ${manualSess.reason}`);
+      return false;
+    }
   }
 
   const ws = waveStates[epic];
   const effIntentId = intentId || `intent-cancel-${epic}-${ws?.waveId || 'nowave'}-${dealId}`;
   const effDir = meta?.direction || ws?.direction || 'BUY';
-  const prep = await ensurePreDispatchIntentAndSnapshot({
-    acct,
-    epic,
-    intentId: effIntentId,
-    origin: meta?.origin || 'AUTO',
-    leg: meta?.leg || 'LEG1',
-    direction: effDir,
-    waveId: meta?.waveId || ws?.waveId || 'cancel',
-    intendedPrice: 0,
-    intendedSize: 0,
-    intendedOrderType: 'CANCEL',
-    targetDealId: dealId,
-  });
+  const prep = isManual
+    ? await manualCapitalExecutionService.ensurePreDispatchIntentAndSnapshot({
+        acct,
+        epic,
+        intentId: effIntentId,
+        origin: 'MANUAL',
+        leg: 'MANUAL',
+        direction: effDir,
+        waveId: 'manual',
+        intendedPrice: 0,
+        intendedSize: 0,
+        intendedOrderType: 'CANCEL',
+        targetDealId: dealId,
+      })
+    : await ensurePreDispatchIntentAndSnapshot({
+        acct,
+        epic,
+        intentId: effIntentId,
+        origin: 'AUTO',
+        leg: meta?.leg || 'LEG1',
+        direction: effDir,
+        waveId: meta?.waveId || ws?.waveId || 'cancel',
+        intendedPrice: 0,
+        intendedSize: 0,
+        intendedOrderType: 'CANCEL',
+        targetDealId: dealId,
+      });
   if (!prep.ok) {
     addLog('ERROR', 'Cancel-Guard', epic, `[CANCEL_ABORTED_BEFORE_SEND] ${prep.reason}`);
     return false;
   }
 
+  // Verify pre-snapshot does not show this dealId as a filled position (cancel endpoint must only cancel working orders)
+  const misroutedPos = prep.preSnapshot.items.find(i => i.dealId === dealId && i.kind === 'POSITION');
+  if (misroutedPos) {
+    const errMsg = `CANCEL_TARGET_IS_FILLED_POSITION: ${dealId} is an open position, not a working order.`;
+    addLog('ERROR', 'Cancel-Guard', epic, errMsg);
+    if (isManual) {
+      await manualCapitalExecutionService.updateManualIntentStatus(effIntentId, 'REJECTED', { reconciliationNotes: errMsg });
+    } else {
+      await securityStore.updateExecutionIntentStatus(effIntentId, 'REJECTED', { reconciliationNotes: errMsg });
+    }
+    return false;
+  }
+
+  const updateIntent = (
+    id: string,
+    status: ExecutionIntentStatus,
+    metadata?: Partial<ExecutionIntentRecord>
+  ) =>
+    isManual
+      ? manualCapitalExecutionService.updateManualIntentStatus(id, status, metadata)
+      : securityStore.updateExecutionIntentStatus(id, status, metadata);
+
   let res: CapitalFetchResult;
   try {
-    res = await capitalFetch(
-      acct,
-      `/workingorders/${dealId}`,
-      { method: 'DELETE' },
-      { intentId: effIntentId, epic, requireClaimedIntent: true }
-    );
+    res = isManual
+      ? await manualCapitalFetch(
+          acct,
+          `/workingorders/${dealId}`,
+          { method: 'DELETE' },
+          {
+            origin: 'MANUAL',
+            explicitUserConfirmation: true,
+            serverGrant: meta?.serverGrant,
+            riskReducingAction: true,
+            intentId: effIntentId,
+            epic,
+            requireClaimedIntent: true,
+          }
+        )
+      : await capitalFetch(
+          acct,
+          `/workingorders/${dealId}`,
+          { method: 'DELETE' },
+          { intentId: effIntentId, epic, requireClaimedIntent: true }
+        );
   } catch (err: any) {
     const errMsg = err?.message || String(err);
     if (errMsg.includes('SIGKILL_SIMULATED')) throw err;
@@ -6256,7 +6952,15 @@ export async function brokerCancelWorkingOrder(
       errMsg.includes('BROKER_NETWORK_TIMEOUT_RECONCILIATION_REQUIRED') ||
       errMsg.includes('AMBIGUOUS_BROKER_RESPONSE_RECONCILIATION_REQUIRED')
     ) {
-      const diffRes = await reconcileIntentByDiff(acct, effIntentId, epic, effDir, 0, prep.preSnapshot);
+      const diffRes = await reconcileIntentByDiff(
+        acct,
+        effIntentId,
+        epic,
+        effDir,
+        0,
+        prep.preSnapshot,
+        isManual ? 'MANUAL' : 'AUTO'
+      );
       if (diffRes.outcome === 'CONFIRMED') {
         markDealClosed(dealId);
         positions = positions.filter(p => p.id !== dealId && p.dealId !== dealId);
@@ -6264,15 +6968,25 @@ export async function brokerCancelWorkingOrder(
       }
       return false;
     }
-    const cur = await securityStore.getExecutionIntent(effIntentId);
+    const cur = isManual
+      ? await manualCapitalExecutionService.getManualIntent(effIntentId)
+      : await securityStore.getExecutionIntent(effIntentId);
     if (cur && cur.status === 'SUBMISSION_IN_PROGRESS' && !cur.activeTransmissionId) {
-      await securityStore.updateExecutionIntentStatus(effIntentId, 'REJECTED', { reconciliationNotes: errMsg });
+      await updateIntent(effIntentId, 'REJECTED', { reconciliationNotes: errMsg });
     }
     return false;
   }
 
   if (res.timedOut || (typeof res.status === 'number' && res.status >= 500)) {
-    const diffRes = await reconcileIntentByDiff(acct, effIntentId, epic, effDir, 0, prep.preSnapshot);
+    const diffRes = await reconcileIntentByDiff(
+      acct,
+      effIntentId,
+      epic,
+      effDir,
+      0,
+      prep.preSnapshot,
+      isManual ? 'MANUAL' : 'AUTO'
+    );
     if (diffRes.outcome === 'CONFIRMED') {
       markDealClosed(dealId);
       positions = positions.filter(p => p.id !== dealId && p.dealId !== dealId);
@@ -6281,7 +6995,7 @@ export async function brokerCancelWorkingOrder(
     return false;
   }
   if (res.authFailed) {
-    await securityStore.updateExecutionIntentStatus(effIntentId, 'REJECTED', {
+    await updateIntent(effIntentId, 'REJECTED', {
       reconciliationNotes: res.error || 'Capital.com session expired during cancel',
     });
     return false;
@@ -6289,13 +7003,15 @@ export async function brokerCancelWorkingOrder(
 
   if (res.status === 404) {
     // Verify via broker GET /workingorders before assuming already cancelled
-    const checkRes = await capitalFetch(acct, '/workingorders', { method: 'GET' }).catch(() => null);
+    const checkRes = isManual
+      ? await manualCapitalFetch(acct, '/workingorders', { method: 'GET' }, { origin: 'MANUAL' }).catch(() => null)
+      : await capitalFetch(acct, '/workingorders', { method: 'GET' }).catch(() => null);
     if (checkRes && checkRes.ok && checkRes.data && Array.isArray(checkRes.data.workingOrders)) {
       const stillWorking = checkRes.data.workingOrders.some(
         (x: any) => x?.workingOrderData?.dealId === dealId || x?.dealId === dealId
       );
       if (!stillWorking) {
-        await securityStore.updateExecutionIntentStatus(effIntentId, 'CONFIRMED', {
+        await updateIntent(effIntentId, 'CONFIRMED', {
           brokerDealId: dealId,
           reconciliationNotes: 'DELETE returned 404 and GET /workingorders confirmed order absence.',
         });
@@ -6303,12 +7019,12 @@ export async function brokerCancelWorkingOrder(
         positions = positions.filter(p => p.id !== dealId && p.dealId !== dealId);
         return true;
       }
-      await securityStore.updateExecutionIntentStatus(effIntentId, 'REJECTED', {
+      await updateIntent(effIntentId, 'REJECTED', {
         reconciliationNotes: `DELETE returned 404 yet GET /workingorders still lists ${dealId}.`,
       });
       return false;
     }
-    await securityStore.updateExecutionIntentStatus(effIntentId, 'UNKNOWN_RECONCILIATION_REQUIRED', {
+    await updateIntent(effIntentId, 'UNKNOWN_RECONCILIATION_REQUIRED', {
       reconciliationStatus: 'MANUAL_REVIEW_REQUIRED',
       reconciliationNotes: `DELETE returned 404 and broker GET /workingorders verification failed.`,
     });
@@ -6317,13 +7033,15 @@ export async function brokerCancelWorkingOrder(
 
   const dealRef = res.data?.dealReference ? String(res.data.dealReference) : undefined;
   if (res.ok && dealRef) {
-    await securityStore.updateExecutionIntentStatus(effIntentId, 'SUBMISSION_IN_PROGRESS', {
+    await updateIntent(effIntentId, 'SUBMISSION_IN_PROGRESS', {
       brokerDealReference: dealRef,
     });
-    const conf = await capitalFetch(acct, `/confirms/${dealRef}`, { method: 'GET' });
+    const conf = isManual
+      ? await manualCapitalFetch(acct, `/confirms/${dealRef}`, { method: 'GET' }, { origin: 'MANUAL' })
+      : await capitalFetch(acct, `/confirms/${dealRef}`, { method: 'GET' });
     const confStatus = String(conf.data?.dealStatus || '').toUpperCase();
     if (conf.ok && confStatus === 'REJECTED') {
-      await securityStore.updateExecutionIntentStatus(effIntentId, 'REJECTED', {
+      await updateIntent(effIntentId, 'REJECTED', {
         brokerDealReference: dealRef,
         reconciliationNotes: conf.data.rejectReason || 'Cancel rejected by Capital.com confirm',
       });
@@ -6335,7 +7053,7 @@ export async function brokerCancelWorkingOrder(
       conf.data &&
       ['ACCEPTED', 'OPEN', 'DELETED', 'MODIFIED'].includes(confStatus)
     ) {
-      await securityStore.updateExecutionIntentStatus(effIntentId, 'CONFIRMED', {
+      await updateIntent(effIntentId, 'CONFIRMED', {
         brokerDealId: dealId,
         brokerDealReference: dealRef,
       });
@@ -6343,7 +7061,15 @@ export async function brokerCancelWorkingOrder(
       positions = positions.filter(p => p.id !== dealId && p.dealId !== dealId);
       return true;
     }
-    const diffRes = await reconcileIntentByDiff(acct, effIntentId, epic, effDir, 0, prep.preSnapshot);
+    const diffRes = await reconcileIntentByDiff(
+      acct,
+      effIntentId,
+      epic,
+      effDir,
+      0,
+      prep.preSnapshot,
+      isManual ? 'MANUAL' : 'AUTO'
+    );
     if (diffRes.outcome === 'CONFIRMED') {
       markDealClosed(dealId);
       positions = positions.filter(p => p.id !== dealId && p.dealId !== dealId);
@@ -6353,7 +7079,15 @@ export async function brokerCancelWorkingOrder(
   }
 
   if (res.ok) {
-    const diffRes = await reconcileIntentByDiff(acct, effIntentId, epic, effDir, 0, prep.preSnapshot);
+    const diffRes = await reconcileIntentByDiff(
+      acct,
+      effIntentId,
+      epic,
+      effDir,
+      0,
+      prep.preSnapshot,
+      isManual ? 'MANUAL' : 'AUTO'
+    );
     if (diffRes.outcome === 'CONFIRMED') {
       markDealClosed(dealId);
       positions = positions.filter(p => p.id !== dealId && p.dealId !== dealId);
@@ -6362,7 +7096,7 @@ export async function brokerCancelWorkingOrder(
     return false;
   }
 
-  await securityStore.updateExecutionIntentStatus(effIntentId, 'REJECTED', {
+  await updateIntent(effIntentId, 'REJECTED', {
     reconciliationNotes: res.error || `HTTP ${res.status}`,
   });
   return false;
@@ -6372,7 +7106,15 @@ export async function brokerClosePosition(
   epic: SymbolEpic,
   dealId: string,
   intentId?: string,
-  meta?: { origin?: 'AUTO' | 'MANUAL'; leg?: 'LEG1' | 'LEG2' | 'MANUAL'; direction?: 'BUY' | 'SELL'; waveId?: string | null }
+  meta?: {
+    origin?: 'AUTO' | 'MANUAL';
+    leg?: 'LEG1' | 'LEG2' | 'MANUAL';
+    direction?: 'BUY' | 'SELL';
+    waveId?: string | null;
+    explicitUserConfirmation?: boolean;
+    serverGrant?: ServerManualExecutionGrant;
+    riskReducingAction?: boolean;
+  }
 ): Promise<boolean> {
   if (!dealId) return true;
   if (activeTestBrokerAdapter) {
@@ -6386,41 +7128,115 @@ export async function brokerClosePosition(
   }
   if (!portfolios.length) return true;
   const acct = portfolios[0];
-  const boundaryCheck = await verifyExecutionLeaseAtBoundary(epic, 'CLOSE_POSITION');
-  if (!boundaryCheck.ok) {
-    addLog('ERROR', 'Fencing-Boundary', epic, `[BOUNDARY_BLOCKED] ${boundaryCheck.reason}`);
-    return false;
+  const origin = meta?.origin || 'AUTO';
+  const isManual = origin === 'MANUAL';
+
+  if (!isManual) {
+    const boundaryCheck = await verifyExecutionLeaseAtBoundary(epic, 'CLOSE_POSITION');
+    if (!boundaryCheck.ok) {
+      addLog('ERROR', 'Fencing-Boundary', epic, `[BOUNDARY_BLOCKED] ${boundaryCheck.reason}`);
+      return false;
+    }
+  } else {
+    // Closing an existing open position is explicitly risk-reducing and MUST remain permitted during Emergency Stop
+    // for authenticated operators; only DELETE /positions/{dealId} is used so it can never reverse or add exposure.
+    if (meta?.explicitUserConfirmation !== true) {
+      return false;
+    }
+    if (!(await shouldAllowPreviewInMemoryFallback()) && !isValidServerManualGrant(meta?.serverGrant)) {
+      addLog('ERROR', 'Manual-Guard', epic, `[MANUAL_SERVER_AUTHORIZATION_REQUIRED] Close refused without server grant.`);
+      return false;
+    }
+    const manualSess = await manualCapitalExecutionService.ensureManualLiveSession(acct, false);
+    if (!manualSess.ok) {
+      addLog('ERROR', 'Manual-Session', epic, `[MANUAL_CLOSE_SESSION_FAILED] ${manualSess.reason}`);
+      return false;
+    }
   }
 
   const ws = waveStates[epic];
   const effIntentId = intentId || `intent-close-${epic}-${ws?.waveId || 'nowave'}-${dealId}`;
   const effDir = meta?.direction || ws?.direction || 'BUY';
-  const prep = await ensurePreDispatchIntentAndSnapshot({
-    acct,
-    epic,
-    intentId: effIntentId,
-    origin: meta?.origin || 'AUTO',
-    leg: meta?.leg || 'LEG1',
-    direction: effDir,
-    waveId: meta?.waveId || ws?.waveId || 'close',
-    intendedPrice: 0,
-    intendedSize: 0,
-    intendedOrderType: 'CLOSE',
-    targetDealId: dealId,
-  });
+  const prep = isManual
+    ? await manualCapitalExecutionService.ensurePreDispatchIntentAndSnapshot({
+        acct,
+        epic,
+        intentId: effIntentId,
+        origin: 'MANUAL',
+        leg: 'MANUAL',
+        direction: effDir,
+        waveId: 'manual',
+        intendedPrice: 0,
+        intendedSize: 0,
+        intendedOrderType: 'CLOSE',
+        targetDealId: dealId,
+      })
+    : await ensurePreDispatchIntentAndSnapshot({
+        acct,
+        epic,
+        intentId: effIntentId,
+        origin: 'AUTO',
+        leg: meta?.leg || 'LEG1',
+        direction: effDir,
+        waveId: meta?.waveId || ws?.waveId || 'close',
+        intendedPrice: 0,
+        intendedSize: 0,
+        intendedOrderType: 'CLOSE',
+        targetDealId: dealId,
+      });
   if (!prep.ok) {
     addLog('ERROR', 'Close-Guard', epic, `[CLOSE_ABORTED_BEFORE_SEND] ${prep.reason}`);
     return false;
   }
 
+  const updateIntent = (
+    id: string,
+    status: ExecutionIntentStatus,
+    metadata?: Partial<ExecutionIntentRecord>
+  ) =>
+    isManual
+      ? manualCapitalExecutionService.updateManualIntentStatus(id, status, metadata)
+      : securityStore.updateExecutionIntentStatus(id, status, metadata);
+
+  // Safeguard: ensure dealId is not a working order and does not conflict on direction if present in broker snapshot.
+  const wrongKind = prep.preSnapshot.items.find(i => i.dealId === dealId && i.kind === 'WORKING_ORDER');
+  if (wrongKind) {
+    const errMsg = `CLOSE_TARGET_IS_WORKING_ORDER: ${dealId} is a working order, refusing DELETE /positions.`;
+    addLog('ERROR', 'Close-Guard', epic, errMsg);
+    await updateIntent(effIntentId, 'REJECTED', { reconciliationNotes: errMsg });
+    return false;
+  }
+  const snapPos = prep.preSnapshot.items.find(i => i.dealId === dealId && i.kind === 'POSITION');
+  if (snapPos && meta?.direction && snapPos.direction !== meta.direction) {
+    const errMsg = `CLOSE_DIRECTION_MISMATCH_BLOCKED: Snapshot shows ${snapPos.direction} for ${dealId}, expected ${meta.direction}.`;
+    addLog('ERROR', 'Close-Guard', epic, errMsg);
+    await updateIntent(effIntentId, 'REJECTED', { reconciliationNotes: errMsg });
+    return false;
+  }
+
   let res: CapitalFetchResult;
   try {
-    res = await capitalFetch(
-      acct,
-      `/positions/${dealId}`,
-      { method: 'DELETE' },
-      { intentId: effIntentId, epic, requireClaimedIntent: true }
-    );
+    res = isManual
+      ? await manualCapitalFetch(
+          acct,
+          `/positions/${dealId}`,
+          { method: 'DELETE' },
+          {
+            origin: 'MANUAL',
+            explicitUserConfirmation: true,
+            serverGrant: meta?.serverGrant,
+            riskReducingAction: true,
+            intentId: effIntentId,
+            epic,
+            requireClaimedIntent: true,
+          }
+        )
+      : await capitalFetch(
+          acct,
+          `/positions/${dealId}`,
+          { method: 'DELETE' },
+          { intentId: effIntentId, epic, requireClaimedIntent: true }
+        );
   } catch (err: any) {
     const errMsg = err?.message || String(err);
     if (errMsg.includes('SIGKILL_SIMULATED')) throw err;
@@ -6428,7 +7244,15 @@ export async function brokerClosePosition(
       errMsg.includes('BROKER_NETWORK_TIMEOUT_RECONCILIATION_REQUIRED') ||
       errMsg.includes('AMBIGUOUS_BROKER_RESPONSE_RECONCILIATION_REQUIRED')
     ) {
-      const diffRes = await reconcileIntentByDiff(acct, effIntentId, epic, effDir, 0, prep.preSnapshot);
+      const diffRes = await reconcileIntentByDiff(
+        acct,
+        effIntentId,
+        epic,
+        effDir,
+        0,
+        prep.preSnapshot,
+        isManual ? 'MANUAL' : 'AUTO'
+      );
       if (diffRes.outcome === 'CONFIRMED') {
         markDealClosed(dealId);
         positions = positions.filter(p => p.id !== dealId && p.dealId !== dealId);
@@ -6436,15 +7260,25 @@ export async function brokerClosePosition(
       }
       return false;
     }
-    const cur = await securityStore.getExecutionIntent(effIntentId);
+    const cur = isManual
+      ? await manualCapitalExecutionService.getManualIntent(effIntentId)
+      : await securityStore.getExecutionIntent(effIntentId);
     if (cur && cur.status === 'SUBMISSION_IN_PROGRESS' && !cur.activeTransmissionId) {
-      await securityStore.updateExecutionIntentStatus(effIntentId, 'REJECTED', { reconciliationNotes: errMsg });
+      await updateIntent(effIntentId, 'REJECTED', { reconciliationNotes: errMsg });
     }
     return false;
   }
 
   if (res.timedOut || (typeof res.status === 'number' && res.status >= 500)) {
-    const diffRes = await reconcileIntentByDiff(acct, effIntentId, epic, effDir, 0, prep.preSnapshot);
+    const diffRes = await reconcileIntentByDiff(
+      acct,
+      effIntentId,
+      epic,
+      effDir,
+      0,
+      prep.preSnapshot,
+      isManual ? 'MANUAL' : 'AUTO'
+    );
     if (diffRes.outcome === 'CONFIRMED') {
       markDealClosed(dealId);
       positions = positions.filter(p => p.id !== dealId && p.dealId !== dealId);
@@ -6453,7 +7287,7 @@ export async function brokerClosePosition(
     return false;
   }
   if (res.authFailed) {
-    await securityStore.updateExecutionIntentStatus(effIntentId, 'REJECTED', {
+    await updateIntent(effIntentId, 'REJECTED', {
       reconciliationNotes: res.error || 'Capital.com session expired during close',
     });
     return false;
@@ -6461,13 +7295,15 @@ export async function brokerClosePosition(
 
   if (res.status === 404) {
     // Verify via broker GET /positions before assuming already closed
-    const checkRes = await capitalFetch(acct, '/positions', { method: 'GET' }).catch(() => null);
+    const checkRes = isManual
+      ? await manualCapitalFetch(acct, '/positions', { method: 'GET' }, { origin: 'MANUAL' }).catch(() => null)
+      : await capitalFetch(acct, '/positions', { method: 'GET' }).catch(() => null);
     if (checkRes && checkRes.ok && checkRes.data && Array.isArray(checkRes.data.positions)) {
       const stillOpen = checkRes.data.positions.some(
         (x: any) => x?.position?.dealId === dealId || x?.dealId === dealId
       );
       if (!stillOpen) {
-        await securityStore.updateExecutionIntentStatus(effIntentId, 'CONFIRMED', {
+        await updateIntent(effIntentId, 'CONFIRMED', {
           brokerDealId: dealId,
           reconciliationNotes: 'DELETE returned 404 and GET /positions confirmed position absence.',
         });
@@ -6475,12 +7311,12 @@ export async function brokerClosePosition(
         positions = positions.filter(p => p.id !== dealId && p.dealId !== dealId);
         return true;
       }
-      await securityStore.updateExecutionIntentStatus(effIntentId, 'REJECTED', {
+      await updateIntent(effIntentId, 'REJECTED', {
         reconciliationNotes: `DELETE returned 404 yet GET /positions still lists ${dealId}.`,
       });
       return false;
     }
-    await securityStore.updateExecutionIntentStatus(effIntentId, 'UNKNOWN_RECONCILIATION_REQUIRED', {
+    await updateIntent(effIntentId, 'UNKNOWN_RECONCILIATION_REQUIRED', {
       reconciliationStatus: 'MANUAL_REVIEW_REQUIRED',
       reconciliationNotes: `DELETE returned 404 and broker GET /positions verification failed.`,
     });
@@ -6489,13 +7325,15 @@ export async function brokerClosePosition(
 
   const dealRef = res.data?.dealReference ? String(res.data.dealReference) : undefined;
   if (res.ok && dealRef) {
-    await securityStore.updateExecutionIntentStatus(effIntentId, 'SUBMISSION_IN_PROGRESS', {
+    await updateIntent(effIntentId, 'SUBMISSION_IN_PROGRESS', {
       brokerDealReference: dealRef,
     });
-    const conf = await capitalFetch(acct, `/confirms/${dealRef}`, { method: 'GET' });
+    const conf = isManual
+      ? await manualCapitalFetch(acct, `/confirms/${dealRef}`, { method: 'GET' }, { origin: 'MANUAL' })
+      : await capitalFetch(acct, `/confirms/${dealRef}`, { method: 'GET' });
     const confStatus = String(conf.data?.dealStatus || '').toUpperCase();
     if (conf.ok && confStatus === 'REJECTED') {
-      await securityStore.updateExecutionIntentStatus(effIntentId, 'REJECTED', {
+      await updateIntent(effIntentId, 'REJECTED', {
         brokerDealReference: dealRef,
         reconciliationNotes: conf.data.rejectReason || 'Close rejected by Capital.com confirm',
       });
@@ -6507,7 +7345,7 @@ export async function brokerClosePosition(
       conf.data &&
       ['ACCEPTED', 'OPEN', 'DELETED', 'MODIFIED'].includes(confStatus)
     ) {
-      await securityStore.updateExecutionIntentStatus(effIntentId, 'CONFIRMED', {
+      await updateIntent(effIntentId, 'CONFIRMED', {
         brokerDealId: dealId,
         brokerDealReference: dealRef,
       });
@@ -6515,7 +7353,15 @@ export async function brokerClosePosition(
       positions = positions.filter(p => p.id !== dealId && p.dealId !== dealId);
       return true;
     }
-    const diffRes = await reconcileIntentByDiff(acct, effIntentId, epic, effDir, 0, prep.preSnapshot);
+    const diffRes = await reconcileIntentByDiff(
+      acct,
+      effIntentId,
+      epic,
+      effDir,
+      0,
+      prep.preSnapshot,
+      isManual ? 'MANUAL' : 'AUTO'
+    );
     if (diffRes.outcome === 'CONFIRMED') {
       markDealClosed(dealId);
       positions = positions.filter(p => p.id !== dealId && p.dealId !== dealId);
@@ -6525,7 +7371,15 @@ export async function brokerClosePosition(
   }
 
   if (res.ok) {
-    const diffRes = await reconcileIntentByDiff(acct, effIntentId, epic, effDir, 0, prep.preSnapshot);
+    const diffRes = await reconcileIntentByDiff(
+      acct,
+      effIntentId,
+      epic,
+      effDir,
+      0,
+      prep.preSnapshot,
+      isManual ? 'MANUAL' : 'AUTO'
+    );
     if (diffRes.outcome === 'CONFIRMED') {
       markDealClosed(dealId);
       positions = positions.filter(p => p.id !== dealId && p.dealId !== dealId);
@@ -6534,7 +7388,7 @@ export async function brokerClosePosition(
     return false;
   }
 
-  await securityStore.updateExecutionIntentStatus(effIntentId, 'REJECTED', {
+  await updateIntent(effIntentId, 'REJECTED', {
     reconciliationNotes: res.error || `HTTP ${res.status}`,
   });
   return false;
@@ -9848,6 +10702,9 @@ export async function syncCapitalBrokerState(): Promise<boolean> {
               sl: attachSl,
               tp: attachTp,
               intentId: `intent-contingent-mod-${p.dealId}`,
+              explicitUserConfirmation: true,
+              serverGrant: mintInternalContingentProtectionGrant(appEpic, p.dealId),
+              riskReducingModify: true,
             });
             if (attachRes.ok) {
               brokerStop = attachSl;
@@ -11061,9 +11918,1115 @@ export function stopReadOnlyMarketDataLoop(): void {
   readOnlyCapitalMarketDataService.stopLoop();
 }
 
+// ============================================================================
+// INDEPENDENT MANUAL CAPITAL.COM EXECUTION SERVICE & TRANSPORT
+// Strictly independent of autonomous AUTO mode, ENABLE_TRADING_WORKER, worker lease,
+// globalPaused, and readOnlyCapitalFetch().
+// Enforces: emergencyStop === false, explicitUserConfirmation === true,
+// Capital.com LIVE session & non-DEMO account verification, and /confirms verification.
+// ============================================================================
+
+let manualTransportAllowedCount = 0;
+let manualTransportBlockedCount = 0;
+
+export function getManualTransportAuditStats() {
+  return {
+    allowedRequests: manualTransportAllowedCount,
+    blockedRequests: manualTransportBlockedCount,
+    verifiedLiveAccountIds: Array.from(verifiedLiveCapitalAccountIds),
+  };
+}
+
+export function resetManualTransportAuditStatsForTest(): void {
+  manualTransportAllowedCount = 0;
+  manualTransportBlockedCount = 0;
+}
+
+export interface ManualCapitalFetchOptions {
+  origin: 'MANUAL';
+  explicitUserConfirmation?: boolean;
+  serverGrant?: ServerManualExecutionGrant;
+  riskReducingAction?: boolean;
+  riskReducingModify?: boolean;
+  isOrderCreate?: boolean;
+  skipAuthRetry?: boolean;
+  intentId?: string;
+  epic?: SymbolEpic;
+  requireClaimedIntent?: boolean;
+  timeoutMs?: number;
+}
+
+export async function manualCapitalFetch(
+  acct: LivePortfolio,
+  endpoint: string,
+  init: RequestInit = {},
+  options: ManualCapitalFetchOptions
+): Promise<CapitalFetchResult> {
+  const base = 'https://api-capital.backend-capital.com/api/v1';
+  const method = (init.method || 'GET').toUpperCase();
+  const normalizedEndpoint = String(endpoint || '').trim();
+
+  if (!options || options.origin !== 'MANUAL') {
+    manualTransportBlockedCount++;
+    throw new Error(
+      `MANUAL_TRANSPORT_BLOCKED: manualCapitalFetch requires origin === 'MANUAL' (got ${String((options as any)?.origin)}).`
+    );
+  }
+
+  // Strict allowlist for manual service endpoints
+  const isPostSession = method === 'POST' && normalizedEndpoint === '/session';
+  const isPutSession = method === 'PUT' && normalizedEndpoint === '/session';
+  const isGetAccounts = method === 'GET' && normalizedEndpoint === '/accounts';
+  const isGetMarkets = method === 'GET' && /^\/markets(\?.*)?$/.test(normalizedEndpoint);
+  const isGetPositions = method === 'GET' && /^\/positions(\?.*)?$/.test(normalizedEndpoint);
+  const isGetWorkingOrders = method === 'GET' && /^\/workingorders(\?.*)?$/.test(normalizedEndpoint);
+  const isGetConfirm = method === 'GET' && /^\/confirms\/[A-Za-z0-9_.-]+(\?.*)?$/.test(normalizedEndpoint);
+  const isGetActivity = method === 'GET' && /^\/history\/activity(\?.*)?$/.test(normalizedEndpoint);
+  const isPostPosition = method === 'POST' && normalizedEndpoint === '/positions';
+  const isPostWorkingOrder = method === 'POST' && normalizedEndpoint === '/workingorders';
+  const isPutPosition = method === 'PUT' && /^\/positions\/[A-Za-z0-9_.-]+$/.test(normalizedEndpoint);
+  const isPutWorkingOrder = method === 'PUT' && /^\/workingorders\/[A-Za-z0-9_.-]+$/.test(normalizedEndpoint);
+  const isDeletePosition = method === 'DELETE' && /^\/positions\/[A-Za-z0-9_.-]+$/.test(normalizedEndpoint);
+  const isDeleteWorkingOrder = method === 'DELETE' && /^\/workingorders\/[A-Za-z0-9_.-]+$/.test(normalizedEndpoint);
+
+  const allowed =
+    isPostSession ||
+    isPutSession ||
+    isGetAccounts ||
+    isGetMarkets ||
+    isGetPositions ||
+    isGetWorkingOrders ||
+    isGetConfirm ||
+    isGetActivity ||
+    isPostPosition ||
+    isPostWorkingOrder ||
+    isPutPosition ||
+    isPutWorkingOrder ||
+    isDeletePosition ||
+    isDeleteWorkingOrder;
+
+  if (!allowed) {
+    manualTransportBlockedCount++;
+    throw new Error(
+      `MANUAL_TRANSPORT_BLOCKED: Operation ${method} ${normalizedEndpoint} is outside the ManualCapitalExecutionService allowlist.`
+    );
+  }
+
+  if (isPutSession) {
+    let targetAccountId = '';
+    try {
+      const parsedBody = typeof init.body === 'string' ? JSON.parse(init.body) : {};
+      targetAccountId = String(parsedBody?.accountId || '').trim();
+    } catch {
+      targetAccountId = '';
+    }
+    if (!targetAccountId || !verifiedLiveCapitalAccountIds.has(targetAccountId)) {
+      manualTransportBlockedCount++;
+      throw new Error(
+        `MANUAL_TRANSPORT_BLOCKED: PUT /session is permitted exclusively for a verified LIVE account context (rejected accountId=${targetAccountId || 'empty'}).`
+      );
+    }
+  }
+
+  const isMutatingOrderRequest =
+    ['POST', 'PUT', 'DELETE', 'PATCH'].includes(method) && normalizedEndpoint !== '/session';
+  const reqTimeoutMs = Math.min(options.timeoutMs ?? (isMutatingOrderRequest ? 8000 : 10000), 12000);
+
+  if (isMutatingOrderRequest) {
+    if (isShuttingDown) {
+      throw new Error('WORKER_SHUTTING_DOWN: Refusing manual order request during graceful shutdown.');
+    }
+    if (process.env.CANDIDATE_VERIFICATION_MODE === 'true') {
+      throw new Error(
+        'CANDIDATE_VERIFICATION_MODE_LOCKED: Candidate verification revisions are permanently prohibited from executing mutating broker requests.'
+      );
+    }
+    if ((isDeletePosition || isDeleteWorkingOrder) && init.body !== undefined && init.body !== null && String(init.body).trim() !== '') {
+      manualTransportBlockedCount++;
+      throw new Error(
+        'CLOSE_BODY_FORBIDDEN: DELETE /positions or /workingorders must never carry a request body.'
+      );
+    }
+    if (emergencyStop) {
+      const isRiskReducingClose = (isDeletePosition || isDeleteWorkingOrder) && options.riskReducingAction === true;
+      const isRiskReducingSlTighten = isPutPosition && options.riskReducingModify === true;
+      if (!isRiskReducingClose && !isRiskReducingSlTighten) {
+        throw new Error(
+          'MANUAL_EXECUTION_BLOCKED_EMERGENCY_STOP: Emergency stop is active. New exposure and non-risk-reducing modifications are blocked; only authorized position closes, working-order cancels, or SL tightening are permitted.'
+        );
+      }
+    }
+    if (options.explicitUserConfirmation !== true) {
+      manualTransportBlockedCount++;
+      throw new Error(
+        'MANUAL_CONFIRMATION_REQUIRED: Mutating manual broker request requires explicit user confirmation (explicitUserConfirmation: true).'
+      );
+    }
+    const allowPreviewFallback = await shouldAllowPreviewInMemoryFallback();
+    if (!allowPreviewFallback && !isValidServerManualGrant(options.serverGrant)) {
+      manualTransportBlockedCount++;
+      throw new Error(
+        'MANUAL_SERVER_AUTHORIZATION_REQUIRED: Production manual broker mutations require an authenticated server-minted execution grant (client origin/explicitUserConfirmation fields are insufficient).'
+      );
+    }
+    if (!acct.apiKey || !acct.cst || !acct.securityToken || !acct.connected) {
+      throw new Error(
+        'MANUAL_SESSION_UNAUTHENTICATED: Active Capital.com LIVE session required for manual execution.'
+      );
+    }
+    if (acct.accountId && !verifiedLiveCapitalAccountIds.has(String(acct.accountId))) {
+      throw new Error(
+        `MANUAL_UNVERIFIED_OR_DEMO_ACCOUNT: Account ${acct.accountId} is not a verified Capital.com LIVE account.`
+      );
+    }
+    if (!options.intentId || typeof options.intentId !== 'string' || !options.intentId.trim()) {
+      throw new Error(
+        `MISSING_DETERMINISTIC_INTENT_ID: Refusing manual mutating broker request (${method} ${normalizedEndpoint}) without intentId.`
+      );
+    }
+
+    const intentRecord = await manualCapitalExecutionService.getManualIntent(options.intentId);
+    if (intentRecord) {
+      if (
+        intentRecord.status === 'UNKNOWN_RECONCILIATION_REQUIRED' ||
+        intentRecord.status === 'NO_EVIDENCE_OF_EXECUTION' ||
+        intentRecord.status === 'MANUAL_REVIEW_REQUIRED' ||
+        intentRecord.status === 'BLOCKED_OPERATOR_REVIEW'
+      ) {
+        throw new Error(
+          `INTENT_BLOCKED_RECONCILIATION_REQUIRED: Manual intent ${options.intentId} requires reconciliation (${intentRecord.status}).`
+        );
+      }
+      if (intentRecord.status === 'CONFIRMED') {
+        throw new Error(
+          `INTENT_ALREADY_CONFIRMED: Manual intent ${options.intentId} already confirmed.`
+        );
+      }
+      if (intentRecord.status === 'REJECTED') {
+        throw new Error(
+          `INTENT_ALREADY_REJECTED: Manual intent ${options.intentId} already rejected.`
+        );
+      }
+    }
+
+    if (options.requireClaimedIntent) {
+      if (!intentRecord || intentRecord.status !== 'SUBMISSION_IN_PROGRESS') {
+        throw new Error(
+          `INTENT_NOT_CLAIMED_FOR_EXECUTION: Manual intent ${options.intentId} is not actively claimed (status=${intentRecord?.status || 'MISSING'}).`
+        );
+      }
+      if (!intentRecord.preDispatchSnapshot) {
+        throw new Error(
+          `PRE_DISPATCH_SNAPSHOT_MISSING: Refusing manual mutating broker request for intent ${options.intentId} without pre-dispatch snapshot.`
+        );
+      }
+    }
+  }
+
+  manualTransportAllowedCount++;
+
+  const doRequest = async (): Promise<{ res?: globalThis.Response; timedOut?: boolean; errMsg?: string }> => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), reqTimeoutMs);
+    try {
+      const headers: Record<string, string> = {
+        'X-CAP-API-KEY': acct.apiKey || '',
+        ...(acct.cst ? { CST: acct.cst } : {}),
+        ...(acct.securityToken ? { 'X-SECURITY-TOKEN': acct.securityToken } : {}),
+        ...(init.headers as Record<string, string> | undefined),
+      };
+      if (init.body && !headers['Content-Type']) {
+        headers['Content-Type'] = 'application/json';
+      }
+
+      if (mockTransportHook && process.env.NODE_ENV !== 'production') {
+        mockTransportRequestCounter++;
+        const mockRes = await mockTransportHook({
+          endpoint: normalizedEndpoint,
+          method,
+          body: init.body,
+          headers,
+        });
+        if (mockRes) {
+          const fakeResponse = {
+            ok: mockRes.ok,
+            status: mockRes.status,
+            json: async () => mockRes.data,
+            text: async () => (typeof mockRes.data === 'string' ? mockRes.data : JSON.stringify(mockRes.data)),
+            headers: new Headers(mockRes.headers || {}),
+          } as unknown as globalThis.Response;
+          return { res: fakeResponse };
+        }
+      }
+
+      mockTransportRequestCounter++;
+      const res = await fetch(`${base}${normalizedEndpoint}`, {
+        ...init,
+        method,
+        headers,
+        signal: controller.signal,
+      });
+      return { res };
+    } catch (err: any) {
+      if (err?.name === 'AbortError') {
+        return { timedOut: true, errMsg: `Timeout after ${reqTimeoutMs}ms on ${normalizedEndpoint}` };
+      }
+      return { errMsg: err?.message || 'Manual broker network failure' };
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  let attempt = await doRequest();
+  if (attempt.timedOut) {
+    if (isMutatingOrderRequest && options.intentId) {
+      await manualCapitalExecutionService.updateManualIntentStatus(
+        options.intentId,
+        'UNKNOWN_RECONCILIATION_REQUIRED',
+        {
+          reconciliationNotes: `Manual broker request timed out after ${reqTimeoutMs}ms on ${normalizedEndpoint}.`,
+        }
+      );
+      throw new Error(
+        `BROKER_NETWORK_TIMEOUT_RECONCILIATION_REQUIRED: Manual intent ${options.intentId} escalated to UNKNOWN_RECONCILIATION_REQUIRED.`
+      );
+    }
+    return { ok: false, status: 0, data: null, timedOut: true, error: attempt.errMsg };
+  }
+
+  if (!attempt.res) {
+    if (isMutatingOrderRequest && options.intentId) {
+      await manualCapitalExecutionService.updateManualIntentStatus(
+        options.intentId,
+        'UNKNOWN_RECONCILIATION_REQUIRED',
+        {
+          reconciliationNotes: `Network failure on ${normalizedEndpoint}: ${attempt.errMsg || 'No response'}`,
+        }
+      );
+      throw new Error(
+        `BROKER_NETWORK_TIMEOUT_RECONCILIATION_REQUIRED: Manual intent ${options.intentId} escalated to UNKNOWN_RECONCILIATION_REQUIRED.`
+      );
+    }
+    return { ok: false, status: 0, data: null, error: attempt.errMsg || 'Network error' };
+  }
+
+  if (isMutatingOrderRequest && options.intentId && attempt.res.status >= 500) {
+    await manualCapitalExecutionService.updateManualIntentStatus(
+      options.intentId,
+      'UNKNOWN_RECONCILIATION_REQUIRED',
+      {
+        reconciliationNotes: `Capital.com returned HTTP ${attempt.res.status} on manual request.`,
+      }
+    );
+    throw new Error(
+      `AMBIGUOUS_BROKER_RESPONSE_RECONCILIATION_REQUIRED: HTTP ${attempt.res.status} on manual intent ${options.intentId}.`
+    );
+  }
+
+  // Never auto-retry mutating requests on 401; only non-mutating reads may refresh session
+  if (attempt.res.status === 401 && !isPostSession && !options.skipAuthRetry && !isMutatingOrderRequest) {
+    const sessRes = await manualCapitalExecutionService.ensureManualLiveSession(acct, true);
+    if (!sessRes.ok) {
+      return { ok: false, status: 401, data: null, authFailed: true, error: sessRes.reason || 'Session renewal failed' };
+    }
+    attempt = await doRequest();
+    if (attempt.timedOut) {
+      return { ok: false, status: 401, data: null, timedOut: true, error: attempt.errMsg };
+    }
+    if (!attempt.res) {
+      return { ok: false, status: 0, data: null, error: attempt.errMsg };
+    }
+  }
+
+  const data = await attempt.res.json().catch(() => null);
+
+  if (isPostSession && attempt.res.ok) {
+    const cst = attempt.res.headers.get('CST') || '';
+    const securityToken = attempt.res.headers.get('X-SECURITY-TOKEN') || '';
+    return {
+      ok: attempt.res.ok,
+      status: attempt.res.status,
+      data: { ...(data || {}), _sessionHeaders: { cst, securityToken } },
+    };
+  }
+
+  return {
+    ok: attempt.res.ok,
+    status: attempt.res.status,
+    data,
+    authFailed: attempt.res.status === 401,
+    error: !attempt.res.ok ? data?.errorCode || data?.errorMessage || `HTTP ${attempt.res.status}` : undefined,
+  };
+}
+
+export class ManualCapitalExecutionService {
+  private intentsMemory = new Map<string, ExecutionIntentRecord>();
+  private verifiedManualSessions = new Map<string, string>();
+  private sessionRefreshPromise: Promise<{ ok: boolean; accountId?: string; reason?: string }> | null = null;
+  private manualSyncInFlight = false;
+  private lastManualSyncMs = 0;
+  private lastSuccessfulSyncAt: string | null = null;
+
+  public getStatus() {
+    return {
+      syncInFlight: this.manualSyncInFlight,
+      lastSuccessfulSyncAt: this.lastSuccessfulSyncAt,
+      transportAudit: getManualTransportAuditStats(),
+    };
+  }
+
+  private isStoreInfrastructureUnavailable(reason?: string): boolean {
+    if (!reason) return false;
+    return (
+      reason.startsWith('FIRESTORE_UNCONFIGURED_FAIL_CLOSED') ||
+      reason.startsWith('FIRESTORE_INTENT_ERROR_FAIL_CLOSED')
+    );
+  }
+
+  public async getManualIntent(intentId: string): Promise<ExecutionIntentRecord | null> {
+    const allowPreviewFallback = await shouldAllowPreviewInMemoryFallback();
+    if (!allowPreviewFallback) {
+      return securityStore.getExecutionIntent(intentId);
+    }
+    try {
+      const stored = await securityStore.getExecutionIntent(intentId);
+      if (stored) return stored;
+    } catch {
+      // Isolated AI Studio preview fallback handled by intentsMemory
+    }
+    return this.intentsMemory.get(intentId) || null;
+  }
+
+  public async claimManualIntent(
+    params: {
+      intentId: string;
+      epic: SymbolEpic;
+      waveId: string;
+      leg: 'LEG1' | 'LEG2' | 'MANUAL';
+      direction: 'BUY' | 'SELL';
+      intendedPrice: number;
+      intendedSize: number;
+      intendedStopLevel?: number | null;
+      intendedProfitLevel?: number | null;
+      intendedOrderType: IntendedOrderType;
+    },
+    nowMs: number = Date.now()
+  ): Promise<{ claimed: boolean; reason?: string; existingStatus?: ExecutionIntentStatus }> {
+    const claimRes = await securityStore
+      .claimExecutionIntent(
+        {
+          ...params,
+          fencingToken: 0,
+          workerId: 'manual-execution-service',
+          revision: process.env.K_REVISION || 'local',
+        },
+        nowMs
+      )
+      .catch((err: any) => ({
+        claimed: false,
+        reason: `FIRESTORE_INTENT_ERROR_FAIL_CLOSED: ${err?.message || String(err)}`,
+      }));
+
+    if (claimRes.claimed) {
+      return { claimed: true };
+    }
+    if (!this.isStoreInfrastructureUnavailable(claimRes.reason)) {
+      return claimRes;
+    }
+
+    // Fail-closed in Production: RAM idempotency fallback is strictly restricted to isolated AI Studio preview/local dev
+    const allowPreviewFallback = await shouldAllowPreviewInMemoryFallback();
+    if (!allowPreviewFallback) {
+      return {
+        claimed: false,
+        reason:
+          claimRes.reason ||
+          'PRODUCTION_DURABLE_IDEMPOTENCY_REQUIRED: Durable Firestore idempotency is mandatory in production.',
+      };
+    }
+
+    // Isolated AI Studio preview / local dev fallback when Firestore security rules reject preview writes
+    const existing = this.intentsMemory.get(params.intentId);
+    if (existing) {
+      if (existing.status === 'INTENDED') {
+        existing.status = 'SUBMISSION_IN_PROGRESS';
+        existing.updatedAtMs = nowMs;
+        this.intentsMemory.set(params.intentId, existing);
+        return { claimed: true };
+      }
+      return {
+        claimed: false,
+        reason: `IDEMPOTENCY_CLAIM_BLOCKED: Manual intent ${params.intentId} already in state ${existing.status}`,
+        existingStatus: existing.status,
+      };
+    }
+
+    const record: ExecutionIntentRecord = {
+      intentId: params.intentId,
+      epic: params.epic,
+      waveId: params.waveId,
+      leg: params.leg,
+      direction: params.direction,
+      intendedPrice: params.intendedPrice,
+      intendedSize: params.intendedSize,
+      intendedStopLevel: params.intendedStopLevel ?? null,
+      intendedProfitLevel: params.intendedProfitLevel ?? null,
+      intendedOrderType: params.intendedOrderType,
+      status: 'SUBMISSION_IN_PROGRESS',
+      workerId: 'manual-execution-service',
+      fencingToken: 0,
+      revision: process.env.K_REVISION || 'local',
+      attemptCount: 1,
+      createdAtMs: nowMs,
+      updatedAtMs: nowMs,
+    };
+    this.intentsMemory.set(params.intentId, record);
+    return { claimed: true };
+  }
+
+  public async updateManualIntentStatus(
+    intentId: string,
+    status: ExecutionIntentStatus,
+    metadata?: Partial<ExecutionIntentRecord>
+  ): Promise<void> {
+    const allowPreviewFallback = await shouldAllowPreviewInMemoryFallback();
+    const existingMem = allowPreviewFallback ? this.intentsMemory.get(intentId) : undefined;
+    if (allowPreviewFallback && existingMem) {
+      this.intentsMemory.set(intentId, {
+        ...existingMem,
+        ...(metadata || {}),
+        status,
+        updatedAtMs: Date.now(),
+      });
+    }
+    try {
+      await securityStore.updateExecutionIntentStatus(intentId, status, metadata);
+    } catch (err: any) {
+      if (!allowPreviewFallback) {
+        addLog(
+          'ERROR',
+          'Manual-Idempotency',
+          'SYSTEM',
+          `[PRODUCTION_INTENT_UPDATE_FAILED] Failed to persist manual intent ${intentId} status ${status}: ${err?.message || err}`
+        );
+        throw err;
+      }
+      // Isolated AI Studio preview fallback continues using intentsMemory
+    }
+  }
+
+  public async ensurePreDispatchIntentAndSnapshot(params: {
+    acct: LivePortfolio;
+    epic: SymbolEpic;
+    intentId: string;
+    origin: 'MANUAL';
+    leg: 'MANUAL';
+    direction: 'BUY' | 'SELL';
+    waveId: string;
+    intendedPrice: number;
+    intendedSize: number;
+    intendedStopLevel?: number | null;
+    intendedProfitLevel?: number | null;
+    intendedOrderType: IntendedOrderType;
+    targetDealId?: string | null;
+  }): Promise<{ ok: true; preSnapshot: EpicOrdersSnapshot } | { ok: false; reason: string; statusCode?: string }> {
+    const existing = await this.getManualIntent(params.intentId);
+    if (existing) {
+      if (
+        existing.status === 'CONFIRMED' ||
+        existing.status === 'REJECTED' ||
+        existing.status === 'UNKNOWN_RECONCILIATION_REQUIRED' ||
+        existing.status === 'NO_EVIDENCE_OF_EXECUTION' ||
+        existing.status === 'MANUAL_REVIEW_REQUIRED' ||
+        existing.status === 'BLOCKED_OPERATOR_REVIEW'
+      ) {
+        return {
+          ok: false,
+          reason: `IDEMPOTENCY_CLAIM_BLOCKED: Manual intent ${params.intentId} already in state ${existing.status}`,
+        };
+      }
+      if (existing.status === 'INTENDED') {
+        const claimRes = await this.claimManualIntent(
+          {
+            intentId: params.intentId,
+            epic: params.epic,
+            waveId: params.waveId,
+            leg: params.leg,
+            direction: params.direction,
+            intendedPrice: params.intendedPrice,
+            intendedSize: params.intendedSize,
+            intendedStopLevel: params.intendedStopLevel ?? null,
+            intendedProfitLevel: params.intendedProfitLevel ?? null,
+            intendedOrderType: params.intendedOrderType,
+          },
+          Date.now()
+        );
+        if (!claimRes.claimed) {
+          return { ok: false, reason: claimRes.reason || 'MANUAL_INTENT_CLAIM_REJECTED' };
+        }
+      }
+    } else {
+      const claimRes = await this.claimManualIntent(
+        {
+          intentId: params.intentId,
+          epic: params.epic,
+          waveId: params.waveId,
+          leg: params.leg,
+          direction: params.direction,
+          intendedPrice: params.intendedPrice,
+          intendedSize: params.intendedSize,
+          intendedStopLevel: params.intendedStopLevel ?? null,
+          intendedProfitLevel: params.intendedProfitLevel ?? null,
+          intendedOrderType: params.intendedOrderType,
+        },
+        Date.now()
+      );
+      if (!claimRes.claimed) {
+        return { ok: false, reason: claimRes.reason || 'MANUAL_INTENT_CLAIM_REJECTED' };
+      }
+    }
+
+    let preSnapshot: EpicOrdersSnapshot;
+    try {
+      preSnapshot = await captureEpicOrdersSnapshot(params.acct, params.epic, 'MANUAL');
+    } catch (snapErr: any) {
+      const errMsg = snapErr?.message || 'PRE_DISPATCH_SNAPSHOT_FAILED';
+      const postClaim = await this.getManualIntent(params.intentId);
+      if (postClaim && postClaim.status === 'SUBMISSION_IN_PROGRESS' && !postClaim.activeTransmissionId) {
+        await this.updateManualIntentStatus(params.intentId, 'REJECTED', {
+          reconciliationNotes: `Manual pre-dispatch snapshot failed: ${errMsg}`,
+        });
+      }
+      return { ok: false, reason: errMsg, statusCode: 'PRE_DISPATCH_SNAPSHOT_FAILED' };
+    }
+
+    await this.updateManualIntentStatus(params.intentId, 'SUBMISSION_IN_PROGRESS', {
+      intendedOrderType: params.intendedOrderType,
+      preDispatchSnapshot: preSnapshot,
+      brokerDealId: params.targetDealId ?? existing?.brokerDealId ?? null,
+    });
+
+    return { ok: true, preSnapshot };
+  }
+
+  public async ensureManualLiveSession(
+    acct: LivePortfolio,
+    forceRefresh = false
+  ): Promise<{ ok: boolean; accountId?: string; reason?: string }> {
+    if (!acct.identifier || !acct.password || !acct.apiKey) {
+      const eff = await securityStore.getEffectiveBrokerCreds();
+      if (
+        eff.source === 'firestore_encrypted_vault' ||
+        eff.source === 'environment' ||
+        eff.source === 'ephemeral_preview_memory'
+      ) {
+        acct.identifier = eff.identifier;
+        acct.password = eff.password;
+        acct.apiKey = eff.apiKey;
+        if (eff.preferredAccountId && !acct.accountId) {
+          acct.accountId = eff.preferredAccountId;
+        }
+      }
+    }
+
+    if (!forceRefresh && acct.cst && acct.securityToken && acct.connected) {
+      const sessionKey = `${acct.cst}:${acct.securityToken}`;
+      const cachedAccountId = this.verifiedManualSessions.get(sessionKey);
+      if (cachedAccountId && (!acct.accountId || verifiedLiveCapitalAccountIds.has(String(acct.accountId)))) {
+        return { ok: true, accountId: acct.accountId || cachedAccountId };
+      }
+
+      const acctRes = await manualCapitalFetch(
+        acct,
+        '/accounts',
+        { method: 'GET' },
+        { origin: 'MANUAL', skipAuthRetry: true }
+      );
+      if (acctRes.ok && Array.isArray(acctRes.data?.accounts)) {
+        const liveAccounts = acctRes.data.accounts.filter(
+          (a: any) => String(a?.accountType || '').toUpperCase() !== 'DEMO'
+        );
+        for (const la of liveAccounts) {
+          if (la?.accountId) {
+            registerVerifiedLiveCapitalAccountId(String(la.accountId), la.accountType);
+          }
+        }
+        if (liveAccounts.length === 0) {
+          return {
+            ok: false,
+            reason: 'MANUAL_DEMO_ACCOUNT_REJECTED: No verified LIVE Capital.com account found (DEMO accounts rejected).',
+          };
+        }
+        const preferred = String(acct.accountId || '').trim();
+        const chosen = preferred
+          ? liveAccounts.find((a: any) => String(a.accountId) === preferred) || null
+          : liveAccounts[0];
+        if (!chosen) {
+          return {
+            ok: false,
+            reason: `MANUAL_UNVERIFIED_OR_DEMO_ACCOUNT: Account ${preferred} is DEMO or not present on verified LIVE profile.`,
+          };
+        }
+        acct.accountId = String(chosen.accountId);
+        acct.connected = true;
+        authStatus = 'CONNECTED';
+        lastAuthError = null;
+        this.verifiedManualSessions.set(sessionKey, acct.accountId);
+        return { ok: true, accountId: acct.accountId };
+      }
+
+      if (
+        mockTransportHook &&
+        process.env.NODE_ENV !== 'production' &&
+        acctRes.ok &&
+        acctRes.data?.accounts === undefined &&
+        (!acct.accountId || verifiedLiveCapitalAccountIds.has(String(acct.accountId)))
+      ) {
+        const fallbackId = acct.accountId || '199818912450303172';
+        this.verifiedManualSessions.set(sessionKey, fallbackId);
+        return { ok: true, accountId: fallbackId };
+      }
+
+      if (acctRes.status !== 401) {
+        return {
+          ok: false,
+          reason: acctRes.error || 'Capital.com LIVE account verification failed.',
+        };
+      }
+    }
+
+    if (!acct.apiKey || !acct.identifier || !acct.password) {
+      authStatus = 'DISCONNECTED';
+      acct.connected = false;
+      return {
+        ok: false,
+        reason: 'Capital.com LIVE credentials are missing or preview session expired. Connect your LIVE account first.',
+      };
+    }
+
+    if (this.sessionRefreshPromise) {
+      return this.sessionRefreshPromise;
+    }
+
+    const refreshPromise: Promise<{ ok: boolean; accountId?: string; reason?: string }> = (async () => {
+      try {
+        const postRes = await manualCapitalFetch(
+          acct,
+          '/session',
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              identifier: acct.identifier!.trim(),
+              password: acct.password,
+              encryptedPassword: false,
+            }),
+          },
+          { origin: 'MANUAL', skipAuthRetry: true }
+        );
+
+        if (!postRes.ok || !postRes.data) {
+          authStatus = 'EXPIRED';
+          lastAuthError = postRes.error || `HTTP ${postRes.status}`;
+          acct.connected = false;
+          return { ok: false, reason: lastAuthError || undefined };
+        }
+
+        const cst = postRes.data?._sessionHeaders?.cst || '';
+        const tok = postRes.data?._sessionHeaders?.securityToken || '';
+        if (!cst || !tok) {
+          authStatus = 'EXPIRED';
+          lastAuthError = 'Missing CST or X-SECURITY-TOKEN header';
+          acct.connected = false;
+          return { ok: false, reason: lastAuthError || undefined };
+        }
+
+        acct.cst = cst;
+        acct.securityToken = tok;
+
+        const acctRes = await manualCapitalFetch(
+          acct,
+          '/accounts',
+          { method: 'GET' },
+          { origin: 'MANUAL', skipAuthRetry: true }
+        );
+        let targetLiveAccountId = String(acct.accountId || postRes.data?.currentAccountId || '').trim();
+
+        if (!acctRes.ok || !Array.isArray(acctRes.data?.accounts)) {
+          acct.connected = false;
+          return {
+            ok: false,
+            reason: acctRes.error || 'Unable to verify LIVE Capital.com accounts via GET /accounts.',
+          };
+        }
+
+        const liveAccounts = acctRes.data.accounts.filter(
+          (a: any) => String(a?.accountType || '').toUpperCase() !== 'DEMO'
+        );
+        for (const la of liveAccounts) {
+          if (la?.accountId) {
+            registerVerifiedLiveCapitalAccountId(String(la.accountId), la.accountType);
+          }
+        }
+        if (liveAccounts.length === 0) {
+          authStatus = 'DISCONNECTED';
+          lastAuthError = 'No verified LIVE Capital.com account found on this profile (DEMO rejected).';
+          acct.connected = false;
+          return { ok: false, reason: lastAuthError };
+        }
+
+        const matchedPreferred = targetLiveAccountId
+          ? liveAccounts.find((a: any) => String(a.accountId) === targetLiveAccountId) || null
+          : liveAccounts[0];
+        if (!matchedPreferred) {
+          authStatus = 'DISCONNECTED';
+          lastAuthError = `Account ${targetLiveAccountId} is DEMO or unverified on Capital.com.`;
+          acct.connected = false;
+          return { ok: false, reason: lastAuthError };
+        }
+
+        targetLiveAccountId = String(matchedPreferred.accountId);
+        acct.accountId = targetLiveAccountId;
+
+        if (
+          postRes.data?.currentAccountId &&
+          String(postRes.data.currentAccountId) !== targetLiveAccountId &&
+          verifiedLiveCapitalAccountIds.has(targetLiveAccountId)
+        ) {
+          await manualCapitalFetch(
+            acct,
+            '/session',
+            {
+              method: 'PUT',
+              body: JSON.stringify({ accountId: targetLiveAccountId }),
+            },
+            { origin: 'MANUAL', skipAuthRetry: true }
+          );
+        }
+
+        authStatus = 'CONNECTED';
+        lastAuthError = null;
+        acct.connected = true;
+        this.verifiedManualSessions.set(`${cst}:${tok}`, targetLiveAccountId);
+        return { ok: true, accountId: targetLiveAccountId };
+      } catch (err: any) {
+        authStatus = 'EXPIRED';
+        lastAuthError = err?.message || 'Manual session error';
+        acct.connected = false;
+        return { ok: false, reason: lastAuthError || undefined };
+      } finally {
+        this.sessionRefreshPromise = null;
+      }
+    })();
+
+    this.sessionRefreshPromise = refreshPromise;
+    return refreshPromise;
+  }
+
+  /**
+   * Synchronizes open positions, working orders, and LIVE account balances for Manual mode
+   * without touching ENABLE_TRADING_WORKER or evaluating autonomous signals.
+   */
+  public async syncManualPositionsAndOrders(): Promise<boolean> {
+    if (isShuttingDown || activeTestBrokerAdapter) return false;
+    if (this.manualSyncInFlight) return false;
+    if (Date.now() - this.lastManualSyncMs < 5000) return false;
+    if (!portfolios.length) return false;
+
+    const acct = portfolios[0];
+    this.manualSyncInFlight = true;
+    this.lastManualSyncMs = Date.now();
+    try {
+      const sess = await this.ensureManualLiveSession(acct, false);
+      if (!sess.ok || !acct.cst || !acct.securityToken) {
+        return false;
+      }
+
+      const [acctRes, posRes, woRes] = await Promise.all([
+        manualCapitalFetch(acct, '/accounts', { method: 'GET' }, { origin: 'MANUAL' }),
+        manualCapitalFetch(acct, '/positions', { method: 'GET' }, { origin: 'MANUAL' }),
+        manualCapitalFetch(acct, '/workingorders', { method: 'GET' }, { origin: 'MANUAL' }),
+      ]);
+
+      if (acctRes.ok && Array.isArray(acctRes.data?.accounts)) {
+        const sub =
+          acctRes.data.accounts.find((a: any) => String(a.accountId) === String(acct.accountId)) ||
+          acctRes.data.accounts[0];
+        if (sub?.balance) {
+          const cashDeposit = Number(sub.balance.deposit ?? sub.balance.balance ?? acct.balance);
+          const liveEquity = Number(sub.balance.balance ?? sub.equity ?? acct.equity);
+          const liveAvail = Number(sub.balance.available ?? acct.availableMargin);
+          acct.balance = cashDeposit;
+          acct.equity = liveEquity;
+          acct.availableMargin = liveAvail;
+          acct.marginUsed = Math.max(0, Number((liveEquity - liveAvail).toFixed(2)));
+          acct.connected = true;
+        }
+      }
+
+      if (posRes.ok && woRes.ok && posRes.data && woRes.data) {
+        lastBrokerReconciliationAt = new Date().toISOString();
+        this.lastSuccessfulSyncAt = lastBrokerReconciliationAt;
+        const posData = posRes.data;
+        const woData = woRes.data;
+        const workingDealIds = new Set<string>(
+          (woData.workingOrders || []).map((x: any) => String(x?.workingOrderData?.dealId || '')).filter(Boolean)
+        );
+
+        const syncedPositions: ActivePosition[] = [];
+        const syncedExternalManual: ExternalManualPosition[] = [];
+
+        for (const item of posData.positions || []) {
+          const p = item.position;
+          const m = item.market;
+          if (!p) continue;
+          const bEpic = String(m?.epic || '');
+          const appEpic = REVERSE_BROKER_EPIC_MAP[bEpic];
+          if (recentlyClosedDealIds.has(p.dealId) && Date.now() - (recentlyClosedDealIds.get(p.dealId) || 0) < 25000) {
+            continue;
+          }
+
+          if (!appEpic) {
+            const extSpec = externalMarketSpecsCache[bEpic];
+            const lotSize = extSpec?.lotSize || 1;
+            const marginFactorPct = extSpec?.marginFactorPct || 5;
+            const entryPx = Number(p.level || 0);
+            const curPx = p.direction === 'BUY' ? Number(m?.bid || entryPx) : Number(m?.offer || entryPx);
+            const sz = Number(p.size || 0);
+            const slPx = p.stopLevel ? Number(p.stopLevel) : 0;
+            const tpPx = p.profitLevel ? Number(p.profitLevel) : null;
+            const estMargin = Number(((sz * entryPx * lotSize) * (marginFactorPct / 100)).toFixed(2));
+            const quantRisk = slPx > 0 ? Number((Math.abs(entryPx - slPx) * sz * lotSize).toFixed(2)) : null;
+
+            syncedExternalManual.push({
+              id: p.dealId,
+              dealId: p.dealId,
+              brokerEpic: bEpic,
+              instrumentName: extSpec?.instrumentName || String(m?.instrumentName || bEpic),
+              direction: p.direction,
+              orderStatus: 'FILLED',
+              entryPrice: entryPx,
+              currentPrice: curPx,
+              size: sz,
+              sl: slPx,
+              tp: tpPx,
+              lotSize,
+              marginFactorPct,
+              estimatedMarginUsd: estMargin,
+              unrealizedPnl: Number(Number(p.upl || 0).toFixed(2)),
+              quantifiableRiskUsd: quantRisk,
+              openTime: p.createdDateUTC || new Date().toISOString(),
+              origin: 'MANUAL',
+              externalInstrument: true,
+            });
+            continue;
+          }
+
+          const sym = symbolsState[appEpic];
+          const isBotOwned = !manualDealRegistry[p.dealId] && isExplicitlyBotOwnedDeal(p.dealId, appEpic);
+          const isManual = !isBotOwned;
+
+          if (isManual && !manualDealRegistry[p.dealId]) {
+            for (const [oldOrderId, regEntry] of Object.entries(manualDealRegistry)) {
+              if (
+                regEntry.orderType === 'LIMIT' &&
+                regEntry.epic === appEpic &&
+                regEntry.direction === p.direction &&
+                !workingDealIds.has(oldOrderId)
+              ) {
+                manualDealRegistry[p.dealId] = {
+                  ...regEntry,
+                  updatedAt: new Date().toISOString(),
+                };
+                delete manualDealRegistry[oldOrderId];
+                break;
+              }
+            }
+          }
+
+          let brokerStop = p.stopLevel ? Number(p.stopLevel) : null;
+          let brokerTp = p.profitLevel ? Number(p.profitLevel) : null;
+          let protectionStatus: 'PROTECTED' | 'PARTIAL_OR_CONTINGENT' | 'UNPROTECTED' | 'ALERT_UNPROTECTED' =
+            brokerStop && brokerStop > 0 ? 'PROTECTED' : 'UNPROTECTED';
+          let protectionAlert: string | null = null;
+
+          const manReg = isManual ? manualDealRegistry[p.dealId] : undefined;
+          if (isManual && manReg) {
+            const wantSl = manReg.desiredSl && manReg.desiredSl > 0 ? manReg.desiredSl : null;
+            const wantTp = manReg.desiredTp && manReg.desiredTp > 0 ? manReg.desiredTp : null;
+            const missingSl = Boolean(wantSl && (!brokerStop || Math.abs(brokerStop - wantSl) > sym.tick * 0.5));
+            const missingTp = Boolean(wantTp && (!brokerTp || Math.abs(brokerTp - wantTp) > sym.tick * 0.5));
+            if (missingSl || missingTp) {
+              const attachSl = wantSl ?? brokerStop;
+              const attachTp = wantTp ?? brokerTp;
+              const attachRes = await brokerModifyManualOrder({
+                epic: appEpic,
+                dealId: p.dealId,
+                isWorking: false,
+                level: Number(p.level),
+                sl: attachSl,
+                tp: attachTp,
+                intentId: `intent-contingent-mod-${p.dealId}`,
+                explicitUserConfirmation: true,
+                serverGrant: mintInternalContingentProtectionGrant(appEpic, p.dealId),
+                riskReducingModify: true,
+              });
+              if (attachRes.ok) {
+                brokerStop = attachSl;
+                brokerTp = attachTp;
+                manReg.brokerSlConfirmed = Boolean(attachSl && attachSl > 0);
+                manReg.brokerTpConfirmed = Boolean(attachTp && attachTp > 0);
+                manReg.protectionStatus = 'PROTECTED';
+                manReg.protectionAlert = null;
+                protectionStatus = 'PROTECTED';
+              } else {
+                protectionStatus = 'ALERT_UNPROTECTED';
+                protectionAlert = `Pending order ${p.dealId} filled, but contingent SL/TP failed: ${attachRes.reason || 'Unknown error'}`;
+                manReg.protectionStatus = 'ALERT_UNPROTECTED';
+                manReg.protectionAlert = protectionAlert;
+              }
+            }
+          }
+
+          syncedPositions.push({
+            id: p.dealId,
+            dealId: p.dealId,
+            accountName: acct.name,
+            epic: appEpic,
+            direction: p.direction,
+            lotIndex: 0,
+            lotType: isManual ? 'MANUAL_POSITION' : 'EDGE_STOP',
+            origin: isManual ? 'MANUAL' : 'AUTO',
+            leg: isManual ? 'MANUAL' : 'LEG1',
+            waveId: isManual ? null : waveStates[appEpic]?.waveId || null,
+            orderStatus: 'FILLED',
+            entryPrice: Number(p.level),
+            currentPrice: p.direction === 'BUY' ? Number(m?.bid || sym.bid) : Number(m?.offer || sym.ask),
+            size: Number(p.size),
+            marginPct: sym.config.lot1MarginPct,
+            sl: brokerStop || 0,
+            tp: brokerTp,
+            brokerStopLevel: brokerStop,
+            brokerStopVerified: Boolean(brokerStop && brokerStop > 0),
+            brokerTpLevel: brokerTp,
+            brokerTpVerified: Boolean(brokerTp && brokerTp > 0),
+            protectionStatus,
+            protectionAlert,
+            openTime: p.createdDateUTC || new Date().toISOString(),
+            unrealizedPnl: Number(Number(p.upl || 0).toFixed(2)),
+          });
+        }
+
+        for (const item of woData.workingOrders || []) {
+          const w = item.workingOrderData;
+          const m = item.marketData;
+          if (!w) continue;
+          const bEpic = String(w?.epic || m?.epic || '');
+          const appEpic = REVERSE_BROKER_EPIC_MAP[bEpic];
+          if (recentlyClosedDealIds.has(w.dealId) && Date.now() - (recentlyClosedDealIds.get(w.dealId) || 0) < 25000) {
+            continue;
+          }
+
+          if (!appEpic) {
+            const extSpec = externalMarketSpecsCache[bEpic];
+            const lotSize = extSpec?.lotSize || 1;
+            const marginFactorPct = extSpec?.marginFactorPct || 5;
+            const entryPx = Number(w.orderLevel || 0);
+            const curPx = w.direction === 'BUY' ? Number(m?.bid || entryPx) : Number(m?.offer || entryPx);
+            const sz = Number(w.orderSize || 0);
+            const slPx = w.stopLevel ? Number(w.stopLevel) : 0;
+            const tpPx = w.profitLevel ? Number(w.profitLevel) : null;
+            const estMargin = Number(((sz * entryPx * lotSize) * (marginFactorPct / 100)).toFixed(2));
+            const quantRisk = slPx > 0 ? Number((Math.abs(entryPx - slPx) * sz * lotSize).toFixed(2)) : null;
+
+            syncedExternalManual.push({
+              id: w.dealId,
+              dealId: w.dealId,
+              brokerEpic: bEpic,
+              instrumentName: extSpec?.instrumentName || String(m?.instrumentName || bEpic),
+              direction: w.direction,
+              orderStatus: 'WORKING',
+              entryPrice: entryPx,
+              currentPrice: curPx,
+              size: sz,
+              sl: slPx,
+              tp: tpPx,
+              lotSize,
+              marginFactorPct,
+              estimatedMarginUsd: estMargin,
+              unrealizedPnl: 0,
+              quantifiableRiskUsd: quantRisk,
+              openTime: w.createdDateUTC || new Date().toISOString(),
+              origin: 'MANUAL',
+              externalInstrument: true,
+            });
+            continue;
+          }
+
+          const sym = symbolsState[appEpic];
+          const isBotOwned = !manualDealRegistry[w.dealId] && isExplicitlyBotOwnedDeal(w.dealId, appEpic);
+          const isManual = !isBotOwned;
+          const brokerStop = w.stopLevel ? Number(w.stopLevel) : null;
+          const brokerTp = w.profitLevel ? Number(w.profitLevel) : null;
+          const manReg = isManual ? manualDealRegistry[w.dealId] : undefined;
+          const resolvedSl = brokerStop || manReg?.desiredSl || 0;
+          const resolvedTp = brokerTp || manReg?.desiredTp || null;
+
+          syncedPositions.push({
+            id: w.dealId,
+            dealId: w.dealId,
+            accountName: acct.name,
+            epic: appEpic,
+            direction: w.direction,
+            lotIndex: 0,
+            lotType: isManual ? 'MANUAL_LIMIT' : 'PULLBACK_50',
+            origin: isManual ? 'MANUAL' : 'AUTO',
+            leg: isManual ? 'MANUAL' : 'LEG1',
+            waveId: isManual ? null : waveStates[appEpic]?.waveId || null,
+            orderStatus: 'WORKING',
+            entryPrice: Number(w.orderLevel),
+            currentPrice: w.direction === 'BUY' ? Number(m?.bid || sym.bid) : Number(m?.offer || sym.ask),
+            size: Number(w.orderSize),
+            marginPct: sym.config.lot1MarginPct,
+            sl: resolvedSl,
+            tp: resolvedTp,
+            brokerStopLevel: brokerStop,
+            brokerStopVerified: Boolean(brokerStop && brokerStop > 0),
+            brokerTpLevel: brokerTp,
+            brokerTpVerified: Boolean(brokerTp && brokerTp > 0),
+            protectionStatus: brokerStop && brokerStop > 0 ? 'PROTECTED' : resolvedSl > 0 ? 'PARTIAL_OR_CONTINGENT' : 'UNPROTECTED',
+            protectionAlert: manReg?.protectionAlert || null,
+            openTime: w.createdDateUTC || new Date().toISOString(),
+            unrealizedPnl: 0,
+          });
+        }
+
+        positions = syncedPositions;
+        manualExternalPositions = syncedExternalManual;
+      }
+
+      return true;
+    } catch {
+      return false;
+    } finally {
+      this.manualSyncInFlight = false;
+    }
+  }
+}
+
+export const manualCapitalExecutionService = new ManualCapitalExecutionService();
+
 // API: Get Full Live Bot Status (Authoritative Backend State)
 app.get('/api/bot/status', (req: Request, res: Response) => {
   try {
+    if (
+      !isTradingWorkerEnabled() &&
+      !activeTestBrokerAdapter &&
+      !isShuttingDown &&
+      authStatus === 'CONNECTED' &&
+      portfolios[0]?.connected
+    ) {
+      void manualCapitalExecutionService.syncManualPositionsAndOrders();
+    }
     const nowMs = Date.now();
     for (const ep of Object.keys(symbolsState) as SymbolEpic[]) {
       const src = candleCacheSource[ep];
@@ -11103,10 +13066,15 @@ app.get('/api/bot/status', (req: Request, res: Response) => {
       running: !emergencyStop && !globalPaused,
       globalPaused,
       emergencyStop,
+      manualTradingEnabled: !emergencyStop && !isShuttingDown,
+      autoTradingEnabled:
+        isTradingWorkerEnabled() && !emergencyStop && !globalPaused && isLeaderWorker,
+      workerEnabled: isTradingWorkerEnabled(),
       authStatus,
       lastAuthError,
       lastBrokerReconciliationAt,
       readOnlyMarketDataService: readOnlyCapitalMarketDataService.getStatus(),
+      manualExecutionService: manualCapitalExecutionService.getStatus(),
       activeTab: activeTabState,
       selectedEpic: selectedEpicState,
       portfolios: sanitizePortfoliosForClient(portfolios),
@@ -11556,7 +13524,7 @@ export function validateNewManualOrder(params: {
 
   // 6. Validate Required Margin against Available Margin
   const reqMargin = specs ? computeRequiredMarginUsd(size, refPx, specs) : 0;
-  if (reqMargin > availMargin && availMargin > 0) {
+  if (reqMargin > availMargin && (availMargin > 0 || portfolios[0]?.connected)) {
     return {
       valid: false,
       category: 'INSUFFICIENT_MARGIN',
@@ -11580,6 +13548,14 @@ export function validateNewManualOrder(params: {
 // API: Manual Chart-Based Order Placement (Requirement 5, 6, 7, 8, 9)
 // Completely independent from autonomous two-leg strategy waves!
 app.post('/api/bot/manual-order', async (req: Request, res: Response) => {
+  const authCtx = await authorizeManualOperatorRequest(req, res, {
+    endpoint: '/api/bot/manual-order',
+    action: 'MANUAL_ORDER_SUBMIT',
+    requiredPermission: 'terminal_trade',
+    requireExplicitConfirmation: true,
+  });
+  if (!authCtx) return;
+
   const {
     epic,
     direction,
@@ -11588,7 +13564,6 @@ app.post('/api/bot/manual-order', async (req: Request, res: Response) => {
     limitPrice,
     stopLoss,
     takeProfit,
-    confirmed,
     simulateOnly,
     idempotencyKey,
   } = req.body as {
@@ -11604,16 +13579,16 @@ app.post('/api/bot/manual-order', async (req: Request, res: Response) => {
     idempotencyKey?: string;
   };
 
-  if (!confirmed) {
-    return res.status(400).json({
-      success: false,
-      category: 'BROKER_REJECTED',
-      error: 'Manual order requires explicit user confirmation (confirmed: true). Dragging or staging never auto-submits.',
-    });
-  }
-
   const trimmedIdempotencyKey = typeof idempotencyKey === 'string' ? idempotencyKey.trim() : '';
   if (!simulateOnly && !trimmedIdempotencyKey) {
+    await recordManualOperatorAudit({
+      endpoint: '/api/bot/manual-order',
+      action: 'MANUAL_ORDER_SUBMIT',
+      operatorId: authCtx.operatorId,
+      sessionId: authCtx.sessionId,
+      outcome: 'DENIED_VALIDATION',
+      reason: 'MISSING_IDEMPOTENCY_KEY',
+    }).catch(() => {});
     return res.status(400).json({
       success: false,
       category: 'BROKER_REJECTED',
@@ -11625,6 +13600,14 @@ app.post('/api/bot/manual-order', async (req: Request, res: Response) => {
   if (trimmedIdempotencyKey) {
     const cached = manualIdempotencyCache.get(trimmedIdempotencyKey);
     if (cached && Date.now() - cached.ts < 120000) {
+      await recordManualOperatorAudit({
+        endpoint: '/api/bot/manual-order',
+        action: 'MANUAL_ORDER_SUBMIT',
+        operatorId: authCtx.operatorId,
+        sessionId: authCtx.sessionId,
+        outcome: 'IDEMPOTENT_REPLAY',
+        details: { idempotencyKey: trimmedIdempotencyKey, epic },
+      }).catch(() => {});
       return res.status(cached.status).json({
         ...cached.response,
         deduplicated: true,
@@ -11643,7 +13626,22 @@ app.post('/api/bot/manual-order', async (req: Request, res: Response) => {
   if (!sym) {
     return res.status(404).json({ success: false, error: `Unknown instrument ${epic}` });
   }
+  if (direction !== 'BUY' && direction !== 'SELL') {
+    return res.status(400).json({ success: false, category: 'INVALID_ORDER_PRICE', error: 'Invalid direction (must be BUY or SELL).' });
+  }
+  if (orderType !== 'MARKET' && orderType !== 'LIMIT') {
+    return res.status(400).json({ success: false, category: 'INVALID_ORDER_PRICE', error: 'Invalid orderType (must be MARKET or LIMIT).' });
+  }
   if (emergencyStop) {
+    await recordManualOperatorAudit({
+      endpoint: '/api/bot/manual-order',
+      action: 'MANUAL_ORDER_SUBMIT',
+      operatorId: authCtx.operatorId,
+      sessionId: authCtx.sessionId,
+      outcome: 'DENIED_VALIDATION',
+      reason: 'EMERGENCY_STOP_ACTIVE',
+      details: { epic, direction, orderType },
+    }).catch(() => {});
     return res.status(403).json({ success: false, error: 'Emergency stop is active. Trading halted.' });
   }
 
@@ -11657,6 +13655,15 @@ app.post('/api/bot/manual-order', async (req: Request, res: Response) => {
     takeProfit,
   });
   if (!val.valid) {
+    await recordManualOperatorAudit({
+      endpoint: '/api/bot/manual-order',
+      action: 'MANUAL_ORDER_SUBMIT',
+      operatorId: authCtx.operatorId,
+      sessionId: authCtx.sessionId,
+      outcome: 'DENIED_VALIDATION',
+      reason: val.reason || val.category || 'VALIDATION_FAILED',
+      details: { epic, direction, orderType, size: Number(size) },
+    }).catch(() => {});
     return res.status(400).json({
       success: false,
       category: val.category,
@@ -11698,16 +13705,27 @@ app.post('/api/bot/manual-order', async (req: Request, res: Response) => {
             sl: slVal || null,
             intentId: `intent-man-${trimmedIdempotencyKey}`,
             origin: 'MANUAL',
+            explicitUserConfirmation: true,
+            serverGrant: authCtx.grant,
           });
 
       if (result.status !== 'ACCEPTED') {
         addLog('ERROR', acctName, epic, `[MANUAL MARKET REJECTED] ${direction} ${validSize} Lots: ${result.reason}`);
+        await recordManualOperatorAudit({
+          endpoint: '/api/bot/manual-order',
+          action: 'MANUAL_MARKET_ORDER',
+          operatorId: authCtx.operatorId,
+          sessionId: authCtx.sessionId,
+          outcome: 'FAILED',
+          reason: result.reason || result.category || 'BROKER_REJECTED',
+          details: { epic, direction, size: validSize, idempotencyKey: trimmedIdempotencyKey },
+        }).catch(() => {});
         const errPayload = {
           success: false,
           category: result.category || 'BROKER_REJECTED',
           error: result.reason || 'Manual market order rejected by broker',
         };
-        return res.status(400).json(errPayload);
+        return res.status(result.category === 'EXPIRED_SESSION' ? 401 : 400).json(errPayload);
       }
 
       const slConfirmed = Boolean(slVal && slVal > 0);
@@ -11761,6 +13779,23 @@ app.post('/api/bot/manual-order', async (req: Request, res: Response) => {
       stagedChartTickets[epic] = null;
       savePersistentState();
 
+      await recordManualOperatorAudit({
+        endpoint: '/api/bot/manual-order',
+        action: 'MANUAL_MARKET_ORDER',
+        operatorId: authCtx.operatorId,
+        sessionId: authCtx.sessionId,
+        outcome: 'EXECUTED',
+        details: {
+          epic,
+          direction,
+          size: validSize,
+          dealId: result.dealId,
+          entryPrice: result.entryPrice,
+          idempotencyKey: trimmedIdempotencyKey,
+          grantId: authCtx.grant.grantId,
+        },
+      }).catch(() => {});
+
       addLog(
         'SUCCESS',
         acctName,
@@ -11797,11 +13832,22 @@ app.post('/api/bot/manual-order', async (req: Request, res: Response) => {
             sl: slVal || null,
             intentId: `intent-man-${trimmedIdempotencyKey}`,
             origin: 'MANUAL',
+            explicitUserConfirmation: true,
+            serverGrant: authCtx.grant,
           });
 
       if (result.status !== 'ACCEPTED') {
         addLog('ERROR', acctName, epic, `[MANUAL LIMIT REJECTED] ${direction} ${validSize} Lots @ $${entryPx}: ${result.reason}`);
-        return res.status(400).json({
+        await recordManualOperatorAudit({
+          endpoint: '/api/bot/manual-order',
+          action: 'MANUAL_LIMIT_ORDER',
+          operatorId: authCtx.operatorId,
+          sessionId: authCtx.sessionId,
+          outcome: 'FAILED',
+          reason: result.reason || result.category || 'BROKER_REJECTED',
+          details: { epic, direction, size: validSize, limitPrice: entryPx, idempotencyKey: trimmedIdempotencyKey },
+        }).catch(() => {});
+        return res.status(result.category === 'EXPIRED_SESSION' ? 401 : 400).json({
           success: false,
           category: result.category || 'BROKER_REJECTED',
           error: result.reason || 'Manual limit order rejected by broker',
@@ -11858,6 +13904,23 @@ app.post('/api/bot/manual-order', async (req: Request, res: Response) => {
       positions.push(newOrd);
       stagedChartTickets[epic] = null;
       savePersistentState();
+
+      await recordManualOperatorAudit({
+        endpoint: '/api/bot/manual-order',
+        action: 'MANUAL_LIMIT_ORDER',
+        operatorId: authCtx.operatorId,
+        sessionId: authCtx.sessionId,
+        outcome: 'EXECUTED',
+        details: {
+          epic,
+          direction,
+          size: validSize,
+          limitPrice: entryPx,
+          dealId: result.dealId,
+          idempotencyKey: trimmedIdempotencyKey,
+          grantId: authCtx.grant.grantId,
+        },
+      }).catch(() => {});
 
       addLog(
         'SUCCESS',
@@ -12011,11 +14074,32 @@ export async function brokerModifyManualOrder(params: {
   sl: number | null;
   tp: number | null;
   intentId?: string;
+  explicitUserConfirmation?: boolean;
+  serverGrant?: ServerManualExecutionGrant;
+  riskReducingModify?: boolean;
 }): Promise<{ ok: boolean; reason?: string }> {
   if (!params.intentId || typeof params.intentId !== 'string' || !params.intentId.trim()) {
     return {
       ok: false,
       reason: 'MISSING_DETERMINISTIC_INTENT_ID: Manual modification requires an explicit non-empty intentId (no timestamp fallback permitted).',
+    };
+  }
+  if (emergencyStop && !(params.riskReducingModify === true && !params.isWorking)) {
+    return {
+      ok: false,
+      reason: 'MANUAL_EXECUTION_BLOCKED_EMERGENCY_STOP: Emergency stop is active. Only risk-reducing SL tightening on open positions is permitted.',
+    };
+  }
+  if (params.explicitUserConfirmation === false) {
+    return {
+      ok: false,
+      reason: 'MANUAL_CONFIRMATION_REQUIRED: Explicit user confirmation is required to modify manual order/position.',
+    };
+  }
+  if (!(await shouldAllowPreviewInMemoryFallback()) && !isValidServerManualGrant(params.serverGrant)) {
+    return {
+      ok: false,
+      reason: 'MANUAL_SERVER_AUTHORIZATION_REQUIRED: Production manual modification requires server-minted authorization grant.',
     };
   }
   const effIntentId = params.intentId.trim();
@@ -12030,13 +14114,13 @@ export async function brokerModifyManualOrder(params: {
   const matchedPos = positions.find(p => p.dealId === params.dealId || p.id === params.dealId);
   const effEpic: SymbolEpic =
     params.epic || matchedPos?.epic || manualDealRegistry[params.dealId]?.epic || 'XAUUSD';
-  const boundaryCheck = await verifyExecutionLeaseAtBoundary(
-    effEpic,
-    params.isWorking ? 'MODIFY_WORKING_ORDER' : 'MODIFY_POSITION'
-  );
-  if (!boundaryCheck.ok) {
-    addLog('ERROR', 'Fencing-Boundary', effEpic, `[BOUNDARY_BLOCKED] ${boundaryCheck.reason}`);
-    return { ok: false, reason: boundaryCheck.reason || 'Worker lease fencing check failed' };
+
+  const manualSess = await manualCapitalExecutionService.ensureManualLiveSession(acct, false);
+  if (!manualSess.ok) {
+    return {
+      ok: false,
+      reason: manualSess.reason || 'Capital.com LIVE session unavailable for manual modification.',
+    };
   }
 
   const modType: IntendedOrderType =
@@ -12044,7 +14128,7 @@ export async function brokerModifyManualOrder(params: {
   const effDir: 'BUY' | 'SELL' = matchedPos?.direction || manualDealRegistry[params.dealId]?.direction || 'BUY';
   const effSize = matchedPos?.size || manualDealRegistry[params.dealId]?.size || 0;
 
-  const prep = await ensurePreDispatchIntentAndSnapshot({
+  const prep = await manualCapitalExecutionService.ensurePreDispatchIntentAndSnapshot({
     acct,
     epic: effEpic,
     intentId: effIntentId,
@@ -12076,14 +14160,22 @@ export async function brokerModifyManualOrder(params: {
 
   let modRes: CapitalFetchResult;
   try {
-    modRes = await capitalFetch(
+    modRes = await manualCapitalFetch(
       acct,
       endpoint,
       {
         method: 'PUT',
         body: JSON.stringify(body),
       },
-      { intentId: effIntentId, epic: effEpic, requireClaimedIntent: true }
+      {
+        origin: 'MANUAL',
+        explicitUserConfirmation: true,
+        serverGrant: params.serverGrant,
+        riskReducingModify: Boolean(params.riskReducingModify && !params.isWorking),
+        intentId: effIntentId,
+        epic: effEpic,
+        requireClaimedIntent: true,
+      }
     );
   } catch (err: any) {
     const errMsg = err?.message || String(err);
@@ -12098,29 +14190,30 @@ export async function brokerModifyManualOrder(params: {
         effEpic,
         effDir,
         effSize,
-        prep.preSnapshot
+        prep.preSnapshot,
+        'MANUAL'
       );
       if (diffRes.outcome === 'CONFIRMED') {
         return { ok: true };
       }
       return { ok: false, reason: diffRes.notes || errMsg };
     }
-    const cur = await securityStore.getExecutionIntent(effIntentId);
+    const cur = await manualCapitalExecutionService.getManualIntent(effIntentId);
     if (cur && cur.status === 'SUBMISSION_IN_PROGRESS' && !cur.activeTransmissionId) {
-      await securityStore.updateExecutionIntentStatus(effIntentId, 'REJECTED', { reconciliationNotes: errMsg });
+      await manualCapitalExecutionService.updateManualIntentStatus(effIntentId, 'REJECTED', { reconciliationNotes: errMsg });
     }
     return { ok: false, reason: errMsg };
   }
 
   if (modRes.timedOut || (typeof modRes.status === 'number' && modRes.status >= 500)) {
-    const diffRes = await reconcileIntentByDiff(acct, effIntentId, effEpic, effDir, effSize, prep.preSnapshot);
+    const diffRes = await reconcileIntentByDiff(acct, effIntentId, effEpic, effDir, effSize, prep.preSnapshot, 'MANUAL');
     if (diffRes.outcome === 'CONFIRMED') {
       return { ok: true };
     }
     return { ok: false, reason: diffRes.notes || modRes.error || 'Network timeout/5xx modifying order on Capital.com' };
   }
   if (modRes.authFailed) {
-    await securityStore.updateExecutionIntentStatus(effIntentId, 'REJECTED', {
+    await manualCapitalExecutionService.updateManualIntentStatus(effIntentId, 'REJECTED', {
       reconciliationNotes: modRes.error || 'Capital.com session expired',
     });
     return { ok: false, reason: modRes.error || 'Capital.com session expired' };
@@ -12129,14 +14222,14 @@ export async function brokerModifyManualOrder(params: {
   const modData = modRes.data || {};
   const dealRef = modData.dealReference ? String(modData.dealReference) : undefined;
   if (modRes.ok && dealRef) {
-    await securityStore.updateExecutionIntentStatus(effIntentId, 'SUBMISSION_IN_PROGRESS', {
+    await manualCapitalExecutionService.updateManualIntentStatus(effIntentId, 'SUBMISSION_IN_PROGRESS', {
       brokerDealReference: dealRef,
     });
-    const confRes = await capitalFetch(acct, `/confirms/${dealRef}`, { method: 'GET' });
+    const confRes = await manualCapitalFetch(acct, `/confirms/${dealRef}`, { method: 'GET' }, { origin: 'MANUAL' });
     const confStatus = String(confRes.data?.dealStatus || '').toUpperCase();
     if (confRes.ok && confStatus === 'REJECTED') {
       const rejectReason = confRes.data.rejectReason || 'Modification rejected by Capital.com';
-      await securityStore.updateExecutionIntentStatus(effIntentId, 'REJECTED', {
+      await manualCapitalExecutionService.updateManualIntentStatus(effIntentId, 'REJECTED', {
         brokerDealReference: dealRef,
         reconciliationNotes: rejectReason,
       });
@@ -12148,20 +14241,20 @@ export async function brokerModifyManualOrder(params: {
       confRes.data &&
       ['ACCEPTED', 'OPEN', 'DELETED', 'MODIFIED'].includes(confStatus)
     ) {
-      await securityStore.updateExecutionIntentStatus(effIntentId, 'CONFIRMED', {
+      await manualCapitalExecutionService.updateManualIntentStatus(effIntentId, 'CONFIRMED', {
         brokerDealId: params.dealId,
         brokerDealReference: dealRef,
       });
       return { ok: true };
     }
-    const diffRes = await reconcileIntentByDiff(acct, effIntentId, effEpic, effDir, effSize, prep.preSnapshot);
+    const diffRes = await reconcileIntentByDiff(acct, effIntentId, effEpic, effDir, effSize, prep.preSnapshot, 'MANUAL');
     if (diffRes.outcome === 'CONFIRMED') {
       return { ok: true };
     }
     return { ok: false, reason: diffRes.notes || `Ambiguous /confirms/${dealRef} response` };
   }
   if (modRes.ok) {
-    const diffRes = await reconcileIntentByDiff(acct, effIntentId, effEpic, effDir, effSize, prep.preSnapshot);
+    const diffRes = await reconcileIntentByDiff(acct, effIntentId, effEpic, effDir, effSize, prep.preSnapshot, 'MANUAL');
     if (diffRes.outcome === 'CONFIRMED') {
       return { ok: true };
     }
@@ -12171,7 +14264,7 @@ export async function brokerModifyManualOrder(params: {
     modRes.status === 404
       ? 'Order or position no longer open on broker — refreshing latest state.'
       : modRes.error || modData?.errorCode || JSON.stringify(modData);
-  await securityStore.updateExecutionIntentStatus(effIntentId, 'REJECTED', {
+  await manualCapitalExecutionService.updateManualIntentStatus(effIntentId, 'REJECTED', {
     reconciliationNotes: failReason,
   });
   return { ok: false, reason: failReason };
@@ -12179,22 +14272,24 @@ export async function brokerModifyManualOrder(params: {
 
 // API: Modify Manual Working Limit Price, Stop-Loss, or Take-Profit (Manual Origin Only)
 app.put('/api/bot/manual-order/:id', async (req: Request, res: Response) => {
+  const authCtx = await authorizeManualOperatorRequest(req, res, {
+    endpoint: '/api/bot/manual-order/:id',
+    action: 'MANUAL_ORDER_MODIFY',
+    requiredPermission: 'terminal_trade',
+    requireExplicitConfirmation: true,
+  });
+  if (!authCtx) return;
+
   const { id } = req.params;
-  const { limitPrice, stopLoss, takeProfit, confirmed, simulateOnly, idempotencyKey } = req.body as {
+  const { limitPrice, stopLoss, takeProfit, simulateOnly, idempotencyKey, riskReducing } = req.body as {
     limitPrice?: number | null;
     stopLoss?: number | null;
     takeProfit?: number | null;
     confirmed?: boolean;
     simulateOnly?: boolean;
     idempotencyKey?: string;
+    riskReducing?: boolean;
   };
-
-  if (!confirmed) {
-    return res.status(400).json({
-      success: false,
-      error: 'Order/position modification requires explicit user confirmation (confirmed: true). Dragging a line never auto-modifies a Live order.',
-    });
-  }
 
   const trimmedIdempotencyKey = typeof idempotencyKey === 'string' ? idempotencyKey.trim() : '';
   if (!simulateOnly && !trimmedIdempotencyKey) {
@@ -12207,6 +14302,14 @@ app.put('/api/bot/manual-order/:id', async (req: Request, res: Response) => {
   if (trimmedIdempotencyKey) {
     const cached = manualIdempotencyCache.get(trimmedIdempotencyKey);
     if (cached && Date.now() - cached.ts < 120000) {
+      await recordManualOperatorAudit({
+        endpoint: '/api/bot/manual-order/:id',
+        action: 'MANUAL_ORDER_MODIFY',
+        operatorId: authCtx.operatorId,
+        sessionId: authCtx.sessionId,
+        outcome: 'IDEMPOTENT_REPLAY',
+        details: { id, idempotencyKey: trimmedIdempotencyKey },
+      }).catch(() => {});
       return res.status(cached.status).json({
         ...cached.response,
         deduplicated: true,
@@ -12218,10 +14321,6 @@ app.put('/api/bot/manual-order/:id', async (req: Request, res: Response) => {
         error: 'Duplicate modification request is already in flight. Please wait for broker confirmation.',
       });
     }
-  }
-
-  if (emergencyStop) {
-    return res.status(403).json({ success: false, error: 'Emergency stop is active. Trading halted.' });
   }
 
   const target = positions.find(p => p.id === id || p.dealId === id);
@@ -12275,6 +14374,37 @@ app.put('/api/bot/manual-order/:id', async (req: Request, res: Response) => {
       ? null
       : Number(takeProfit);
 
+  let isValidatedRiskReducingModify = false;
+  if (emergencyStop) {
+    if (isWorking) {
+      return res.status(403).json({
+        success: false,
+        code: 'EMERGENCY_STOP_RISK_REDUCING_ONLY',
+        error: 'Emergency stop is active. Modifying working orders is blocked (you may cancel them instead).',
+      });
+    }
+    const existingTp = target.tp && target.tp > 0 ? target.tp : null;
+    const tpUnchanged =
+      (nextTp === null && existingTp === null) ||
+      (nextTp !== null && existingTp !== null && Math.abs(nextTp - existingTp) <= sym.tick * 0.5);
+    const levelUnchanged = Math.abs(nextLevel - target.entryPrice) <= sym.tick * 0.5;
+    const slTightened =
+      nextSl !== null &&
+      nextSl > 0 &&
+      (target.sl <= 0 ||
+        (target.direction === 'BUY' ? nextSl > target.sl + sym.tick * 0.5 : nextSl < target.sl - sym.tick * 0.5));
+
+    if (riskReducing !== true || !levelUnchanged || !tpUnchanged || !slTightened) {
+      return res.status(403).json({
+        success: false,
+        code: 'EMERGENCY_STOP_RISK_REDUCING_ONLY',
+        error:
+          'Emergency stop is active. Only Stop Loss tightening (riskReducing: true) or closing an existing position is permitted.',
+      });
+    }
+    isValidatedRiskReducingModify = true;
+  }
+
   const check = validateManualOrderModification(sym, target, nextLevel, nextSl, nextTp);
   if (!check.valid) {
     return res.status(400).json({
@@ -12299,6 +14429,9 @@ app.put('/api/bot/manual-order/:id', async (req: Request, res: Response) => {
         sl: nextSl,
         tp: nextTp,
         intentId: `intent-man-mod-${trimmedIdempotencyKey}`,
+        explicitUserConfirmation: true,
+        serverGrant: authCtx.grant,
+        riskReducingModify: isValidatedRiskReducingModify,
       });
       if (!brokerRes.ok) {
         addLog(
@@ -12307,6 +14440,15 @@ app.put('/api/bot/manual-order/:id', async (req: Request, res: Response) => {
           target.epic,
           `[MANUAL MODIFY REJECTED — ROLLED BACK] ${target.direction} ${dealId}: ${brokerRes.reason}`
         );
+        await recordManualOperatorAudit({
+          endpoint: '/api/bot/manual-order/:id',
+          action: 'MANUAL_ORDER_MODIFY',
+          operatorId: authCtx.operatorId,
+          sessionId: authCtx.sessionId,
+          outcome: 'FAILED',
+          reason: brokerRes.reason || 'BROKER_REJECTED',
+          details: { dealId, epic: target.epic, idempotencyKey: trimmedIdempotencyKey },
+        }).catch(() => {});
         return res.status(400).json({
           success: false,
           error: brokerRes.reason || 'Capital.com rejected manual order modification',
@@ -12338,6 +14480,23 @@ app.put('/api/bot/manual-order/:id', async (req: Request, res: Response) => {
     }
     savePersistentState();
 
+    await recordManualOperatorAudit({
+      endpoint: '/api/bot/manual-order/:id',
+      action: isValidatedRiskReducingModify ? 'MANUAL_RISK_REDUCING_SL_TIGHTEN' : 'MANUAL_ORDER_MODIFY',
+      operatorId: authCtx.operatorId,
+      sessionId: authCtx.sessionId,
+      outcome: 'EXECUTED',
+      details: {
+        dealId,
+        epic: target.epic,
+        nextLevel,
+        nextSl,
+        nextTp,
+        riskReducingModify: isValidatedRiskReducingModify,
+        grantId: authCtx.grant.grantId,
+      },
+    }).catch(() => {});
+
     addLog(
       'SUCCESS',
       target.accountName,
@@ -12366,12 +14525,21 @@ app.put('/api/bot/manual-order/:id', async (req: Request, res: Response) => {
 
 // API: Deploy Qualified Package (Button in Command Center / Header)
 app.post('/api/bot/deploy-package', async (req: Request, res: Response) => {
+  const authCtx = await authorizeManualOperatorRequest(req, res, {
+    endpoint: '/api/bot/deploy-package',
+    action: 'MANUAL_DEPLOY_PACKAGE',
+    requiredPermission: 'terminal_trade',
+    requireExplicitConfirmation: true,
+  });
+  if (!authCtx) return;
+
   const { epic, direction, lot1MarginPct, lot2MarginPct, idempotencyKey } = req.body as {
     epic: SymbolEpic;
     direction: 'BUY' | 'SELL';
     lot1MarginPct?: number;
     lot2MarginPct?: number;
     idempotencyKey?: string;
+    confirmed?: boolean;
   };
 
   const trimmedIdempotencyKey = typeof idempotencyKey === 'string' ? idempotencyKey.trim() : '';
@@ -12384,6 +14552,14 @@ app.post('/api/bot/deploy-package', async (req: Request, res: Response) => {
 
   const cached = manualIdempotencyCache.get(trimmedIdempotencyKey);
   if (cached && Date.now() - cached.ts < 120000) {
+    await recordManualOperatorAudit({
+      endpoint: '/api/bot/deploy-package',
+      action: 'MANUAL_DEPLOY_PACKAGE',
+      operatorId: authCtx.operatorId,
+      sessionId: authCtx.sessionId,
+      outcome: 'IDEMPOTENT_REPLAY',
+      details: { epic, idempotencyKey: trimmedIdempotencyKey },
+    }).catch(() => {});
     return res.status(cached.status).json({
       ...cached.response,
       deduplicated: true,
@@ -12428,9 +14604,11 @@ app.post('/api/bot/deploy-package', async (req: Request, res: Response) => {
       direction,
       size: size1,
       tp: tpPx,
-      sl: null,
+      sl: slPx && slPx > 0 ? slPx : null,
       intentId: `intent-man-pkg-${trimmedIdempotencyKey}`,
       origin: 'MANUAL',
+      explicitUserConfirmation: true,
+      serverGrant: authCtx.grant,
     });
 
     if (mktRes.status === 'ACCEPTED') {
@@ -12438,6 +14616,12 @@ app.post('/api/bot/deploy-package', async (req: Request, res: Response) => {
         epic,
         direction,
         orderType: 'MARKET',
+        desiredSl: slPx && slPx > 0 ? slPx : null,
+        desiredTp: tpPx,
+        brokerSlConfirmed: Boolean(slPx && slPx > 0),
+        brokerTpConfirmed: Boolean(tpPx && tpPx > 0),
+        protectionStatus: slPx && slPx > 0 ? 'PROTECTED' : 'UNPROTECTED',
+        protectionAlert: null,
         createdAt: new Date().toISOString(),
       };
       positions.push({
@@ -12462,10 +14646,30 @@ app.post('/api/bot/deploy-package', async (req: Request, res: Response) => {
         unrealizedPnl: 0,
       });
       savePersistentState();
+      await recordManualOperatorAudit({
+        endpoint: '/api/bot/deploy-package',
+        action: 'MANUAL_DEPLOY_PACKAGE',
+        operatorId: authCtx.operatorId,
+        sessionId: authCtx.sessionId,
+        outcome: 'EXECUTED',
+        details: { epic, direction, size: size1, dealId: mktRes.dealId, grantId: authCtx.grant.grantId },
+      }).catch(() => {});
+    } else {
+      await recordManualOperatorAudit({
+        endpoint: '/api/bot/deploy-package',
+        action: 'MANUAL_DEPLOY_PACKAGE',
+        operatorId: authCtx.operatorId,
+        sessionId: authCtx.sessionId,
+        outcome: 'FAILED',
+        reason: mktRes.reason || mktRes.category || 'BROKER_REJECTED',
+        details: { epic, direction, size: size1 },
+      }).catch(() => {});
     }
 
     const okPayload = {
       success: mktRes.status === 'ACCEPTED',
+      error: mktRes.status === 'ACCEPTED' ? undefined : mktRes.reason || 'Manual deployment rejected by broker',
+      category: mktRes.category,
       positions,
       symbol: sym,
       brokerConfirmations: [
@@ -12497,132 +14701,401 @@ app.post('/api/bot/deploy-package', async (req: Request, res: Response) => {
     };
     if (mktRes.status === 'ACCEPTED') {
       manualIdempotencyCache.set(trimmedIdempotencyKey, { ts: Date.now(), status: 200, response: okPayload });
+      return res.json(okPayload);
     }
-    return res.json(okPayload);
+    return res.status(mktRes.category === 'EXPIRED_SESSION' ? 401 : 400).json(okPayload);
   } finally {
     inFlightIdempotencyKeys.delete(trimmedIdempotencyKey);
   }
 });
 
-// API: Close Position or Cancel Working Order on Capital.com (Supports both Manual and Autonomous items)
+// API: Close Position or Cancel Working Order on Capital.com
+// Explicitly permitted during Emergency Stop as a risk-reducing action by an authenticated operator;
+// guaranteed to invoke DELETE only (never increases exposure or reverses a position).
 app.delete('/api/bot/positions/:id', async (req: Request, res: Response) => {
+  const authCtx = await authorizeManualOperatorRequest(req, res, {
+    endpoint: '/api/bot/positions/:id',
+    action: 'MANUAL_RISK_REDUCING_CLOSE',
+    requiredPermission: 'terminal_trade',
+    requireExplicitConfirmation: true,
+  });
+  if (!authCtx) return;
+
+  if (emergencyStop && req.body?.riskReducing === false) {
+    return res.status(403).json({
+      success: false,
+      code: 'EMERGENCY_STOP_RISK_REDUCING_ONLY',
+      error: 'Only risk-reducing closures or working-order cancellations are permitted while Emergency Stop is active.',
+    });
+  }
+
   const { id } = req.params;
-  const target = positions.find(p => p.id === id || p.dealId === id);
+  let target = positions.find(p => p.id === id || p.dealId === id);
 
-  if (target) {
-    const dealId = target.dealId || target.id;
-    const isWorking =
-      target.orderStatus === 'WORKING' ||
-      target.lotType === 'PULLBACK_50' ||
-      target.lotType === 'MANUAL_LIMIT';
-    const meta = {
-      origin: (target.origin || 'MANUAL') as 'AUTO' | 'MANUAL',
-      leg: (target.leg || 'MANUAL') as 'LEG1' | 'LEG2' | 'MANUAL',
-      direction: target.direction,
-      waveId: target.waveId || null,
-    };
+  // If not tracked in local positions array, verify live broker state before closing/404
+  if (!target && portfolios.length > 0) {
+    const acct = portfolios[0];
+    const [posRes, woRes] = await Promise.all([
+      manualCapitalFetch(acct, '/positions', { method: 'GET' }, { origin: 'MANUAL' }).catch(() => null),
+      manualCapitalFetch(acct, '/workingorders', { method: 'GET' }, { origin: 'MANUAL' }).catch(() => null),
+    ]);
+    const livePos = posRes?.ok && Array.isArray(posRes.data?.positions)
+      ? posRes.data.positions.find((x: any) => x?.position?.dealId === id || x?.dealId === id)
+      : null;
+    const liveWo = !livePos && woRes?.ok && Array.isArray(woRes.data?.workingOrders)
+      ? woRes.data.workingOrders.find((x: any) => x?.workingOrderData?.dealId === id || x?.dealId === id)
+      : null;
 
-    const brokerOk = isWorking
-      ? await brokerCancelWorkingOrder(target.epic, dealId, `intent-cancel-wo-${dealId}`, meta)
-      : await brokerClosePosition(target.epic, dealId, `intent-close-pos-${dealId}`, meta);
-
-    if (!brokerOk) {
-      addLog(
-        'ERROR',
-        target.accountName,
-        target.epic,
-        `[${isWorking ? 'CANCEL' : 'CLOSE'}_FAILED_PRESERVING_STATE] Broker did not confirm removal of ${dealId}; preserving tracked position until reconciled.`
-      );
-      return res.status(502).json({
-        success: false,
-        error: `Capital.com did not confirm ${isWorking ? 'cancellation' : 'closure'} of ${dealId}. Check recovery status.`,
-        positions,
-      });
+    if (livePos) {
+      const p = livePos.position || livePos;
+      const bEpic = String(livePos.market?.epic || p.epic || 'GOLD');
+      const appEpic: SymbolEpic = REVERSE_BROKER_EPIC_MAP[bEpic] || 'XAUUSD';
+      target = {
+        id,
+        dealId: id,
+        accountName: acct.name,
+        epic: appEpic,
+        direction: p.direction === 'SELL' ? 'SELL' : 'BUY',
+        lotIndex: 0,
+        lotType: 'MANUAL_POSITION',
+        origin: 'MANUAL',
+        leg: 'MANUAL',
+        waveId: null,
+        orderStatus: 'FILLED',
+        entryPrice: Number(p.level || 0),
+        currentPrice: Number(p.level || 0),
+        size: Number(p.size || 0),
+        marginPct: 0,
+        sl: Number(p.stopLevel || 0),
+        tp: p.profitLevel ? Number(p.profitLevel) : null,
+        openTime: p.createdDateUTC || new Date().toISOString(),
+        unrealizedPnl: Number(p.upl || 0),
+      };
+    } else if (liveWo) {
+      const w = liveWo.workingOrderData || liveWo;
+      const bEpic = String(liveWo.marketData?.epic || w.epic || 'GOLD');
+      const appEpic: SymbolEpic = REVERSE_BROKER_EPIC_MAP[bEpic] || 'XAUUSD';
+      target = {
+        id,
+        dealId: id,
+        accountName: acct.name,
+        epic: appEpic,
+        direction: w.direction === 'SELL' ? 'SELL' : 'BUY',
+        lotIndex: 1,
+        lotType: 'MANUAL_LIMIT',
+        origin: 'MANUAL',
+        leg: 'MANUAL',
+        waveId: null,
+        orderStatus: 'WORKING',
+        entryPrice: Number(w.orderLevel || 0),
+        currentPrice: Number(w.orderLevel || 0),
+        size: Number(w.orderSize || 0),
+        marginPct: 0,
+        sl: Number(w.stopLevel || 0),
+        tp: w.profitLevel ? Number(w.profitLevel) : null,
+        openTime: w.createdDateUTC || new Date().toISOString(),
+        unrealizedPnl: 0,
+      };
     }
+  }
 
-    markDealClosed(dealId);
-    positions = positions.filter(p => p.id !== id && p.dealId !== id);
-    delete manualDealRegistry[dealId];
+  if (!target) {
+    return res.status(404).json({
+      success: false,
+      error: `Open position or working order ${id} not found.`,
+    });
+  }
 
+  const dealId = target.dealId || target.id;
+  const isWorking =
+    target.orderStatus === 'WORKING' ||
+    target.lotType === 'PULLBACK_50' ||
+    target.lotType === 'MANUAL_LIMIT';
+  const meta = {
+    origin: (target.origin || 'MANUAL') as 'AUTO' | 'MANUAL',
+    leg: (target.leg || 'MANUAL') as 'LEG1' | 'LEG2' | 'MANUAL',
+    direction: target.direction,
+    waveId: target.waveId || null,
+    explicitUserConfirmation: true,
+    serverGrant: authCtx.grant,
+    riskReducingAction: true,
+  };
+
+  const rawIdem = typeof req.body?.idempotencyKey === 'string' ? req.body.idempotencyKey.trim() : '';
+  const intentId = rawIdem
+    ? `intent-${isWorking ? 'cancel-wo' : 'close-pos'}-${dealId}-${rawIdem}`
+    : `intent-${isWorking ? 'cancel-wo' : 'close-pos'}-${dealId}`;
+
+  const brokerOk = isWorking
+    ? await brokerCancelWorkingOrder(target.epic, dealId, intentId, meta)
+    : await brokerClosePosition(target.epic, dealId, intentId, meta);
+
+  if (!brokerOk) {
     addLog(
-      'WARN',
+      'ERROR',
       target.accountName,
       target.epic,
-      `${isWorking ? 'Cancelled pending order' : 'Closed open position'} [${target.origin || 'MANUAL'} ${target.direction} · DealID: ${dealId}] @ $${target.entryPrice}`
+      `[${isWorking ? 'CANCEL' : 'CLOSE'}_FAILED_PRESERVING_STATE] Broker did not confirm removal of ${dealId}; preserving tracked position until reconciled.`
     );
+    await recordManualOperatorAudit({
+      endpoint: '/api/bot/positions/:id',
+      action: isWorking ? 'MANUAL_WORKING_ORDER_CANCEL' : 'MANUAL_POSITION_CLOSE',
+      operatorId: authCtx.operatorId,
+      sessionId: authCtx.sessionId,
+      outcome: 'FAILED',
+      reason: 'BROKER_CLOSURE_NOT_CONFIRMED',
+      details: { dealId, epic: target.epic, emergencyStop },
+    }).catch(() => {});
+    return res.status(502).json({
+      success: false,
+      error: `Capital.com did not confirm ${isWorking ? 'cancellation' : 'closure'} of ${dealId}. Check recovery status.`,
+      positions,
+    });
   }
+
+  markDealClosed(dealId);
+  positions = positions.filter(p => p.id !== id && p.dealId !== id);
+  delete manualDealRegistry[dealId];
+
+  addLog(
+    'WARN',
+    target.accountName,
+    target.epic,
+    `${isWorking ? 'Cancelled pending order' : 'Closed open position'} [${target.origin || 'MANUAL'} ${target.direction} · DealID: ${dealId}] @ $${target.entryPrice}${emergencyStop ? ' (Risk-reducing action during Emergency Stop)' : ''}`
+  );
+  await recordManualOperatorAudit({
+    endpoint: '/api/bot/positions/:id',
+    action: isWorking ? 'MANUAL_WORKING_ORDER_CANCEL' : 'MANUAL_POSITION_CLOSE',
+    operatorId: authCtx.operatorId,
+    sessionId: authCtx.sessionId,
+    outcome: 'EXECUTED',
+    details: {
+      dealId,
+      epic: target.epic,
+      direction: target.direction,
+      emergencyStop,
+      riskReducing: true,
+      grantId: authCtx.grant.grantId,
+    },
+  }).catch(() => {});
   savePersistentState();
-  res.json({ success: true, positions });
+  res.json({ success: true, riskReducing: true, emergencyStop, positions });
 });
 
 // Requirement 6: Global Execution Pause is strictly independent of per-instrument AUTO/MANUAL settings!
 app.post('/api/bot/global-pause', async (req: Request, res: Response) => {
+  const authCtx = await authorizeManualOperatorRequest(req, res, {
+    endpoint: '/api/bot/global-pause',
+    action: 'GLOBAL_PAUSE_TOGGLE',
+    requiredPermission: 'terminal_trade',
+    requireExplicitConfirmation: false,
+  });
+  if (!authCtx) return;
+
   const { paused } = req.body as { paused?: boolean };
   if (typeof paused === 'boolean') {
+    if (!paused && emergencyStop) {
+      return res.status(403).json({
+        success: false,
+        code: 'EMERGENCY_STOP_ACTIVE',
+        error: 'Cannot resume execution via global-pause while Emergency Stop is active. Use explicit authorized Emergency Release first.',
+        running: false,
+        globalPaused,
+        emergencyStop,
+      });
+    }
     globalPaused = paused;
     botRunning = !paused && !emergencyStop;
     if (paused) {
       addLog('WARN', 'System', 'ALL', '[GLOBAL PAUSE ENABLED] Autonomous execution paused globally. Per-instrument AUTO/MANUAL settings & open positions preserved.');
     } else {
-      emergencyStop = false;
-      botRunning = true;
       addLog('SUCCESS', 'System', 'ALL', '[GLOBAL EXECUTION RESUMED] Autonomous execution resumed for instruments configured in AUTO mode.');
     }
     for (const ep of Object.keys(symbolsState) as SymbolEpic[]) {
       const sym = symbolsState[ep];
       await reconcileWaveStateAndEvaluateConfirmedBricks(sym, false, !paused);
     }
+    await securityStore.saveSafetyControlState({
+      emergencyStop,
+      globalPaused,
+      updatedAtMs: Date.now(),
+      updatedAt: new Date().toISOString(),
+      updatedByOperatorId: authCtx.operatorId,
+      updatedBySessionId: authCtx.sessionId,
+      reason: paused ? 'Global pause enabled' : 'Global pause released',
+    }).catch(() => {});
     savePersistentState();
   }
   res.json({ running: !emergencyStop && !globalPaused, globalPaused, emergencyStop });
 });
 
 app.post('/api/bot/toggle', async (req: Request, res: Response) => {
+  const authCtx = await authorizeManualOperatorRequest(req, res, {
+    endpoint: '/api/bot/toggle',
+    action: 'BOT_TOGGLE',
+    requiredPermission: 'terminal_trade',
+    requireExplicitConfirmation: false,
+  });
+  if (!authCtx) return;
+
   const { running } = req.body;
   if (typeof running === 'boolean') {
+    if (running && emergencyStop) {
+      return res.status(403).json({
+        success: false,
+        code: 'EMERGENCY_STOP_ACTIVE',
+        error: 'Cannot start autonomous execution while Emergency Stop is active. Use explicit authorized Emergency Release first.',
+        running: false,
+        globalPaused,
+        emergencyStop,
+      });
+    }
     globalPaused = !running;
-    botRunning = running;
+    botRunning = running && !emergencyStop;
     if (!running) {
       addLog('WARN', 'System', 'ALL', '[GLOBAL PAUSE ENABLED] Engine paused. Per-instrument AUTO/MANUAL settings & open positions preserved.');
     } else {
-      emergencyStop = false;
       addLog('SUCCESS', 'System', 'ALL', '[GLOBAL EXECUTION RESUMED] 24x7 Engine Armed for AUTO-configured instruments.');
     }
     for (const ep of Object.keys(symbolsState) as SymbolEpic[]) {
       const sym = symbolsState[ep];
       await reconcileWaveStateAndEvaluateConfirmedBricks(sym, false, running);
     }
+    await securityStore.saveSafetyControlState({
+      emergencyStop,
+      globalPaused,
+      updatedAtMs: Date.now(),
+      updatedAt: new Date().toISOString(),
+      updatedByOperatorId: authCtx.operatorId,
+      updatedBySessionId: authCtx.sessionId,
+      reason: running ? 'Bot toggle armed' : 'Bot toggle paused',
+    }).catch(() => {});
     savePersistentState();
   }
   res.json({ running: !emergencyStop && !globalPaused, globalPaused, emergencyStop });
 });
 
-app.post('/api/bot/panic-stop', (req: Request, res: Response) => {
+app.post('/api/bot/panic-stop', async (req: Request, res: Response) => {
+  const authCtx = await authorizeManualOperatorRequest(req, res, {
+    endpoint: '/api/bot/panic-stop',
+    action: 'EMERGENCY_STOP_ACTIVATE',
+    requiredPermission: 'terminal_trade',
+    requireExplicitConfirmation: false,
+  });
+  if (!authCtx) return;
+
   emergencyStop = true;
   globalPaused = true;
   botRunning = false;
-  const count = positions.length;
-  positions = [];
+  safetyPersistenceDegraded = false;
+  const openCount = positions.length;
+  // Preserve tracked open positions so an authenticated operator can still inspect and close them during Emergency Stop!
   for (const epic of Object.keys(symbolsState) as SymbolEpic[]) {
-    symbolsState[epic].activeSide = null;
-    symbolsState[epic].activeLots = 0;
     symbolsState[epic].config.autoMode = false;
     modeVersions[epic] = (modeVersions[epic] || 1) + 1;
     waveStates[epic] = createInitialWaveState();
   }
-  addLog('ERROR', 'System', 'ALL', `EMERGENCY STOP TRIGGERED! ${count} active deals halted. All instruments set to MANUAL.`);
-  savePersistentState();
-  res.json({ success: true, liquidatedCount: count });
+
+  await securityStore.saveSafetyControlState({
+    emergencyStop: true,
+    globalPaused: true,
+    updatedAtMs: Date.now(),
+    updatedAt: new Date().toISOString(),
+    updatedByOperatorId: authCtx.operatorId,
+    updatedBySessionId: authCtx.sessionId,
+    reason: String(req.body?.reason || 'Operator activated Emergency Stop').slice(0, 200),
+  }).catch(() => {});
+  savePersistentStateLocalOnly();
+
+  await recordManualOperatorAudit({
+    endpoint: '/api/bot/panic-stop',
+    action: 'EMERGENCY_STOP_ACTIVATE',
+    operatorId: authCtx.operatorId,
+    sessionId: authCtx.sessionId,
+    outcome: 'EXECUTED',
+    details: { trackedOpenPositions: openCount, allInstrumentsManual: true },
+  }).catch(() => {});
+
+  addLog('ERROR', 'System', 'ALL', `EMERGENCY STOP TRIGGERED! New exposure halted; ${openCount} tracked position(s) preserved for risk-reducing close. All 5 instruments set to MANUAL.`);
+  res.json({ success: true, emergencyStop: true, globalPaused: true, trackedOpenPositions: openCount, liquidatedCount: openCount });
 });
 
-app.post('/api/bot/resume-emergency', (req: Request, res: Response) => {
+app.post('/api/bot/resume-emergency', async (req: Request, res: Response) => {
+  const authCtx = await authorizeManualOperatorRequest(req, res, {
+    endpoint: '/api/bot/resume-emergency',
+    action: 'EMERGENCY_STOP_RELEASE',
+    requiredPermission: 'emergency_release',
+    requireExplicitConfirmation: true,
+  });
+  if (!authCtx) return;
+
+  const allowPreviewFallback = await shouldAllowPreviewInMemoryFallback();
+  const saveRes = await securityStore.saveSafetyControlState({
+    emergencyStop: false,
+    globalPaused,
+    updatedAtMs: Date.now(),
+    updatedAt: new Date().toISOString(),
+    updatedByOperatorId: authCtx.operatorId,
+    updatedBySessionId: authCtx.sessionId,
+    reason: String(req.body?.reason || 'Operator explicitly released Emergency Stop').slice(0, 200),
+  });
+  if (!saveRes.ok && !allowPreviewFallback) {
+    await recordManualOperatorAudit({
+      endpoint: '/api/bot/resume-emergency',
+      action: 'EMERGENCY_STOP_RELEASE',
+      operatorId: authCtx.operatorId,
+      sessionId: authCtx.sessionId,
+      outcome: 'FAILED',
+      reason: saveRes.reason,
+      strict: false,
+    }).catch(() => {});
+    return res.status(503).json({
+      success: false,
+      code: 'SAFETY_STATE_PERSISTENCE_FAILED',
+      error: `Unable to persist Emergency Stop release durably (${saveRes.reason}). Emergency Stop remains active.`,
+      emergencyStop: true,
+    });
+  }
+
   emergencyStop = false;
-  globalPaused = false;
-  botRunning = true;
-  syncAllLiveMarkets();
-  addLog('SUCCESS', 'System', 'ALL', 'Emergency lock lifted. Capital.com market feeds and Renko engines re-armed.');
-  savePersistentState();
-  res.json({ success: true });
+  safetyPersistenceDegraded = false;
+  // Strictly preserve globalPaused and all 5 instruments' MANUAL setting (autoMode: false)
+  botRunning = !emergencyStop && !globalPaused;
+  if (isTradingWorkerEnabled() || activeTestBrokerAdapter) {
+    syncAllLiveMarkets();
+  } else {
+    void syncReadOnlyCapitalMarketData();
+  }
+  savePersistentStateLocalOnly();
+
+  await recordManualOperatorAudit({
+    endpoint: '/api/bot/resume-emergency',
+    action: 'EMERGENCY_STOP_RELEASE',
+    operatorId: authCtx.operatorId,
+    sessionId: authCtx.sessionId,
+    outcome: 'EXECUTED',
+    details: {
+      emergencyStop: false,
+      globalPaused,
+      botRunning,
+      allManual: (Object.keys(symbolsState) as SymbolEpic[]).every(ep => !symbolsState[ep].config.autoMode),
+    },
+    strict: !allowPreviewFallback,
+  }).catch(() => {});
+
+  addLog(
+    'SUCCESS',
+    'System',
+    'ALL',
+    `Emergency lock released by operator ${authCtx.operatorId} for manual trading. Autonomous AUTO execution remains DISABLED/PAUSED.`
+  );
+  res.json({
+    success: true,
+    emergencyStop,
+    globalPaused,
+    running: !emergencyStop && !globalPaused,
+    manualTradingEnabled: !emergencyStop && !isShuttingDown,
+  });
 });
 
 app.post('/api/bot/calculate-lot', (req: Request, res: Response) => {
@@ -13178,7 +15651,7 @@ app.post('/api/setup/complete', async (req: Request, res: Response) => {
     deviceId,
     platform,
     role: 'terminal_user',
-    permissions: ['terminal_read', 'terminal_trade'],
+    permissions: ['terminal_read', 'terminal_trade', 'emergency_release'],
     createdAtMs: now,
     expiresAtMs: now + ttlMs,
     lastSeenAtMs: now,
@@ -15971,6 +18444,12 @@ app.use('/api', (err: any, req: Request, res: Response, next: any) => {
 });
 
 async function startServer() {
+  // Hydrate durable safety control state from Firestore (never overwrite persisted emergencyStop=true with false)
+  await hydrateSafetyControlState();
+
+  // Hydrate encrypted broker credentials and Renko checkpoints from Firestore vault on server boot
+  void hydrateBrokerCredsFromVault();
+
   // Always initialize read-only Renko chart history from cached candles on startup
   // without starting the worker, acquiring a lease, or evaluating orders.
   await initializeSafeReadOnlyRenkoChartHistory();

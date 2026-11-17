@@ -233,6 +233,29 @@ export const Header: React.FC<HeaderProps> = ({
                   : 'OFFLINE'}
               </span>
             </div>
+
+            {emergencyStop ? (
+              <button
+                type="button"
+                onClick={onResumeEmergency}
+                title="Emergency stop is active. Click to unlock manual trading (AUTO remains disabled)."
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-rose-600/25 hover:bg-rose-600/40 border border-rose-500/60 text-rose-200 font-mono text-[10px] font-extrabold whitespace-nowrap shrink-0 transition"
+              >
+                <ShieldAlert className="w-3 h-3 text-rose-400" />
+                <span>EMERGENCY HALT · Unlock Manual</span>
+              </button>
+            ) : (
+              <span
+                title="Manual chart and ticket execution enabled; autonomous AUTO trading disabled."
+                className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-900/90 border border-slate-700/80 font-mono text-[10px] font-bold whitespace-nowrap shrink-0 text-slate-300"
+              >
+                <span className="text-emerald-400">MANUAL: READY</span>
+                <span className="text-slate-600">·</span>
+                <span className={globalPaused || autoCount === 0 ? 'text-amber-300' : 'text-cyan-300'}>
+                  AUTO: {globalPaused || autoCount === 0 ? 'OFF' : `ARMED (${autoCount})`}
+                </span>
+              </span>
+            )}
           </div>
 
           {/* Zone 2: Main Navigation Tabs (Scrollable horizontally on mobile, centered/aligned on desktop) */}
@@ -273,6 +296,28 @@ export const Header: React.FC<HeaderProps> = ({
 
           {/* Zone 3: Essential Account & App Controls */}
           <div className="flex items-center gap-1 shrink-0">
+            {!emergencyStop ? (
+              <button
+                type="button"
+                onClick={onPanicStop}
+                title="Emergency Stop (Halts all manual and autonomous trading)"
+                className="h-7 px-2 rounded-lg bg-rose-500/15 hover:bg-rose-600/30 text-rose-300 border border-rose-500/40 text-[10px] font-mono font-extrabold flex items-center gap-1 transition whitespace-nowrap"
+              >
+                <ShieldAlert className="w-3 h-3 text-rose-400" />
+                <span className="hidden md:inline">STOP</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={onResumeEmergency}
+                title="Unlock manual trading (keeps AUTO disabled)"
+                className="h-7 px-2 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/35 text-emerald-300 border border-emerald-400/50 text-[10px] font-mono font-extrabold flex items-center gap-1 transition whitespace-nowrap"
+              >
+                <Shield className="w-3 h-3 text-emerald-400" />
+                <span className="hidden md:inline">Unlock Manual</span>
+              </button>
+            )}
+
             {onOpenNativeApps && (
               <button
                 type="button"
