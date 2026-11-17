@@ -88,6 +88,13 @@ html[data-theme="arctic"][data-high-contrast="true"] {
 }
 
 @layer base {
+  html {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+
   body {
     background-color: var(--bg-canvas);
     color: var(--text-primary);
@@ -100,6 +107,7 @@ html[data-theme="arctic"][data-high-contrast="true"] {
   pre,
   .font-mono {
     font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-feature-settings: "zero" 0;
   }
 }
 
@@ -162,57 +170,52 @@ html[data-theme="arctic"][data-high-contrast="true"] {
 }
 
 /* ============================================================================
-   3D DIMENSIONAL BEVELED RENKO BRICKS (Pure CSS 3D Isometric / Extruded Faces)
+   HIGH-CLARITY 3D / 2D RENKO BRICKS (Sharp crisp edges on Retina & 4K HiDPI)
    Does not alter underlying price coordinates or brick dimensions
    ============================================================================ */
 .renko-chart-surface {
   background:
-    radial-gradient(circle at 50% 18%, rgba(16, 185, 129, 0.06), transparent 55%),
-    radial-gradient(circle at 82% 80%, rgba(6, 182, 212, 0.05), transparent 50%),
-    linear-gradient(180deg, #050811 0%, #070c18 52%, #050810 100%);
+    radial-gradient(circle at 50% 15%, rgba(16, 185, 129, 0.045), transparent 55%),
+    linear-gradient(180deg, #050811 0%, #070b16 55%, #050810 100%);
 }
 
 .renko-brick-3d {
   position: absolute;
-  border-radius: 3px;
-  transform-style: preserve-3d;
-  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), filter 0.2s ease, box-shadow 0.2s ease;
-  will-change: transform, opacity;
+  border-radius: 2px;
+  transition: transform 0.16s cubic-bezier(0.16, 1, 0.3, 1), filter 0.16s ease;
 }
 
 .renko-brick-3d:hover {
-  transform: translate3d(0, -2px, 6px) scale(1.05);
+  transform: translateY(-1px) scale(1.04);
   z-index: 35 !important;
   filter: brightness(1.14);
 }
 
-/* Bullish 3D Emerald Brick */
+/* Bullish 3D Emerald Brick (Crisp bevel, no blurry outer bloom) */
 .renko-brick-3d-bull {
-  background: linear-gradient(155deg, #34d399 0%, #10b981 48%, #047857 100%);
-  border-top: 1px solid rgba(167, 243, 208, 0.85);
-  border-left: 1px solid rgba(110, 231, 183, 0.65);
-  border-right: 1px solid rgba(4, 120, 87, 0.9);
-  border-bottom: 1px solid rgba(6, 78, 59, 0.95);
+  background: linear-gradient(160deg, #34d399 0%, #10b981 52%, #059669 100%);
+  border-top: 1px solid #a7f3d0;
+  border-left: 1px solid #6ee7b7;
+  border-right: 1px solid #047857;
+  border-bottom: 1px solid #065f46;
   box-shadow:
-    3px 4px 10px rgba(0, 0, 0, 0.65),
-    0 0 12px rgba(16, 185, 129, 0.22),
-    inset 0 1px 1px rgba(255, 255, 255, 0.35),
-    inset -2px -2px 4px rgba(2, 44, 34, 0.55);
+    2px 2px 4px rgba(0, 0, 0, 0.55),
+    inset 0 1px 0 rgba(255, 255, 255, 0.32);
 }
 
 /* Top extruded bevel face (Bullish) */
 .renko-brick-3d-bull::before {
   content: "";
   position: absolute;
-  top: -5px;
-  left: 2px;
-  right: -3px;
-  height: 5px;
-  background: linear-gradient(90deg, #6ee7b7 0%, #34d399 65%, #10b981 100%);
-  transform: skewX(-42deg);
+  top: -3.5px;
+  left: 1.5px;
+  right: -2px;
+  height: 3.5px;
+  background: linear-gradient(90deg, #6ee7b7 0%, #34d399 70%, #10b981 100%);
+  transform: skewX(-40deg);
   transform-origin: bottom left;
-  border-radius: 2px 2px 0 0;
-  border-top: 1px solid rgba(209, 250, 229, 0.75);
+  border-radius: 1px 1px 0 0;
+  border-top: 1px solid rgba(209, 250, 229, 0.85);
   pointer-events: none;
 }
 
@@ -220,45 +223,42 @@ html[data-theme="arctic"][data-high-contrast="true"] {
 .renko-brick-3d-bull::after {
   content: "";
   position: absolute;
-  top: -3px;
-  bottom: 2px;
-  right: -5px;
-  width: 5px;
-  background: linear-gradient(180deg, #059669 0%, #047857 60%, #064e3b 100%);
-  transform: skewY(-42deg);
+  top: -2px;
+  bottom: 1.5px;
+  right: -3.5px;
+  width: 3.5px;
+  background: linear-gradient(180deg, #059669 0%, #047857 65%, #064e3b 100%);
+  transform: skewY(-40deg);
   transform-origin: top left;
-  border-radius: 0 2px 2px 0;
-  box-shadow: 2px 2px 5px rgba(0, 0, 0, 0.5);
+  border-radius: 0 1px 1px 0;
   pointer-events: none;
 }
 
-/* Bearish 3D Crimson Brick */
+/* Bearish 3D Crimson Brick (Crisp bevel, no blurry outer bloom) */
 .renko-brick-3d-bear {
-  background: linear-gradient(155deg, #fb7185 0%, #f43f5e 48%, #be123c 100%);
-  border-top: 1px solid rgba(254, 205, 211, 0.85);
-  border-left: 1px solid rgba(253, 164, 175, 0.65);
-  border-right: 1px solid rgba(159, 18, 57, 0.9);
-  border-bottom: 1px solid rgba(136, 19, 55, 0.95);
+  background: linear-gradient(160deg, #fb7185 0%, #f43f5e 52%, #e11d48 100%);
+  border-top: 1px solid #fecdd3;
+  border-left: 1px solid #fda4af;
+  border-right: 1px solid #be123c;
+  border-bottom: 1px solid #9f1239;
   box-shadow:
-    3px 4px 10px rgba(0, 0, 0, 0.65),
-    0 0 12px rgba(244, 63, 94, 0.22),
-    inset 0 1px 1px rgba(255, 255, 255, 0.35),
-    inset -2px -2px 4px rgba(76, 5, 25, 0.55);
+    2px 2px 4px rgba(0, 0, 0, 0.55),
+    inset 0 1px 0 rgba(255, 255, 255, 0.28);
 }
 
 /* Top extruded bevel face (Bearish) */
 .renko-brick-3d-bear::before {
   content: "";
   position: absolute;
-  top: -5px;
-  left: 2px;
-  right: -3px;
-  height: 5px;
-  background: linear-gradient(90deg, #fda4af 0%, #fb7185 65%, #f43f5e 100%);
-  transform: skewX(-42deg);
+  top: -3.5px;
+  left: 1.5px;
+  right: -2px;
+  height: 3.5px;
+  background: linear-gradient(90deg, #fda4af 0%, #fb7185 70%, #f43f5e 100%);
+  transform: skewX(-40deg);
   transform-origin: bottom left;
-  border-radius: 2px 2px 0 0;
-  border-top: 1px solid rgba(255, 228, 230, 0.75);
+  border-radius: 1px 1px 0 0;
+  border-top: 1px solid rgba(255, 228, 230, 0.85);
   pointer-events: none;
 }
 
@@ -266,53 +266,48 @@ html[data-theme="arctic"][data-high-contrast="true"] {
 .renko-brick-3d-bear::after {
   content: "";
   position: absolute;
-  top: -3px;
-  bottom: 2px;
-  right: -5px;
-  width: 5px;
-  background: linear-gradient(180deg, #e11d48 0%, #be123c 60%, #881337 100%);
-  transform: skewY(-42deg);
+  top: -2px;
+  bottom: 1.5px;
+  right: -3.5px;
+  width: 3.5px;
+  background: linear-gradient(180deg, #e11d48 0%, #be123c 65%, #881337 100%);
+  transform: skewY(-40deg);
   transform-origin: top left;
-  border-radius: 0 2px 2px 0;
-  box-shadow: 2px 2px 5px rgba(0, 0, 0, 0.5);
+  border-radius: 0 1px 1px 0;
   pointer-events: none;
 }
 
 /* ============================================================================
-   2D FLAT RENKO BRICKS (Clean flat institutional trading view option)
+   2D FLAT RENKO BRICKS (Ultra-sharp institutional trading view option)
    ============================================================================ */
 .renko-brick-2d {
   position: absolute;
-  border-radius: 2px;
-  transform: translateZ(0);
-  transition: transform 0.15s ease, filter 0.15s ease;
-  will-change: transform, opacity;
+  border-radius: 1.5px;
+  transition: transform 0.14s ease, filter 0.14s ease;
 }
 
 .renko-brick-2d:hover {
-  transform: scale(1.05);
+  transform: scale(1.04);
   z-index: 35 !important;
-  filter: brightness(1.22);
+  filter: brightness(1.18);
 }
 
 .renko-brick-2d-bull {
   background-color: #10b981;
-  border: 1px solid #34d399;
-  box-shadow: 0 1px 4px rgba(16, 185, 129, 0.35);
+  border: 1px solid #6ee7b7;
 }
 
 .renko-brick-2d-bear {
   background-color: #f43f5e;
-  border: 1px solid #fb7185;
-  box-shadow: 0 1px 4px rgba(244, 63, 94, 0.35);
+  border: 1px solid #fda4af;
 }
 
 /* Reversal Pivot Highlight Badge on Brick */
 .renko-brick-reversal {
   box-shadow:
-    3px 4px 12px rgba(0, 0, 0, 0.75),
-    0 0 16px rgba(251, 191, 36, 0.38),
-    inset 0 1px 2px rgba(255, 255, 255, 0.5);
+    2px 2px 6px rgba(0, 0, 0, 0.65),
+    0 0 0 1px rgba(251, 191, 36, 0.55),
+    inset 0 1px 0 rgba(255, 255, 255, 0.45);
 }
 
 /* ============================================================================

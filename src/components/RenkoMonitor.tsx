@@ -1842,17 +1842,17 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
     .filter(l => l.price > 0)
     .sort((a, b) => a.trueYPct - b.trueYPct);
 
-  const MIN_BADGE_GAP = 4.6;
+  const MIN_BADGE_GAP = 6.0;
   for (let i = 1; i < sortedLevels.length; i++) {
     if (sortedLevels[i].badgeYPct - sortedLevels[i - 1].badgeYPct < MIN_BADGE_GAP) {
       sortedLevels[i].badgeYPct = sortedLevels[i - 1].badgeYPct + MIN_BADGE_GAP;
     }
   }
-  if (sortedLevels.length > 0 && sortedLevels[sortedLevels.length - 1].badgeYPct > 95) {
-    sortedLevels[sortedLevels.length - 1].badgeYPct = 95;
+  if (sortedLevels.length > 0 && sortedLevels[sortedLevels.length - 1].badgeYPct > 93.5) {
+    sortedLevels[sortedLevels.length - 1].badgeYPct = 93.5;
     for (let i = sortedLevels.length - 2; i >= 0; i--) {
       if (sortedLevels[i + 1].badgeYPct - sortedLevels[i].badgeYPct < MIN_BADGE_GAP) {
-        sortedLevels[i].badgeYPct = Math.max(4, sortedLevels[i + 1].badgeYPct - MIN_BADGE_GAP);
+        sortedLevels[i].badgeYPct = Math.max(4.5, sortedLevels[i + 1].badgeYPct - MIN_BADGE_GAP);
       }
     }
   }
@@ -2161,7 +2161,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
   const plotSlotCount = Math.max(1, visibleBricks.length + reserveFormingSlot);
   const plotSlotWidthPct = 98 / plotSlotCount;
   const computedBrickWidthPct = Math.max(0.22, plotSlotWidthPct * 0.84);
-  const isDenseBricks = visibleBricks.length > 70;
+  const isDenseBricks = visibleBricks.length > 50;
 
   const brickIndexToPlotXPct = (brickIdx: number) => {
     if (visibleBricks.length === 0) return 50;
@@ -3362,7 +3362,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
         <div className="flex-1 flex flex-row min-h-0">
           <div className="flex-1 flex flex-col min-w-0 min-h-0 renko-chart-surface">
             {/* Compact Top Brick Inspector + Active Drawing Status Strip */}
-            <div className="bg-[#080d18]/95 border-b border-slate-800/80 px-2.5 py-1 flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] shrink-0">
+            <div className="bg-[#080d18]/95 border-b border-slate-800/80 px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 font-mono text-xs shrink-0">
               {toolBannerText ? (
                 <div className="flex items-center gap-2 text-cyan-200 font-bold">
                   <span>{toolBannerText}</span>
@@ -3374,13 +3374,13 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                       setHoverAnchor(null);
                       setTextDraft(null);
                     }}
-                    className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-[10px]"
+                    className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-100 text-[11px]"
                   >
                     Done
                   </button>
                 </div>
               ) : hoveredBrick ? (
-                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 tabular-nums">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 tabular-nums">
                   <span className="text-cyan-300 font-bold">
                     #{hoveredBrick.index} ({hoveredBrick.time})
                   </span>
@@ -3389,10 +3389,10 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                       ? `▲ GREEN (#${brickRunMeta[hoveredBrick.index]?.runCount || 1})`
                       : `▼ RED (#${brickRunMeta[hoveredBrick.index]?.runCount || 1})`}
                   </span>
-                  <span className="text-slate-400">
+                  <span className="text-slate-300">
                     O: <strong className="text-white">${fmtPrice(hoveredBrick.open, activeSymbol.tick)}</strong>
                   </span>
-                  <span className="text-slate-400">
+                  <span className="text-slate-300">
                     C: <strong className="text-white">${fmtPrice(hoveredBrick.close, activeSymbol.tick)}</strong>
                   </span>
                   {activeSymbol.formingBrick && (
@@ -3403,14 +3403,14 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                   )}
                 </div>
               ) : (
-                <span className="text-slate-400">
+                <span className="text-slate-300">
                   Drag to pan · Pinch or bottom buttons to zoom · Double-tap or right-click for limit order ticket
                 </span>
               )}
 
-              <div className="flex items-center gap-2.5 text-slate-400 tabular-nums ml-auto">
+              <div className="flex items-center gap-3 text-slate-300 tabular-nums ml-auto">
                 {pickingChartLimitPrice && (
-                  <span className="px-2 py-0.5 rounded bg-amber-400 text-slate-950 font-extrabold text-[10px]">
+                  <span className="px-2 py-0.5 rounded bg-amber-400 text-slate-950 font-extrabold text-[11px]">
                     Click chart price level to set Limit Price
                   </span>
                 )}
@@ -3421,7 +3421,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                     {((crosshairPos.price - activeSymbol.cmp) / bs).toFixed(1)}B)
                   </span>
                 )}
-                <span className="text-[10px] text-slate-400">
+                <span className="text-[11px] font-semibold text-slate-300">
                   Bricks #{visibleBricks[0]?.index || 1}–#{visibleBricks[visibleBricks.length - 1]?.index || 1} ({visibleBricks.length}/{totalBricksCount})
                 </span>
               </div>
@@ -3500,7 +3500,8 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                 onRefresh={onRefresh}
               />
 
-              {/* Interactive Renko Chart Canvas (Full-Height Flex Container — Zero Vertical Page Scroll) */}
+              {/* Interactive Renko Chart Canvas + Crisp Dedicated Bottom Time Ruler */}
+              <div className="flex-1 flex flex-col min-w-0 min-h-0">
               <div
                 ref={chartCanvasRef}
                 onContextMenu={handleChartContextMenu}
@@ -3666,14 +3667,14 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                     onMouseDown={e => e.stopPropagation()}
                     onTouchStart={e => e.stopPropagation()}
                     onPointerDown={e => e.stopPropagation()}
-                    className="absolute z-45 rounded-xl bg-[#070b14]/98 border border-blue-500/70 shadow-2xl p-2.5 font-mono text-xs space-y-2 backdrop-blur-md w-68 sm:w-76"
+                    className="absolute z-45 rounded-xl bg-[#070b14]/98 border border-blue-500/70 shadow-2xl p-3 font-mono text-xs space-y-2 backdrop-blur-md w-72 sm:w-80"
                   >
-                    <div className="flex items-center justify-between border-b border-slate-800 pb-1.5 text-[11px]">
+                    <div className="flex items-center justify-between border-b border-slate-800 pb-1.5 text-xs">
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5">
                           <span className="font-extrabold text-white">{activeSymbol.epic}</span>
                           <span
-                            className={`px-1.5 py-0.5 rounded text-[9px] font-extrabold ${
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-extrabold ${
                               manualOrderDir === 'BUY'
                                 ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
                                 : 'bg-rose-500/20 text-rose-300 border border-rose-500/40'
@@ -3682,53 +3683,67 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                             {manualOrderDir} LIMIT
                           </span>
                         </div>
-                        <div className="text-[10px] text-blue-300 font-bold tabular-nums mt-0.5">
+                        <div className="text-[11px] text-blue-300 font-bold tabular-nums mt-0.5">
                           Selected Price: ${fmtPrice(tapTradeBar.price, activeSymbol.tick)}
                         </div>
                       </div>
                       <button
                         type="button"
                         onClick={() => setTapTradeBar(null)}
-                        className="text-slate-400 hover:text-white px-1.5 py-0.5 rounded bg-slate-800"
+                        className="text-slate-300 hover:text-white px-2 py-0.5 rounded bg-slate-800"
                       >
                         ✕
                       </button>
                     </div>
-                    <div className="flex items-center justify-between gap-2 bg-[#0b101d] px-2 py-1.5 rounded-lg border border-slate-800">
-                      <span className="text-[10px] text-slate-400">Qty (Lots):</span>
+                    <div className="flex items-center justify-between gap-2 bg-[#0b101d] px-2.5 py-1.5 rounded-lg border border-slate-800">
+                      <span className="text-[11px] text-slate-300">Qty (Lots):</span>
                       <input
                         type="number"
                         step={activeSymbol.dealSizeIncrement || 0.01}
                         min={activeSymbol.minDealSize || 0.0001}
                         value={manualQuantity}
                         onChange={e => setManualQuantity(e.target.value)}
-                        className="w-24 bg-[#050811] border border-slate-700 rounded px-2 py-0.5 text-white font-extrabold text-xs text-right focus:border-blue-400 focus:outline-none tabular-nums"
+                        className="w-24 bg-[#050811] border border-slate-700 rounded px-2 py-1 text-white font-extrabold text-xs text-right focus:border-blue-400 focus:outline-none tabular-nums"
                       />
                     </div>
-                    <div className="flex items-center justify-between px-2 py-1 rounded bg-slate-900/80 border border-slate-800 text-[9px] text-slate-400 tabular-nums">
+                    <div className="flex items-center justify-between px-2.5 py-1 rounded bg-slate-900/90 border border-slate-800 text-[11px] text-slate-300 tabular-nums">
                       <span>
                         Est. Margin:{' '}
-                        <strong className="text-slate-200">${stagedRiskPreview.requiredMarginUsd.toFixed(2)}</strong>
+                        <strong className="text-white">${stagedRiskPreview.requiredMarginUsd.toFixed(2)}</strong>
                       </span>
                       <span>
                         Avail:{' '}
                         <strong className="text-emerald-300">${stagedRiskPreview.availableMarginUsd.toFixed(2)}</strong>
                       </span>
                     </div>
+                    {emergencyStop && (
+                      <div className="px-2.5 py-2 rounded-lg bg-rose-950/75 border border-rose-500/70 text-[11px] text-rose-100 space-y-1.5">
+                        <div className="font-bold">Emergency stop is active. Trading halted.</div>
+                        {onResumeEmergency && (
+                          <button
+                            type="button"
+                            onClick={onResumeEmergency}
+                            className="w-full py-1.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-[11px] transition"
+                          >
+                            Unlock Manual Trading
+                          </button>
+                        )}
+                      </div>
+                    )}
                     <div className="grid grid-cols-2 gap-1.5">
                       <button
                         type="button"
-                        disabled={submittingManualOrder}
+                        disabled={submittingManualOrder || emergencyStop}
                         onClick={() => stageOrderForConfirmationModal('BUY', tapTradeBar.price, 'LIMIT')}
-                        className="px-2 py-2 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-400/70 text-emerald-200 font-extrabold text-[10px] text-center tabular-nums disabled:opacity-40"
+                        className="px-2 py-2 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-400/70 text-emerald-200 font-extrabold text-[11px] text-center tabular-nums disabled:opacity-40"
                       >
                         BUY LIMIT @ ${fmtPrice(tapTradeBar.price, activeSymbol.tick)}
                       </button>
                       <button
                         type="button"
-                        disabled={submittingManualOrder}
+                        disabled={submittingManualOrder || emergencyStop}
                         onClick={() => stageOrderForConfirmationModal('SELL', tapTradeBar.price, 'LIMIT')}
-                        className="px-2 py-2 rounded-lg bg-rose-500/20 hover:bg-rose-500/35 border border-rose-400/70 text-rose-200 font-extrabold text-[10px] text-center tabular-nums disabled:opacity-40"
+                        className="px-2 py-2 rounded-lg bg-rose-500/20 hover:bg-rose-500/35 border border-rose-400/70 text-rose-200 font-extrabold text-[11px] text-center tabular-nums disabled:opacity-40"
                       >
                         SELL LIMIT @ ${fmtPrice(tapTradeBar.price, activeSymbol.tick)}
                       </button>
@@ -3749,22 +3764,22 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                     onTouchStart={e => e.stopPropagation()}
                     onPointerDown={e => e.stopPropagation()}
                     onContextMenu={e => e.stopPropagation()}
-                    className="absolute z-50 w-64 sm:w-72 rounded-xl bg-[#070b14]/98 border border-blue-500/70 shadow-2xl p-2.5 font-mono text-xs space-y-2 backdrop-blur-md"
+                    className="absolute z-50 w-72 sm:w-80 rounded-xl bg-[#070b14]/98 border border-blue-500/70 shadow-2xl p-3 font-mono text-xs space-y-2 backdrop-blur-md"
                   >
-                    <div className="flex items-center justify-between px-1.5 pb-1.5 border-b border-slate-800 text-[11px] text-blue-300 font-extrabold">
+                    <div className="flex items-center justify-between px-1 pb-1.5 border-b border-slate-800 text-xs text-blue-300 font-extrabold">
                       <span>CHART LIMIT ORDER ({activeSymbol.epic})</span>
                       <button
                         type="button"
                         onClick={() => setContextMenu(null)}
-                        className="text-slate-400 hover:text-white px-1 rounded hover:bg-slate-800"
+                        className="text-slate-300 hover:text-white px-1.5 py-0.5 rounded hover:bg-slate-800"
                       >
                         ✕
                       </button>
                     </div>
 
-                    <div className="grid grid-cols-12 gap-1.5 bg-[#0b101d] p-2 rounded-lg border border-slate-800/90">
+                    <div className="grid grid-cols-12 gap-2 bg-[#0b101d] p-2 rounded-lg border border-slate-800/90">
                       <div className="col-span-7">
-                        <label className="block text-[9px] text-slate-400 mb-0.5">Limit Price ($)</label>
+                        <label className="block text-[11px] text-slate-300 mb-1">Limit Price ($)</label>
                         <input
                           type="number"
                           step={activeSymbol.tick}
@@ -3783,7 +3798,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                         />
                       </div>
                       <div className="col-span-5">
-                        <label className="block text-[9px] text-slate-400 mb-0.5">Quantity (Lots)</label>
+                        <label className="block text-[11px] text-slate-300 mb-1">Quantity (Lots)</label>
                         <input
                           type="number"
                           step={activeSymbol.dealSizeIncrement || 0.01}
@@ -3795,10 +3810,10 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                       </div>
                     </div>
 
-                    <div className="flex items-center justify-between px-2 py-1 rounded bg-[#050811] border border-slate-800/90 text-[10px] text-slate-400 tabular-nums">
+                    <div className="flex items-center justify-between px-2.5 py-1.5 rounded bg-[#050811] border border-slate-800/90 text-[11px] text-slate-300 tabular-nums">
                       <span>
                         Est. Margin:{' '}
-                        <strong className="text-slate-200">${stagedRiskPreview.requiredMarginUsd.toFixed(2)}</strong>
+                        <strong className="text-white">${stagedRiskPreview.requiredMarginUsd.toFixed(2)}</strong>
                       </span>
                       <span>
                         Avail:{' '}
@@ -3806,8 +3821,23 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                       </span>
                     </div>
 
+                    {emergencyStop && (
+                      <div className="px-2.5 py-2 rounded-lg bg-rose-950/75 border border-rose-500/70 text-[11px] text-rose-100 space-y-1.5">
+                        <div className="font-bold">Emergency stop is active. Trading halted.</div>
+                        {onResumeEmergency && (
+                          <button
+                            type="button"
+                            onClick={onResumeEmergency}
+                            className="w-full py-1.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-[11px] transition"
+                          >
+                            Unlock Manual Trading
+                          </button>
+                        )}
+                      </div>
+                    )}
+
                     {manualOrderFeedback && !manualOrderFeedback.ok && (
-                      <div className="px-2 py-1 rounded text-[10px] font-bold bg-rose-500/20 text-rose-300 border border-rose-500/40">
+                      <div className="px-2.5 py-1.5 rounded text-[11px] font-bold bg-rose-500/20 text-rose-200 border border-rose-500/40">
                         {manualOrderFeedback.message}
                       </div>
                     )}
@@ -3815,28 +3845,28 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                     <div className="space-y-1.5 pt-0.5">
                       <button
                         type="button"
-                        disabled={submittingManualOrder}
+                        disabled={submittingManualOrder || emergencyStop}
                         onClick={() =>
                           stageOrderForConfirmationModal('BUY', parseFloat(manualLimitPrice) || contextMenu.price, 'LIMIT')
                         }
-                        className="w-full text-left px-2.5 py-2 rounded-lg bg-blue-500/20 hover:bg-blue-500/35 border border-blue-400/60 text-blue-200 font-extrabold flex items-center justify-between transition tabular-nums disabled:opacity-40"
+                        className="w-full text-left px-3 py-2 rounded-lg bg-blue-500/20 hover:bg-blue-500/35 border border-blue-400/60 text-blue-200 font-extrabold flex items-center justify-between transition tabular-nums disabled:opacity-40"
                       >
                         <span>BUY LIMIT</span>
-                        <span className="text-[11px] text-blue-300">
+                        <span className="text-xs text-blue-300">
                           @ ${fmtPrice(parseFloat(manualLimitPrice) || contextMenu.price, activeSymbol.tick)}
                         </span>
                       </button>
 
                       <button
                         type="button"
-                        disabled={submittingManualOrder}
+                        disabled={submittingManualOrder || emergencyStop}
                         onClick={() =>
                           stageOrderForConfirmationModal('SELL', parseFloat(manualLimitPrice) || contextMenu.price, 'LIMIT')
                         }
-                        className="w-full text-left px-2.5 py-2 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/35 border border-indigo-400/60 text-indigo-200 font-extrabold flex items-center justify-between transition tabular-nums disabled:opacity-40"
+                        className="w-full text-left px-3 py-2 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/35 border border-indigo-400/60 text-indigo-200 font-extrabold flex items-center justify-between transition tabular-nums disabled:opacity-40"
                       >
                         <span>SELL LIMIT</span>
-                        <span className="text-[11px] text-indigo-300">
+                        <span className="text-xs text-indigo-300">
                           @ ${fmtPrice(parseFloat(manualLimitPrice) || contextMenu.price, activeSymbol.tick)}
                         </span>
                       </button>
@@ -3909,21 +3939,21 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                   </div>
                 )}
 
-                {/* PLOT AREA + GRID + OVERLAP-FREE RENKO BRICKS (Shares exact left-0 right-24 sm:right-32 with Drawings & Crosshair) */}
+                {/* PLOT AREA + GRID + OVERLAP-FREE RENKO BRICKS (Shares exact left-0 right-32 sm:right-44 with Drawings & Crosshair) */}
                 <div
                   ref={plotAreaRef}
-                  className="absolute inset-y-0 left-0 right-24 sm:right-32 pointer-events-none border-r border-slate-800/90"
+                  className="absolute inset-y-0 left-0 right-32 sm:right-44 pointer-events-none border-r border-slate-700/80"
                 >
-                  {/* Horizontal Price Grid Lines */}
+                  {/* Crisp 1px Horizontal Price Grid Lines */}
                   {yGridTicks.map((t, idx) => (
                     <div
                       key={idx}
                       style={{ top: `${t.yPct}%` }}
-                      className="absolute left-0 right-0 border-b border-dashed border-slate-800/35"
+                      className="absolute left-0 right-0 border-b border-slate-800/45"
                     />
                   ))}
 
-                  {/* Vertical Brick Columns & Adaptive Time Axis Labels */}
+                  {/* Vertical Brick Grid Columns (Time stamps rendered cleanly in dedicated bottom X-axis ruler) */}
                   {visibleBricks.map((b, idx) => {
                     const stride = Math.max(4, Math.ceil(visibleBricks.length / 7));
                     if (idx % stride !== 0) return null;
@@ -3932,26 +3962,23 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                       <div
                         key={`vgrid-${b.index}`}
                         style={{ left: `${cx}%` }}
-                        className="absolute top-0 bottom-0 border-l border-dashed border-slate-800/25"
-                      >
-                        <span className="absolute bottom-1.5 -translate-x-1/2 text-[9px] font-mono text-slate-500 whitespace-nowrap bg-[#060911]/85 px-1 rounded tabular-nums">
-                          #{b.index} ({b.time})
-                        </span>
-                      </div>
+                        className="absolute top-0 bottom-0 border-l border-slate-800/35"
+                      />
                     );
                   })}
 
-                  {/* Step Connector Line */}
+                  {/* Crisp Precision Step Connector Line */}
                   {visibleBricks.length > 1 && (
                     <svg
                       viewBox="0 0 100 100"
                       preserveAspectRatio="none"
+                      shapeRendering="geometricPrecision"
                       className="absolute inset-0 w-full h-full pointer-events-none z-5 overflow-visible"
                     >
                       <polyline
                         fill="none"
-                        stroke="rgba(148, 163, 184, 0.16)"
-                        strokeWidth="1.2"
+                        stroke="rgba(148, 163, 184, 0.22)"
+                        strokeWidth="1.25"
                         vectorEffect="non-scaling-stroke"
                         strokeDasharray="2 2"
                         points={visibleBricks
@@ -4010,7 +4037,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                         className={`${brickThemeClass} ${isDenseBricks ? 'renko-brick-dense' : ''} group ${
                           meta.isReversal && !isDenseBricks ? 'renko-brick-reversal' : ''
                         } ${isNewlyConfirmed ? 'animate-brick-confirmed' : ''} ${
-                          isLatestBrick ? 'ring-1 ring-amber-400/80' : ''
+                          isLatestBrick ? 'ring-1 ring-amber-400/90' : ''
                         } ${isHovered ? 'ring-2 ring-white brightness-125' : ''}`}
                       >
                         {showBrickSignal && (
@@ -4020,7 +4047,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                             } z-30 pointer-events-none flex flex-col items-center`}
                           >
                             <span
-                              className={`px-1.5 py-0.5 rounded text-[8px] font-mono font-extrabold whitespace-nowrap shadow border ${
+                              className={`px-2 py-0.5 rounded text-[10px] font-mono font-extrabold whitespace-nowrap shadow border ${
                                 meta.signalType === 'BUY'
                                   ? 'bg-emerald-500 text-slate-950 border-emerald-200'
                                   : 'bg-rose-500 text-white border-rose-200'
@@ -4035,7 +4062,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                           <span
                             className={`absolute left-1/2 -translate-x-1/2 ${
                               isGreen ? '-bottom-4 text-emerald-300' : '-top-4 text-rose-300'
-                            } text-[8px] font-mono font-extrabold pointer-events-none`}
+                            } text-[10px] font-mono font-extrabold pointer-events-none`}
                           >
                             {isGreen ? '▲REV' : '▼REV'}
                           </span>
@@ -4068,12 +4095,12 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                           }}
                           className={`absolute rounded-sm border border-dashed transition-all ${
                             isFormingGreen
-                              ? 'bg-emerald-500/20 border-emerald-400/80'
-                              : 'bg-rose-500/20 border-rose-400/80'
+                              ? 'bg-emerald-500/25 border-emerald-300/90'
+                              : 'bg-rose-500/25 border-rose-300/90'
                           }`}
                         >
                           {!isDenseBricks && (
-                            <span className="absolute -top-4 left-1/2 -translate-x-1/2 px-1 rounded bg-amber-500/20 border border-amber-400/50 text-amber-300 font-mono text-[8px] font-bold whitespace-nowrap tabular-nums">
+                            <span className="absolute -top-5 left-1/2 -translate-x-1/2 px-1.5 rounded bg-amber-500/25 border border-amber-400/60 text-amber-200 font-mono text-[10px] font-bold whitespace-nowrap tabular-nums">
                               {fb.progressPct}%
                             </span>
                           )}
@@ -4101,17 +4128,27 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                   brickSize={bs}
                 />
 
-                {/* Right-Side TradingView-Style Price Scale Axis Ticks */}
-                <div className="absolute inset-y-0 right-0 w-24 sm:w-32 pointer-events-none z-10">
-                  {yGridTicks.map((t, idx) => (
-                    <span
-                      key={idx}
-                      style={{ top: `${t.yPct}%` }}
-                      className="absolute left-2 -translate-y-1/2 text-[9px] sm:text-[10px] font-mono text-slate-400 tabular-nums"
-                    >
-                      ${fmtPrice(t.val, activeSymbol.tick)}
-                    </span>
-                  ))}
+                {/* Right-Side TradingView-Style Price Scale Axis Gutter (Anti-Overlap & Anti-Truncation) */}
+                <div className="absolute inset-y-0 right-0 w-32 sm:w-44 bg-[#060a14]/95 pointer-events-none z-10">
+                  {yGridTicks.map((t, idx) => {
+                    const collidesWithLevel = sortedLevels.some(
+                      lvl => Math.abs(lvl.badgeYPct - t.yPct) < 4.5
+                    );
+                    const collidesWithCrosshair =
+                      (crosshairEnabled || activeTool === 'crosshair') &&
+                      crosshairPos !== null &&
+                      Math.abs(crosshairPos.yPct - t.yPct) < 4.5;
+                    if (collidesWithLevel || collidesWithCrosshair) return null;
+                    return (
+                      <span
+                        key={idx}
+                        style={{ top: `${t.yPct}%` }}
+                        className="absolute left-3 -translate-y-1/2 text-[11px] font-mono font-medium text-slate-300 tabular-nums whitespace-nowrap"
+                      >
+                        ${fmtPrice(t.val, activeSymbol.tick)}
+                      </span>
+                    );
+                  })}
                 </div>
 
                 {/* Interactive Crosshair Lines & Right-Axis Callout */}
@@ -4119,20 +4156,20 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                   <div className="absolute inset-0 pointer-events-none z-25 overflow-hidden">
                     <div
                       style={{ top: `${crosshairPos.yPct}%` }}
-                      className="absolute left-0 right-24 sm:right-32 border-t border-dotted border-cyan-400/75"
+                      className="absolute left-0 right-32 sm:right-44 border-t border-dotted border-cyan-400/80"
                     />
                     <div
                       style={{ top: `${crosshairPos.yPct}%` }}
-                      className="absolute right-1.5 -translate-y-1/2 z-30 flex justify-end"
+                      className="absolute right-2 -translate-y-1/2 z-30 flex justify-end"
                     >
-                      <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-cyan-950/95 text-cyan-300 border border-cyan-400/60 font-extrabold shadow-lg tabular-nums">
+                      <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-cyan-950/95 text-cyan-200 border border-cyan-400/75 font-extrabold shadow-lg tabular-nums whitespace-nowrap">
                         ${fmtPrice(crosshairPos.price, activeSymbol.tick)}
                       </span>
                     </div>
-                    <div className="absolute inset-y-0 left-0 right-24 sm:right-32 overflow-hidden">
+                    <div className="absolute inset-y-0 left-0 right-32 sm:right-44 overflow-hidden">
                       <div
                         style={{ left: `${crosshairPos.xPct}%` }}
-                        className="absolute top-0 bottom-0 border-l border-dotted border-cyan-400/75"
+                        className="absolute top-0 bottom-0 border-l border-dotted border-cyan-400/80"
                       />
                     </div>
                   </div>
@@ -4158,7 +4195,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                           onMouseDown={isDraggable ? e => startLevelDrag(lvl, e) : undefined}
                           onTouchStart={isDraggable ? e => startLevelDrag(lvl, e) : undefined}
                           onPointerDown={isDraggable ? e => startLevelDrag(lvl, e) : undefined}
-                          className={`group/dragline absolute left-2 right-24 sm:right-32 h-11 -translate-y-1/2 flex items-center select-none ${
+                          className={`group/dragline absolute left-2 right-32 sm:right-44 h-11 -translate-y-1/2 flex items-center select-none ${
                             isDraggable ? 'cursor-ns-resize' : ''
                           } ${isActiveDraggingThis ? 'z-40' : 'z-25'}`}
                           title={isDraggable ? `Drag ${lvl.shortRole || 'level'} vertically` : undefined}
@@ -4166,7 +4203,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                           <div className={`w-full ${lvl.lineClass}`} />
 
                           <div
-                            className={`absolute left-1/3 -translate-x-1/2 inline-flex items-center rounded border text-[10px] font-mono font-extrabold whitespace-nowrap shadow-lg tabular-nums overflow-hidden ${
+                            className={`absolute left-1/3 -translate-x-1/2 inline-flex items-center rounded border text-[11px] font-mono font-extrabold whitespace-nowrap shadow-lg tabular-nums overflow-hidden ${
                               isActiveDraggingThis
                                 ? 'bg-[#0b1324] text-white border-white ring-1 ring-white'
                                 : lvl.pillClass || 'bg-[#070b14]/95 text-slate-100 border-slate-600'
@@ -4206,7 +4243,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
 
                             {lvl.statusBadgeText && (
                               <span
-                                className={`px-2 py-0.5 text-[9px] tracking-wide font-extrabold ${
+                                className={`px-2 py-0.5 text-[10px] tracking-wide font-extrabold ${
                                   lvl.statusBadgeClass ||
                                   'bg-slate-800 text-slate-200 border-l border-slate-700/80'
                                 }`}
@@ -4279,7 +4316,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                                   e.stopPropagation();
                                   lvl.onRemoveLevel!();
                                 }}
-                                className="px-1.5 py-0.5 bg-slate-900/90 hover:bg-rose-600 text-slate-300 hover:text-white font-extrabold border-l border-slate-700/80"
+                                className="px-1.5 py-0.5 bg-slate-900/90 hover:bg-rose-600 text-slate-200 hover:text-white font-extrabold border-l border-slate-700/80"
                                 title={`Remove ${lvl.shortRole || 'level'}`}
                               >
                                 ✕
@@ -4296,7 +4333,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                                   e.stopPropagation();
                                   void onClosePosition(lvl.actionPosition!.id);
                                 }}
-                                className="px-1.5 py-0.5 bg-slate-900/90 hover:bg-rose-600 text-slate-300 hover:text-white font-extrabold border-l border-slate-700/80"
+                                className="px-1.5 py-0.5 bg-slate-900/90 hover:bg-rose-600 text-slate-200 hover:text-white font-extrabold border-l border-slate-700/80"
                                 title={
                                   lvl.actionPosition.orderStatus === 'WORKING'
                                     ? 'Cancel Working Order'
@@ -4311,14 +4348,14 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                       ) : (
                         <div
                           style={{ top: `${lvl.trueYPct}%` }}
-                          className={`absolute left-2 right-24 sm:right-32 ${lvl.lineClass} z-15 pointer-events-none flex items-center`}
+                          className={`absolute left-2 right-32 sm:right-44 ${lvl.lineClass} z-15 pointer-events-none flex items-center`}
                         >
                           {(lvl.id === 'high23h' || lvl.id === 'low23h') && (
                             <span
-                              className={`ml-2 -translate-y-1/2 px-1.5 py-0.5 rounded text-[9px] sm:text-[10px] font-mono font-extrabold whitespace-nowrap tabular-nums shadow ${
+                              className={`ml-2 -translate-y-1/2 px-2 py-0.5 rounded text-[11px] font-mono font-extrabold whitespace-nowrap tabular-nums shadow ${
                                 lvl.id === 'high23h'
-                                  ? 'bg-fuchsia-950/90 text-fuchsia-200 border border-fuchsia-400/70'
-                                  : 'bg-sky-950/90 text-sky-200 border border-sky-400/70'
+                                  ? 'bg-fuchsia-950/95 text-fuchsia-100 border border-fuchsia-400/75'
+                                  : 'bg-sky-950/95 text-sky-100 border border-sky-400/75'
                               }`}
                             >
                               {lvl.label}
@@ -4327,13 +4364,13 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                         </div>
                       )}
 
-                      {/* Right-Hand Price Scale Badge */}
+                      {/* Right-Hand Price Scale Badge (Full Crisp Untruncated Label) */}
                       <div
                         style={{
                           top: `${lvl.badgeYPct}%`,
                           touchAction: isDraggable ? 'none' : undefined,
                         }}
-                        className={`absolute right-1 -translate-y-1/2 flex items-center justify-end w-22 sm:w-30 gap-1 ${
+                        className={`absolute right-2 -translate-y-1/2 flex items-center justify-end w-28 sm:w-40 gap-1 ${
                           isActiveDraggingThis ? 'z-40' : 'z-20'
                         }`}
                       >
@@ -4349,12 +4386,12 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                                 }
                               : undefined
                           }
-                          className={`font-mono text-[9px] sm:text-[10px] px-1.5 py-0.5 rounded truncate text-right tabular-nums inline-flex items-center gap-0.5 ${
+                          className={`font-mono text-[10.5px] sm:text-[11px] px-2 py-0.5 rounded text-right tabular-nums whitespace-nowrap inline-flex items-center gap-0.5 ${
                             lvl.badgeClass
                           } ${isDraggable ? 'cursor-ns-resize select-none' : ''}`}
                           title={isDraggable ? 'Hold and drag vertically to adjust price level' : undefined}
                         >
-                          <span className="truncate">{lvl.label}</span>
+                          <span>{lvl.label}</span>
                         </span>
 
                         {lvl.onRemoveLevel && (
@@ -4367,7 +4404,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                               e.stopPropagation();
                               lvl.onRemoveLevel!();
                             }}
-                            className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-rose-600 text-slate-200 hover:text-white font-mono text-[9px] font-extrabold shrink-0 shadow"
+                            className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-rose-600 text-slate-200 hover:text-white font-mono text-[10px] font-extrabold shrink-0 shadow"
                             title="Remove SL / TP level"
                           >
                             ✕
@@ -4384,7 +4421,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                               e.stopPropagation();
                               void onClosePosition(lvl.actionPosition!.id);
                             }}
-                            className="px-1.5 py-0.5 rounded bg-rose-600 hover:bg-rose-500 text-white font-mono text-[9px] font-extrabold shrink-0 shadow"
+                            className="px-1.5 py-0.5 rounded bg-rose-600 hover:bg-rose-500 text-white font-mono text-[10px] font-extrabold shrink-0 shadow"
                             title={
                               lvl.actionPosition.orderStatus === 'WORKING'
                                 ? 'Cancel Working Order'
@@ -4398,6 +4435,35 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                     </React.Fragment>
                   );
                 })}
+              </div>
+
+              {/* Dedicated Crisp Bottom X-Axis Brick & Timestamp Ruler (Zero Edge Clipping) */}
+              <div className="h-6 shrink-0 flex bg-[#060a14]/98 border-t border-slate-800/90 select-none pointer-events-none">
+                <div className="flex-1 relative overflow-hidden">
+                  {visibleBricks.map((b, idx) => {
+                    const stride = Math.max(4, Math.ceil(visibleBricks.length / 7));
+                    if (idx % stride !== 0) return null;
+                    const cx = brickIndexToPlotXPct(b.index);
+                    if (cx < 2 || cx > 98) return null;
+                    const alignClass =
+                      cx < 8 ? 'translate-x-0' : cx > 92 ? '-translate-x-full' : '-translate-x-1/2';
+                    return (
+                      <span
+                        key={`xaxis-${b.index}`}
+                        style={{ left: `${cx}%` }}
+                        className={`absolute top-1/2 -translate-y-1/2 ${alignClass} text-[11px] font-mono font-medium text-slate-300 whitespace-nowrap tabular-nums`}
+                      >
+                        #{b.index} ({b.time})
+                      </span>
+                    );
+                  })}
+                </div>
+                <div className="w-32 sm:w-44 shrink-0 border-l border-slate-700/80 px-2 flex items-center justify-center">
+                  <span className="text-[10px] font-mono font-semibold text-slate-400 uppercase tracking-wider">
+                    Price (USD)
+                  </span>
+                </div>
+              </div>
               </div>
             </div>
 
@@ -4513,21 +4579,21 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
 
                   {/* Section 1, 2 & 3: Current Market Price, Bid/Ask, ATR(23h) & Renko Brick Size */}
                   <div
-                    className={`rounded-lg bg-[#0d131f]/90 border border-slate-800/80 p-2 transition-colors ${
+                    className={`rounded-lg bg-[#0d131f]/90 border border-slate-800/80 p-2.5 transition-colors ${
                       flashDir === 'up' ? 'animate-flash-up' : flashDir === 'down' ? 'animate-flash-down' : ''
                     }`}
                   >
                     <div className="flex items-center justify-between gap-1.5">
                       <div>
-                        <div className="text-[8px] uppercase tracking-wider text-slate-400 font-semibold">
+                        <div className="text-[10.5px] uppercase tracking-wider text-slate-300 font-semibold">
                           CURRENT MARKET PRICE
                         </div>
                         <div className="flex items-baseline gap-1.5 mt-0.5">
-                          <span className="text-base font-extrabold text-white tracking-tight tabular-nums leading-none">
+                          <span className="text-lg font-extrabold text-white tracking-tight tabular-nums leading-none">
                             ${fmtPrice(activeSymbol.cmp, activeSymbol.tick)}
                           </span>
                           <span
-                            className={`text-[10px] font-bold tabular-nums ${
+                            className={`text-xs font-bold tabular-nums ${
                               (activeSymbol.change24h || 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'
                             }`}
                           >
@@ -4538,10 +4604,10 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                       </div>
 
                       <span
-                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-bold border shrink-0 ${
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-bold border shrink-0 ${
                           isBullTrend
-                            ? 'bg-emerald-950/60 text-emerald-400 border-emerald-500/40'
-                            : 'bg-rose-950/60 text-rose-400 border-rose-500/40'
+                            ? 'bg-emerald-950/60 text-emerald-300 border-emerald-500/45'
+                            : 'bg-rose-950/60 text-rose-300 border-rose-500/45'
                         }`}
                       >
                         {isBullTrend
@@ -4550,30 +4616,30 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                       </span>
                     </div>
 
-                    <div className="grid grid-cols-2 gap-1 mt-1.5 pt-1.5 border-t border-slate-800/60 text-[10px] text-slate-400 tabular-nums">
+                    <div className="grid grid-cols-2 gap-1.5 mt-2 pt-2 border-t border-slate-800/70 text-[11px] text-slate-300 tabular-nums">
                       <div>
-                        Bid: <span className="text-slate-200">${fmtPrice(activeSymbol.bid || activeSymbol.cmp, activeSymbol.tick)}</span>
+                        Bid: <span className="text-white font-semibold">${fmtPrice(activeSymbol.bid || activeSymbol.cmp, activeSymbol.tick)}</span>
                       </div>
                       <div className="text-right">
-                        Ask: <span className="text-slate-200">${fmtPrice(activeSymbol.ask || activeSymbol.cmp, activeSymbol.tick)}</span>
+                        Ask: <span className="text-white font-semibold">${fmtPrice(activeSymbol.ask || activeSymbol.cmp, activeSymbol.tick)}</span>
                       </div>
                       <div>
                         ATR({activeSymbol.config.atrLen}):{' '}
-                        <strong className="text-slate-200">${fmtPrice(activeSymbol.atr23h, activeSymbol.tick)}</strong>
+                        <strong className="text-white">${fmtPrice(activeSymbol.atr23h, activeSymbol.tick)}</strong>
                       </div>
                       <div className="text-right">
                         Brick (/{activeSymbol.config.atrDiv}):{' '}
-                        <strong className="text-cyan-400">${fmtPrice(activeSymbol.brickSize, activeSymbol.tick)}</strong>
+                        <strong className="text-cyan-300">${fmtPrice(activeSymbol.brickSize, activeSymbol.tick)}</strong>
                       </div>
                     </div>
                   </div>
 
                   {/* Section 4, 5 & 6: Signal Status, Qualification Progress, Buy 1/2 or Sell 1/2, Reversal SL & Target TP */}
-                  <div className="space-y-1">
-                    <div className="flex items-center justify-between text-[10px] px-0.5">
-                      <span className="text-slate-400">Signal Qualification:</span>
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-[11px] px-0.5">
+                      <span className="text-slate-300">Signal Qualification:</span>
                       {hasActivePos || isFrozen ? (
-                        <span className="text-amber-400 font-extrabold flex items-center gap-1">
+                        <span className="text-amber-300 font-extrabold flex items-center gap-1">
                           <Lock className="w-3 h-3 text-amber-400" />
                           <span>FROZEN ({activeSymbol.activeSide || (isBullTrend ? 'BUY' : 'SELL')})</span>
                         </span>
@@ -4582,49 +4648,49 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                           ✓ QUALIFIED {isBullTrend ? 'LONG (2/2)' : 'SHORT (2/2)'}
                         </span>
                       ) : (
-                        <span className="text-slate-200 font-bold">
+                        <span className="text-white font-bold">
                           WAITING BRICK ({isBullTrend ? activeSymbol.greenRun % 2 || 1 : activeSymbol.redRun % 2 || 1}/2)
                         </span>
                       )}
                     </div>
 
-                    <div className="rounded-lg bg-[#0d131f]/90 border border-slate-800/80 px-1.5 py-1.5 grid grid-cols-2 gap-1.5 text-[10px] tabular-nums">
+                    <div className="rounded-lg bg-[#0d131f]/90 border border-slate-800/80 p-1.5 grid grid-cols-2 gap-1.5 text-[11px] tabular-nums">
                       {isBullTrend ? (
                         <>
-                          <div className="bg-[#070b14] px-2 py-1 rounded border border-slate-800/70 flex justify-between">
-                            <span className="text-slate-400">BUY 1:</span>
-                            <strong className="text-emerald-400">${fmtPrice(displayBuy1, activeSymbol.tick)}</strong>
+                          <div className="bg-[#070b14] px-2 py-1.5 rounded border border-slate-800/80 flex items-center justify-between gap-1">
+                            <span className="text-slate-300 whitespace-nowrap">BUY 1:</span>
+                            <strong className="text-emerald-400 whitespace-nowrap">${fmtPrice(displayBuy1, activeSymbol.tick)}</strong>
                           </div>
-                          <div className="bg-[#070b14] px-2 py-1 rounded border border-slate-800/70 flex justify-between">
-                            <span className="text-slate-400">BUY 2:</span>
-                            <strong className="text-cyan-400">${fmtPrice(displayBuy2, activeSymbol.tick)}</strong>
+                          <div className="bg-[#070b14] px-2 py-1.5 rounded border border-slate-800/80 flex items-center justify-between gap-1">
+                            <span className="text-slate-300 whitespace-nowrap">BUY 2:</span>
+                            <strong className="text-cyan-300 whitespace-nowrap">${fmtPrice(displayBuy2, activeSymbol.tick)}</strong>
                           </div>
-                          <div className="bg-[#070b14] px-2 py-1 rounded border border-slate-800/70 flex justify-between">
-                            <span className="text-rose-400/90">REV SL:</span>
-                            <strong className="text-rose-400">${fmtPrice(activeRevStopLoss, activeSymbol.tick)}</strong>
+                          <div className="bg-[#070b14] px-2 py-1.5 rounded border border-slate-800/80 flex items-center justify-between gap-1">
+                            <span className="text-rose-300 whitespace-nowrap">REV SL:</span>
+                            <strong className="text-rose-400 whitespace-nowrap">${fmtPrice(activeRevStopLoss, activeSymbol.tick)}</strong>
                           </div>
-                          <div className="bg-[#070b14] px-2 py-1 rounded border border-slate-800/70 flex justify-between">
-                            <span className="text-slate-400">TARGET TP:</span>
-                            <strong className="text-amber-400">${fmtPrice(displayLongTp, activeSymbol.tick)}</strong>
+                          <div className="bg-[#070b14] px-2 py-1.5 rounded border border-slate-800/80 flex items-center justify-between gap-1">
+                            <span className="text-slate-300 whitespace-nowrap">TARGET TP:</span>
+                            <strong className="text-amber-300 whitespace-nowrap">${fmtPrice(displayLongTp, activeSymbol.tick)}</strong>
                           </div>
                         </>
                       ) : (
                         <>
-                          <div className="bg-[#070b14] px-2 py-1 rounded border border-slate-800/70 flex justify-between">
-                            <span className="text-slate-400">SELL 1:</span>
-                            <strong className="text-rose-400">${fmtPrice(displaySell1, activeSymbol.tick)}</strong>
+                          <div className="bg-[#070b14] px-2 py-1.5 rounded border border-slate-800/80 flex items-center justify-between gap-1">
+                            <span className="text-slate-300 whitespace-nowrap">SELL 1:</span>
+                            <strong className="text-rose-400 whitespace-nowrap">${fmtPrice(displaySell1, activeSymbol.tick)}</strong>
                           </div>
-                          <div className="bg-[#070b14] px-2 py-1 rounded border border-slate-800/70 flex justify-between">
-                            <span className="text-slate-400">SELL 2:</span>
-                            <strong className="text-cyan-400">${fmtPrice(displaySell2, activeSymbol.tick)}</strong>
+                          <div className="bg-[#070b14] px-2 py-1.5 rounded border border-slate-800/80 flex items-center justify-between gap-1">
+                            <span className="text-slate-300 whitespace-nowrap">SELL 2:</span>
+                            <strong className="text-cyan-300 whitespace-nowrap">${fmtPrice(displaySell2, activeSymbol.tick)}</strong>
                           </div>
-                          <div className="bg-[#070b14] px-2 py-1 rounded border border-slate-800/70 flex justify-between">
-                            <span className="text-rose-400/90">REV SL:</span>
-                            <strong className="text-rose-400">${fmtPrice(activeRevStopLoss, activeSymbol.tick)}</strong>
+                          <div className="bg-[#070b14] px-2 py-1.5 rounded border border-slate-800/80 flex items-center justify-between gap-1">
+                            <span className="text-rose-300 whitespace-nowrap">REV SL:</span>
+                            <strong className="text-rose-400 whitespace-nowrap">${fmtPrice(activeRevStopLoss, activeSymbol.tick)}</strong>
                           </div>
-                          <div className="bg-[#070b14] px-2 py-1 rounded border border-slate-800/70 flex justify-between">
-                            <span className="text-slate-400">TARGET TP:</span>
-                            <strong className="text-amber-400">${fmtPrice(displayShortTp, activeSymbol.tick)}</strong>
+                          <div className="bg-[#070b14] px-2 py-1.5 rounded border border-slate-800/80 flex items-center justify-between gap-1">
+                            <span className="text-slate-300 whitespace-nowrap">TARGET TP:</span>
+                            <strong className="text-amber-300 whitespace-nowrap">${fmtPrice(displayShortTp, activeSymbol.tick)}</strong>
                           </div>
                         </>
                       )}
@@ -4632,21 +4698,21 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                   </div>
 
                   {/* Section 7: Open Positions, Pending Orders & Unrealized P&L */}
-                  <div className="grid grid-cols-3 pt-1.5 border-t border-slate-800/80 text-[10px]">
+                  <div className="grid grid-cols-3 pt-2 border-t border-slate-800/80 text-[11px]">
                     <div>
-                      <div className="text-[9px] text-slate-400">Open Positions</div>
+                      <div className="text-[10.5px] text-slate-300">Open Positions</div>
                       <div className={`font-extrabold ${symOpenPos.length > 0 ? 'text-emerald-400' : 'text-white'}`}>
                         {symOpenPos.length} {symOpenPos.length === 1 ? 'Deal' : 'Deals'}
                       </div>
                     </div>
                     <div>
-                      <div className="text-[9px] text-slate-400">Pending Orders</div>
-                      <div className={`font-extrabold ${symPendingOrders.length > 0 ? 'text-cyan-400' : 'text-white'}`}>
+                      <div className="text-[10.5px] text-slate-300">Pending Orders</div>
+                      <div className={`font-extrabold ${symPendingOrders.length > 0 ? 'text-cyan-300' : 'text-white'}`}>
                         {symPendingOrders.length} {symPendingOrders.length === 1 ? 'Limit' : 'Limits'}
                       </div>
                     </div>
                     <div className="text-right">
-                      <div className="text-[9px] text-slate-400">Unrealized P&amp;L</div>
+                      <div className="text-[10.5px] text-slate-300">Unrealized P&amp;L</div>
                       <div
                         className={`font-extrabold tabular-nums ${
                           symOpenPos.length === 0
@@ -4664,7 +4730,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                   </div>
 
                   {/* Section 8: Margin Allocation & Position Size (Lower Right-Side Control) */}
-                  <div className="space-y-1.5 text-[10px] pt-1 border-t border-slate-800/60">
+                  <div className="space-y-1.5 text-[11px] pt-1.5 border-t border-slate-800/70">
                     <div className="flex items-center justify-between gap-1.5">
                       <button
                         type="button"
@@ -4673,7 +4739,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                           setTempMargin1(String(m1));
                           setTempMargin2(String(m2));
                         }}
-                        className="px-2 py-1 rounded-lg bg-[#0d131f] hover:bg-slate-800/90 border border-slate-800 text-white font-bold flex items-center gap-1 transition shrink-0"
+                        className="px-2 py-1 rounded-lg bg-[#0d131f] hover:bg-slate-800/90 border border-slate-700 text-white font-bold flex items-center gap-1 transition shrink-0"
                       >
                         <Percent className="w-3 h-3 text-emerald-400 shrink-0" />
                         <span>
@@ -4681,9 +4747,9 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                         </span>
                       </button>
 
-                      <div className="text-slate-400 text-[10px] tabular-nums truncate">
+                      <div className="text-slate-300 text-[11px] tabular-nums truncate">
                         Lots:{' '}
-                        <span className="text-slate-200 font-semibold">
+                        <span className="text-white font-semibold">
                           {activeSymbol.diagnostics?.proposedQtyLeg1 || activeSymbol.config.lot1Size || 0} +{' '}
                           {activeSymbol.diagnostics?.proposedQtyLeg2 || activeSymbol.config.lot2Size || 0}
                         </span>
@@ -4691,8 +4757,8 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                     </div>
 
                     {editingMarginEpic === activeSymbol.epic && (
-                      <div className="flex items-center justify-between gap-1.5 bg-[#070b14] border border-cyan-500/50 rounded-lg px-2 py-1 text-[10px] font-mono">
-                        <span className="text-slate-400">Leg1 + Leg2 %:</span>
+                      <div className="flex items-center justify-between gap-1.5 bg-[#070b14] border border-cyan-500/50 rounded-lg px-2 py-1.5 text-[11px] font-mono">
+                        <span className="text-slate-300">Leg1 + Leg2 %:</span>
                         <div className="flex items-center gap-1">
                           <input
                             type="number"
@@ -4701,9 +4767,9 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                             max="50"
                             value={tempMargin1}
                             onChange={e => setTempMargin1(e.target.value)}
-                            className="w-11 bg-[#050811] border border-slate-700 rounded px-1 py-0.5 text-emerald-400 font-bold text-center"
+                            className="w-12 bg-[#050811] border border-slate-700 rounded px-1 py-0.5 text-emerald-400 font-bold text-center"
                           />
-                          <span className="text-slate-500">+</span>
+                          <span className="text-slate-400">+</span>
                           <input
                             type="number"
                             step="0.5"
@@ -4711,7 +4777,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                             max="50"
                             value={tempMargin2}
                             onChange={e => setTempMargin2(e.target.value)}
-                            className="w-11 bg-[#050811] border border-slate-700 rounded px-1 py-0.5 text-cyan-400 font-bold text-center"
+                            className="w-12 bg-[#050811] border border-slate-700 rounded px-1 py-0.5 text-cyan-400 font-bold text-center"
                           />
                           <button
                             type="button"
@@ -4722,7 +4788,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                               });
                               setEditingMarginEpic(null);
                             }}
-                            className="px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[10px]"
+                            className="px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px]"
                           >
                             Save
                           </button>
@@ -4734,8 +4800,8 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                   {/* Section 9 Action Banner: Manual / Autonomous Execution Status */}
                   <div>
                     {hasActivePos || isFrozen ? (
-                      <div className="w-full py-1.5 px-2 rounded-lg border border-amber-500/45 bg-amber-950/20 text-amber-400 text-[10px] font-bold flex items-center justify-center gap-1">
-                        <Lock className="w-3 h-3 text-amber-400 shrink-0" />
+                      <div className="w-full py-1.5 px-2.5 rounded-lg border border-amber-500/45 bg-amber-950/20 text-amber-300 text-[11px] font-bold flex items-center justify-center gap-1.5">
+                        <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
                         <span className="truncate">{activeSymbol.activeSide || 'WAVE'} Package Active · Locked</span>
                       </div>
                     ) : isQualified && !isAuto ? (
@@ -4743,13 +4809,13 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                         type="button"
                         disabled={deployingEpic !== null}
                         onClick={() => handleDeploy(activeSymbol, isBullTrend ? 'BUY' : 'SELL')}
-                        className={`w-full py-1.5 px-2.5 rounded-lg text-[11px] font-extrabold flex items-center justify-center gap-1 shadow transition ${
+                        className={`w-full py-2 px-2.5 rounded-lg text-xs font-extrabold flex items-center justify-center gap-1.5 shadow transition ${
                           isBullTrend
                             ? 'bg-[#00b894] hover:bg-[#00a884] text-white'
                             : 'bg-[#f43f5e] hover:bg-[#e11d48] text-white'
                         }`}
                       >
-                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                        <CheckCircle2 className="w-4 h-4 shrink-0" />
                         <span>
                           {deployingEpic === `${activeSymbol.epic}-${isBullTrend ? 'BUY' : 'SELL'}`
                             ? 'Submitting...'
@@ -4759,8 +4825,8 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                         </span>
                       </button>
                     ) : (
-                      <div className="w-full py-1.5 px-2 rounded-lg border border-slate-800/90 bg-[#0d131f]/70 text-slate-300 text-[10px] font-bold flex items-center justify-center gap-1">
-                        <Lock className="w-3 h-3 text-slate-400 shrink-0" />
+                      <div className="w-full py-1.5 px-2.5 rounded-lg border border-slate-800/90 bg-[#0d131f]/80 text-slate-200 text-[11px] font-bold flex items-center justify-center gap-1.5">
+                        <Lock className="w-3.5 h-3.5 text-slate-300 shrink-0" />
                         <span className="truncate">MANUAL mode — Auto execution disabled</span>
                       </div>
                     )}
@@ -4774,22 +4840,22 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                     onClick={() => setShowStrategyTunerSection(prev => !prev)}
                     className="w-full flex items-center justify-between text-left"
                   >
-                    <div className="flex items-center gap-1.5 text-cyan-400 font-extrabold text-[11px]">
+                    <div className="flex items-center gap-1.5 text-cyan-400 font-extrabold text-xs">
                       <Sliders className="w-3.5 h-3.5" />
                       <span className="text-white">Renko Strategy Settings</span>
                     </div>
                     {showStrategyTunerSection ? (
-                      <ChevronUp className="w-3.5 h-3.5 text-slate-400" />
+                      <ChevronUp className="w-4 h-4 text-slate-300" />
                     ) : (
-                      <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                      <ChevronDown className="w-4 h-4 text-slate-300" />
                     )}
                   </button>
 
                   {showStrategyTunerSection && (
-                    <div className="space-y-2 pt-1.5 border-t border-slate-800/80">
-                      <div className="grid grid-cols-2 gap-1.5">
+                    <div className="space-y-2 pt-2 border-t border-slate-800/80">
+                      <div className="grid grid-cols-2 gap-2">
                         <div>
-                          <label className="block text-[9px] text-slate-400 mb-0.5">ATR Length (23h)</label>
+                          <label className="block text-[10.5px] text-slate-300 mb-1">ATR Length (23h)</label>
                           <input
                             type="number"
                             min={1}
@@ -4800,11 +4866,11 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                                 atrLen: Math.max(1, parseInt(e.target.value, 10) || 5),
                               })
                             }
-                            className="w-full bg-[#050811] border border-slate-800 rounded px-2 py-1 text-white font-bold text-[11px]"
+                            className="w-full bg-[#050811] border border-slate-700/90 rounded px-2.5 py-1 text-white font-bold text-xs"
                           />
                         </div>
                         <div>
-                          <label className="block text-[9px] text-slate-400 mb-0.5">ATR Divisor</label>
+                          <label className="block text-[10.5px] text-slate-300 mb-1">ATR Divisor</label>
                           <input
                             type="number"
                             step="0.5"
@@ -4816,12 +4882,12 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                                 atrDiv: Math.max(0.5, parseFloat(e.target.value) || 5),
                               })
                             }
-                            className="w-full bg-[#050811] border border-slate-800 rounded px-2 py-1 text-white font-bold text-[11px]"
+                            className="w-full bg-[#050811] border border-slate-700/90 rounded px-2.5 py-1 text-white font-bold text-xs"
                           />
                         </div>
 
                         <div>
-                          <label className="block text-[9px] text-emerald-400 mb-0.5">Green = BUY</label>
+                          <label className="block text-[10.5px] text-emerald-400 mb-1">Green = BUY</label>
                           <input
                             type="number"
                             min={1}
@@ -4832,21 +4898,21 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                                 greenBuy: Math.max(1, parseInt(e.target.value, 10) || 2),
                               })
                             }
-                            className="w-full bg-[#050811] border border-slate-800 rounded px-2 py-1 text-white font-bold text-[11px]"
+                            className="w-full bg-[#050811] border border-slate-700/90 rounded px-2.5 py-1 text-white font-bold text-xs"
                           />
                         </div>
                         <div>
-                          <label className="block text-[9px] text-rose-400 mb-0.5">Red = EXIT (Locked 1)</label>
+                          <label className="block text-[10.5px] text-rose-400 mb-1">Red = EXIT (Locked 1)</label>
                           <input
                             type="number"
                             disabled
                             value={1}
-                            className="w-full bg-[#050811]/60 border border-slate-800/60 rounded px-2 py-1 text-slate-400 font-bold text-[11px] cursor-not-allowed"
+                            className="w-full bg-[#050811]/60 border border-slate-800/80 rounded px-2.5 py-1 text-slate-300 font-bold text-xs cursor-not-allowed"
                           />
                         </div>
 
                         <div>
-                          <label className="block text-[9px] text-rose-400 mb-0.5">Red = SELL</label>
+                          <label className="block text-[10.5px] text-rose-400 mb-1">Red = SELL</label>
                           <input
                             type="number"
                             min={1}
@@ -4857,22 +4923,22 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                                 redSell: Math.max(1, parseInt(e.target.value, 10) || 2),
                               })
                             }
-                            className="w-full bg-[#050811] border border-slate-800 rounded px-2 py-1 text-white font-bold text-[11px]"
+                            className="w-full bg-[#050811] border border-slate-700/90 rounded px-2.5 py-1 text-white font-bold text-xs"
                           />
                         </div>
                         <div>
-                          <label className="block text-[9px] text-emerald-400 mb-0.5">Green = COVER (Locked 1)</label>
+                          <label className="block text-[10.5px] text-emerald-400 mb-1">Green = COVER (Locked 1)</label>
                           <input
                             type="number"
                             disabled
                             value={1}
-                            className="w-full bg-[#050811]/60 border border-slate-800/60 rounded px-2 py-1 text-slate-400 font-bold text-[11px] cursor-not-allowed"
+                            className="w-full bg-[#050811]/60 border border-slate-800/80 rounded px-2.5 py-1 text-slate-300 font-bold text-xs cursor-not-allowed"
                           />
                         </div>
                       </div>
 
                       <div>
-                        <label className="block text-[9px] text-slate-400 mb-0.5">
+                        <label className="block text-[10.5px] text-slate-300 mb-1">
                           Entry Model (Backend-Authoritative)
                         </label>
                         <select
@@ -4882,7 +4948,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                               entryMode: e.target.value as 'while_holds' | 'first_crossover',
                             })
                           }
-                          className="w-full bg-[#050811] border border-slate-800 rounded px-2 py-1 text-white font-bold text-[10px]"
+                          className="w-full bg-[#050811] border border-slate-700/90 rounded px-2.5 py-1.5 text-white font-bold text-[11px]"
                         >
                           <option value="while_holds">
                             While condition holds (Execute on BUY 1 / SELL 1)
@@ -4902,7 +4968,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
               <>
                 {/* Desktop Compact Right Panel (lg+) */}
                 {showRightPanelDesktop && (
-                  <div className="hidden lg:flex w-72 xl:w-80 shrink-0 bg-[#070b14] border-l border-slate-800/90 p-2 flex-col gap-2 overflow-y-auto">
+                  <div className="hidden lg:flex w-80 xl:w-[344px] shrink-0 bg-[#070b14] border-l border-slate-800/90 p-2.5 flex-col gap-2 overflow-y-auto">
                     {renderCompactRightPanelContent(false)}
                   </div>
                 )}
@@ -4914,7 +4980,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                     onClick={() => setShowMobileRightDrawer(false)}
                   >
                     <div
-                      className="w-80 max-w-[90vw] h-full bg-[#070b14] border-l border-slate-800 p-3 overflow-y-auto shadow-2xl"
+                      className="w-84 max-w-[92vw] h-full bg-[#070b14] border-l border-slate-800 p-3 overflow-y-auto shadow-2xl"
                       onClick={e => e.stopPropagation()}
                     >
                       {renderCompactRightPanelContent(true)}

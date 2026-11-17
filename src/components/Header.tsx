@@ -431,7 +431,7 @@ export const Header: React.FC<HeaderProps> = ({
         <div className="flex lg:grid lg:grid-cols-7 gap-1.5 overflow-x-auto no-scrollbar font-mono">
           {/* 1. Account Balance */}
           <div
-            className={`min-w-[124px] lg:min-w-0 px-2.5 py-1 rounded-lg border border-slate-800/90 bg-[#0b101b]/90 flex items-center justify-between gap-2 shrink-0 transition-colors ${
+            className={`min-w-[128px] lg:min-w-0 px-2.5 py-1 rounded-lg border border-slate-800/90 bg-[#0b101b]/95 flex items-center justify-between gap-2 shrink-0 transition-colors ${
               animBalance.flash === 'up'
                 ? 'animate-flash-up'
                 : animBalance.flash === 'down'
@@ -439,7 +439,7 @@ export const Header: React.FC<HeaderProps> = ({
                 : ''
             }`}
           >
-            <span className="text-[9px] uppercase text-slate-400 whitespace-nowrap">Balance</span>
+            <span className="text-[10.5px] uppercase tracking-wide text-slate-300 font-semibold whitespace-nowrap">Balance</span>
             <span className="text-xs sm:text-[13px] font-extrabold text-white tabular-nums whitespace-nowrap">
               ${animBalance.displayValue.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
             </span>
@@ -447,7 +447,7 @@ export const Header: React.FC<HeaderProps> = ({
 
           {/* 2. Equity */}
           <div
-            className={`min-w-[124px] lg:min-w-0 px-2.5 py-1 rounded-lg border border-slate-800/90 bg-[#0b101b]/90 flex items-center justify-between gap-2 shrink-0 transition-colors ${
+            className={`min-w-[128px] lg:min-w-0 px-2.5 py-1 rounded-lg border border-slate-800/90 bg-[#0b101b]/95 flex items-center justify-between gap-2 shrink-0 transition-colors ${
               animEquity.flash === 'up'
                 ? 'animate-flash-up'
                 : animEquity.flash === 'down'
@@ -455,7 +455,7 @@ export const Header: React.FC<HeaderProps> = ({
                 : ''
             }`}
           >
-            <span className="text-[9px] uppercase text-slate-400 whitespace-nowrap">Equity</span>
+            <span className="text-[10.5px] uppercase tracking-wide text-slate-300 font-semibold whitespace-nowrap">Equity</span>
             <span className="text-xs sm:text-[13px] font-extrabold text-white tabular-nums whitespace-nowrap">
               ${animEquity.displayValue.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
             </span>
@@ -463,7 +463,7 @@ export const Header: React.FC<HeaderProps> = ({
 
           {/* 3. Available Margin */}
           <div
-            className={`min-w-[132px] lg:min-w-0 px-2.5 py-1 rounded-lg border border-slate-800/90 bg-[#0b101b]/90 flex items-center justify-between gap-2 shrink-0 transition-colors ${
+            className={`min-w-[138px] lg:min-w-0 px-2.5 py-1 rounded-lg border border-slate-800/90 bg-[#0b101b]/95 flex items-center justify-between gap-2 shrink-0 transition-colors ${
               animMargin.flash === 'up'
                 ? 'animate-flash-up'
                 : animMargin.flash === 'down'
@@ -471,8 +471,8 @@ export const Header: React.FC<HeaderProps> = ({
                 : ''
             }`}
           >
-            <span className="text-[9px] uppercase text-slate-400 whitespace-nowrap">Avail Margin</span>
-            <span className="text-xs sm:text-[13px] font-extrabold text-cyan-400 tabular-nums whitespace-nowrap">
+            <span className="text-[10.5px] uppercase tracking-wide text-slate-300 font-semibold whitespace-nowrap">Avail Margin</span>
+            <span className="text-xs sm:text-[13px] font-extrabold text-cyan-300 tabular-nums whitespace-nowrap">
               ${animMargin.displayValue.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
             </span>
           </div>
@@ -480,11 +480,11 @@ export const Header: React.FC<HeaderProps> = ({
           {/* 4. Open Positions */}
           <div
             onClick={() => setActiveTab('positions')}
-            className="min-w-[122px] lg:min-w-0 px-2.5 py-1 rounded-lg border border-slate-800/90 bg-[#0b101b]/90 flex items-center justify-between gap-2 shrink-0 cursor-pointer hover:border-emerald-500/50 transition"
+            className="min-w-[126px] lg:min-w-0 px-2.5 py-1 rounded-lg border border-slate-800/90 bg-[#0b101b]/95 flex items-center justify-between gap-2 shrink-0 cursor-pointer hover:border-emerald-500/50 transition"
           >
-            <span className="text-[9px] uppercase text-slate-400 flex items-center gap-0.5 whitespace-nowrap">
+            <span className="text-[10.5px] uppercase tracking-wide text-slate-300 font-semibold flex items-center gap-0.5 whitespace-nowrap">
               <span>Positions</span>
-              <ArrowUpRight className="w-2.5 h-2.5" />
+              <ArrowUpRight className="w-3 h-3" />
             </span>
             <span className="text-xs sm:text-[13px] font-extrabold text-white tabular-nums whitespace-nowrap">
               {openPositions.length} Active
@@ -494,20 +494,20 @@ export const Header: React.FC<HeaderProps> = ({
           {/* 5. Pending Orders */}
           <div
             onClick={() => setActiveTab('orders')}
-            className="min-w-[122px] lg:min-w-0 px-2.5 py-1 rounded-lg border border-slate-800/90 bg-[#0b101b]/90 flex items-center justify-between gap-2 shrink-0 cursor-pointer hover:border-cyan-500/50 transition"
+            className="min-w-[126px] lg:min-w-0 px-2.5 py-1 rounded-lg border border-slate-800/90 bg-[#0b101b]/95 flex items-center justify-between gap-2 shrink-0 cursor-pointer hover:border-cyan-500/50 transition"
           >
-            <span className="text-[9px] uppercase text-slate-400 flex items-center gap-0.5 whitespace-nowrap">
+            <span className="text-[10.5px] uppercase tracking-wide text-slate-300 font-semibold flex items-center gap-0.5 whitespace-nowrap">
               <span>Orders</span>
-              <ArrowUpRight className="w-2.5 h-2.5" />
+              <ArrowUpRight className="w-3 h-3" />
             </span>
-            <span className="text-xs sm:text-[13px] font-extrabold text-cyan-400 tabular-nums whitespace-nowrap">
+            <span className="text-xs sm:text-[13px] font-extrabold text-cyan-300 tabular-nums whitespace-nowrap">
               {pendingOrders.length} Working
             </span>
           </div>
 
           {/* 6. Realized P&L */}
-          <div className="min-w-[124px] lg:min-w-0 px-2.5 py-1 rounded-lg border border-slate-800/90 bg-[#0b101b]/90 flex items-center justify-between gap-2 shrink-0">
-            <span className="text-[9px] uppercase text-slate-400 whitespace-nowrap">Realized P&amp;L</span>
+          <div className="min-w-[128px] lg:min-w-0 px-2.5 py-1 rounded-lg border border-slate-800/90 bg-[#0b101b]/95 flex items-center justify-between gap-2 shrink-0">
+            <span className="text-[10.5px] uppercase tracking-wide text-slate-300 font-semibold whitespace-nowrap">Realized P&amp;L</span>
             <span
               className={`text-xs sm:text-[13px] font-extrabold tabular-nums whitespace-nowrap ${
                 rawRealizedPnl >= 0 ? 'text-emerald-400' : 'text-rose-400'
@@ -519,7 +519,7 @@ export const Header: React.FC<HeaderProps> = ({
 
           {/* 7. Unrealized P&L */}
           <div
-            className={`min-w-[128px] lg:min-w-0 px-2.5 py-1 rounded-lg border border-slate-800/90 bg-[#0b101b]/90 flex items-center justify-between gap-2 shrink-0 transition-colors ${
+            className={`min-w-[134px] lg:min-w-0 px-2.5 py-1 rounded-lg border border-slate-800/90 bg-[#0b101b]/95 flex items-center justify-between gap-2 shrink-0 transition-colors ${
               animUnrealized.flash === 'up'
                 ? 'animate-flash-up'
                 : animUnrealized.flash === 'down'
@@ -527,7 +527,7 @@ export const Header: React.FC<HeaderProps> = ({
                 : ''
             }`}
           >
-            <span className="text-[9px] uppercase text-slate-400 whitespace-nowrap">Unrealized P&amp;L</span>
+            <span className="text-[10.5px] uppercase tracking-wide text-slate-300 font-semibold whitespace-nowrap">Unrealized P&amp;L</span>
             <span
               className={`text-xs sm:text-[13px] font-extrabold tabular-nums whitespace-nowrap ${
                 animUnrealized.displayValue >= 0 ? 'text-emerald-400' : 'text-rose-400'
