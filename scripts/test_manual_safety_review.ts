@@ -33,12 +33,27 @@ import {
   registerVerifiedLiveCapitalAccountId,
   isTradingWorkerEnabled,
   tradingWorkerIntervalId,
+  globalPaused,
+  botRunning,
+  safetyPersistenceDegraded,
 } from '../server';
 
 function assert(cond: any, msg: string): asserts cond {
   if (!cond) {
     throw new Error(`ASSERTION FAILED: ${msg}`);
   }
+}
+
+function readRuntimeSafetyFlags(): {
+  globalPaused: boolean;
+  botRunning: boolean;
+  safetyPersistenceDegraded: boolean;
+} {
+  return {
+    globalPaused: Boolean(globalPaused),
+    botRunning: Boolean(botRunning),
+    safetyPersistenceDegraded: Boolean(safetyPersistenceDegraded),
+  };
 }
 
 function sha256Hex(v: string): string {
@@ -378,7 +393,7 @@ async function runFinalManualSafetyReviewTests() {
   };
 
   let passed = 0;
-  const total = 10;
+  const total = 11;
 
   try {
     // 1. Manual market & limit orders while AUTO is disabled
@@ -846,7 +861,138 @@ async function runFinalManualSafetyReviewTests() {
     console.log('  [PASS] 8/10 Production fails closed without RAM fallback; isolated preview fallback stays strictly scoped.');
     passed++;
 
-    // 9. Autonomous execution disabled
+    // 9. Global resume routes persist before resuming; pause remains risk-reducing on persistence failure
+    const seedSafetyRecord = async (paused: boolean) => {
+      const seeded = await adapter.saveSafetyControlState({
+        emergencyStop: false,
+        globalPaused: paused,
+        updatedAtMs: Date.now(),
+        updatedAt: new Date().toISOString(),
+        reason: 'Manual safety route regression baseline',
+      });
+      assert(seeded.ok, '9: Durable safety baseline seeded in isolated test adapter');
+    };
+    const assertAllManual = (label: string) => {
+      for (const ep of ['XAUUSD', 'US100', 'ETHUSD', 'BTCUSD', 'USOIL'] as const) {
+        assert(symbolsState[ep].config.autoMode === false, `${label}: ${ep} remains MANUAL`);
+      }
+    };
+
+    // 9a: global-pause resume fails closed when durable persistence fails
+    resetFixtures();
+    setSecurityRuntimeFlagsForTest({ forceProductionAuth: true, forceProductionRuntime: true });
+    await seedSafetyRecord(true);
+    adapter.setSimulatedSafetyStateFailureForTest(true);
+    const gpFailCallsBefore = brokerCalls.length;
+    const gpFail = await httpJson(baseUrl, 'POST', '/api/bot/global-pause', {
+      headers: opHeaders,
+      body: { paused: false },
+    });
+    assert(
+      gpFail.status === 503 && gpFail.data.code === 'SAFETY_STATE_PERSISTENCE_FAILED',
+      `9a: global-pause resume fails closed with 503 (got ${gpFail.status}: ${JSON.stringify(gpFail.data)})`
+    );
+    assert(globalPaused === true && botRunning === false && safetyPersistenceDegraded === true,
+      '9a: Failed global-pause resume leaves runtime paused and marks persistence degraded');
+    adapter.setSimulatedSafetyStateFailureForTest(false);
+    const gpFailDurable = await adapter.getSafetyControlState();
+    assert(gpFailDurable.ok && gpFailDurable.exists && gpFailDurable.data?.globalPaused === true,
+      '9a: Failed global-pause resume leaves durable pause record unchanged');
+    assert(brokerCalls.length === gpFailCallsBefore, '9a: Failed global-pause resume makes no broker calls');
+    assertAllManual('9a');
+
+    // 9b: global-pause resume succeeds only after durable state is saved
+    resetFixtures();
+    setSecurityRuntimeFlagsForTest({ forceProductionAuth: true, forceProductionRuntime: true });
+    await seedSafetyRecord(true);
+    const gpOkCallsBefore = brokerCalls.length;
+    const gpOk = await httpJson(baseUrl, 'POST', '/api/bot/global-pause', {
+      headers: opHeaders,
+      body: { paused: false },
+    });
+    assert(gpOk.status === 200 && gpOk.data.globalPaused === false && gpOk.data.running === true,
+      `9b: global-pause resume succeeds after durable save (got ${gpOk.status}: ${JSON.stringify(gpOk.data)})`);
+    const gpOkRuntime = readRuntimeSafetyFlags();
+    assert(gpOkRuntime.globalPaused === false && gpOkRuntime.botRunning === true &&
+      gpOkRuntime.safetyPersistenceDegraded === false,
+      '9b: Successful global-pause resume updates runtime flags cleanly');
+    const gpOkDurable = await adapter.getSafetyControlState();
+    assert(gpOkDurable.ok && gpOkDurable.exists && gpOkDurable.data?.globalPaused === false,
+      '9b: Successful global-pause resume is reflected in durable state');
+    assert(brokerCalls.length === gpOkCallsBefore, '9b: Resume with all instruments MANUAL makes no broker calls');
+    assertAllManual('9b');
+
+    // 9c: bot-toggle resume fails closed when durable persistence fails
+    resetFixtures();
+    setSecurityRuntimeFlagsForTest({ forceProductionAuth: true, forceProductionRuntime: true });
+    await seedSafetyRecord(true);
+    adapter.setSimulatedSafetyStateFailureForTest(true);
+    const toggleFailCallsBefore = brokerCalls.length;
+    const toggleFail = await httpJson(baseUrl, 'POST', '/api/bot/toggle', {
+      headers: opHeaders,
+      body: { running: true },
+    });
+    assert(
+      toggleFail.status === 503 && toggleFail.data.code === 'SAFETY_STATE_PERSISTENCE_FAILED',
+      `9c: bot-toggle resume fails closed with 503 (got ${toggleFail.status}: ${JSON.stringify(toggleFail.data)})`
+    );
+    assert(globalPaused === true && botRunning === false && safetyPersistenceDegraded === true,
+      '9c: Failed bot-toggle resume leaves runtime paused and marks persistence degraded');
+    adapter.setSimulatedSafetyStateFailureForTest(false);
+    const toggleFailDurable = await adapter.getSafetyControlState();
+    assert(toggleFailDurable.ok && toggleFailDurable.exists && toggleFailDurable.data?.globalPaused === true,
+      '9c: Failed bot-toggle resume leaves durable pause record unchanged');
+    assert(brokerCalls.length === toggleFailCallsBefore, '9c: Failed bot-toggle resume makes no broker calls');
+    assertAllManual('9c');
+
+    // 9d: bot-toggle resume succeeds after durable state is saved
+    resetFixtures();
+    setSecurityRuntimeFlagsForTest({ forceProductionAuth: true, forceProductionRuntime: true });
+    await seedSafetyRecord(true);
+    const toggleOkCallsBefore = brokerCalls.length;
+    const toggleOk = await httpJson(baseUrl, 'POST', '/api/bot/toggle', {
+      headers: opHeaders,
+      body: { running: true },
+    });
+    assert(toggleOk.status === 200 && toggleOk.data.globalPaused === false && toggleOk.data.running === true,
+      `9d: bot-toggle resume succeeds after durable save (got ${toggleOk.status}: ${JSON.stringify(toggleOk.data)})`);
+    const toggleOkRuntime = readRuntimeSafetyFlags();
+    assert(toggleOkRuntime.globalPaused === false && toggleOkRuntime.botRunning === true &&
+      toggleOkRuntime.safetyPersistenceDegraded === false,
+      '9d: Successful bot-toggle resume updates runtime flags cleanly');
+    const toggleOkDurable = await adapter.getSafetyControlState();
+    assert(toggleOkDurable.ok && toggleOkDurable.exists && toggleOkDurable.data?.globalPaused === false,
+      '9d: Successful bot-toggle resume is reflected in durable state');
+    assert(brokerCalls.length === toggleOkCallsBefore, '9d: Resume with all instruments MANUAL makes no broker calls');
+    assertAllManual('9d');
+
+    // 9e: bot-toggle pause takes effect immediately even when durable persistence fails
+    resetFixtures();
+    setSecurityRuntimeFlagsForTest({ forceProductionAuth: true, forceProductionRuntime: true });
+    setExecutionFlagsForTest({ emergencyStop: false, globalPaused: false, botRunning: true });
+    await seedSafetyRecord(false);
+    adapter.setSimulatedSafetyStateFailureForTest(true);
+    const pauseFailCallsBefore = brokerCalls.length;
+    const pauseFail = await httpJson(baseUrl, 'POST', '/api/bot/toggle', {
+      headers: opHeaders,
+      body: { running: false },
+    });
+    assert(pauseFail.status === 503 &&
+      pauseFail.data.code === 'SAFETY_STATE_PERSISTENCE_FAILED' &&
+      pauseFail.data.globalPaused === true && pauseFail.data.running === false,
+      `9e: bot-toggle pause remains effective and reports persistence failure (got ${pauseFail.status}: ${JSON.stringify(pauseFail.data)})`);
+    assert(globalPaused === true && botRunning === false && safetyPersistenceDegraded === true,
+      '9e: Failed pause persistence leaves runtime paused and marks persistence degraded');
+    adapter.setSimulatedSafetyStateFailureForTest(false);
+    const pauseFailDurable = await adapter.getSafetyControlState();
+    assert(pauseFailDurable.ok && pauseFailDurable.exists && pauseFailDurable.data?.globalPaused === false,
+      '9e: Simulated failed pause write does not falsely claim durable pause was saved');
+    assert(brokerCalls.length === pauseFailCallsBefore, '9e: Pause path makes no broker calls');
+    assertAllManual('9e');
+    console.log('  [PASS] 9/11 Both resume routes fail closed on persistence errors; successful resumes persist first; pause remains risk-reducing.');
+    passed++;
+
+    // 10. Autonomous execution disabled
     resetFixtures();
     assert(isTradingWorkerEnabled() === false, '9a: ENABLE_TRADING_WORKER remains unset');
     assert(tradingWorkerIntervalId === null, '9b: Background worker loop not started');
@@ -860,7 +1006,7 @@ async function runFinalManualSafetyReviewTests() {
     }
     assert(autoFetchErr.includes('TRADING_WORKER_DISABLED'), '9e: Autonomous transport permanently disabled');
     assert(Object.keys(getTradingTestSnapshotForTest().autoDealRegistry).length === 0, '9f: Zero autonomous deals registered');
-    console.log('  [PASS] 9/10 Autonomous trading remains completely disabled with zero worker leases.');
+    console.log('  [PASS] 10/11 Autonomous trading remains completely disabled with zero worker leases.');
     passed++;
 
     // 10. Read-only transport preserved & zero real broker requests
@@ -872,7 +1018,7 @@ async function runFinalManualSafetyReviewTests() {
     }
     assert(roErr.includes('READ_ONLY_TRANSPORT_BLOCKED'), '10a: readOnlyCapitalFetch continues rejecting mutations');
     assert(externalNetworkAttempts === 0, `10b: Zero external Capital.com network requests (got ${externalNetworkAttempts}: ${externalUrls.join(', ')})`);
-    console.log('  [PASS] 10/10 readOnlyCapitalFetch integrity preserved and zero real broker requests executed.');
+    console.log('  [PASS] 11/11 readOnlyCapitalFetch integrity preserved and zero real broker requests executed.');
     passed++;
 
     console.log(`\nSUMMARY: ${passed}/${total} FINAL MANUAL SAFETY REVIEW TESTS PASSED`);

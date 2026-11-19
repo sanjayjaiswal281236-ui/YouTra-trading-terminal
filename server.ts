@@ -14969,27 +14969,96 @@ app.post('/api/bot/global-pause', async (req: Request, res: Response) => {
         emergencyStop,
       });
     }
-    globalPaused = paused;
-    botRunning = !paused && !emergencyStop;
+
     if (paused) {
+      globalPaused = true;
+      botRunning = false;
       addLog('WARN', 'System', 'ALL', '[GLOBAL PAUSE ENABLED] Autonomous execution paused globally. Per-instrument AUTO/MANUAL settings & open positions preserved.');
+      const pauseSaveRes = await securityStore.saveSafetyControlState({
+        emergencyStop,
+        globalPaused: true,
+        updatedAtMs: Date.now(),
+        updatedAt: new Date().toISOString(),
+        updatedByOperatorId: authCtx.operatorId,
+        updatedBySessionId: authCtx.sessionId,
+        reason: 'Global pause enabled',
+      }).catch((err) => ({ ok: false as const, reason: String(err) }));
+      safetyPersistenceDegraded = !pauseSaveRes.ok;
+      savePersistentState();
+
+      for (const ep of Object.keys(symbolsState) as SymbolEpic[]) {
+        await reconcileWaveStateAndEvaluateConfirmedBricks(symbolsState[ep], false, false);
+      }
+
+      if (!pauseSaveRes.ok) {
+        await recordManualOperatorAudit({
+          endpoint: '/api/bot/global-pause',
+          action: 'GLOBAL_PAUSE_TOGGLE',
+          operatorId: authCtx.operatorId,
+          sessionId: authCtx.sessionId,
+          outcome: 'FAILED',
+          reason: pauseSaveRes.reason,
+        }).catch(() => {});
+        return res.status(503).json({
+          success: false,
+          code: 'SAFETY_STATE_PERSISTENCE_FAILED',
+          error: `Execution is paused in memory, but durable pause persistence failed (${pauseSaveRes.reason}).`,
+          running: false,
+          globalPaused: true,
+          emergencyStop,
+        });
+      }
     } else {
+      const allowPreviewFallback = await shouldAllowPreviewInMemoryFallback();
+      const saveRes = await securityStore.saveSafetyControlState({
+        emergencyStop,
+        globalPaused: false,
+        updatedAtMs: Date.now(),
+        updatedAt: new Date().toISOString(),
+        updatedByOperatorId: authCtx.operatorId,
+        updatedBySessionId: authCtx.sessionId,
+        reason: 'Global pause released',
+      });
+
+      if (!saveRes.ok && !allowPreviewFallback) {
+        globalPaused = true;
+        botRunning = false;
+        safetyPersistenceDegraded = true;
+        await recordManualOperatorAudit({
+          endpoint: '/api/bot/global-pause',
+          action: 'GLOBAL_PAUSE_TOGGLE',
+          operatorId: authCtx.operatorId,
+          sessionId: authCtx.sessionId,
+          outcome: 'FAILED',
+          reason: saveRes.reason,
+        }).catch(() => {});
+        return res.status(503).json({
+          success: false,
+          code: 'SAFETY_STATE_PERSISTENCE_FAILED',
+          error: `Unable to persist global resume state durably (${saveRes.reason}). Execution remains paused.`,
+          running: false,
+          globalPaused: true,
+          emergencyStop,
+        });
+      }
+
+      globalPaused = false;
+      botRunning = !emergencyStop;
+      safetyPersistenceDegraded = !saveRes.ok;
       addLog('SUCCESS', 'System', 'ALL', '[GLOBAL EXECUTION RESUMED] Autonomous execution resumed for instruments configured in AUTO mode.');
+      for (const ep of Object.keys(symbolsState) as SymbolEpic[]) {
+        await reconcileWaveStateAndEvaluateConfirmedBricks(symbolsState[ep], false, true);
+      }
+      savePersistentState();
+      await recordManualOperatorAudit({
+        endpoint: '/api/bot/global-pause',
+        action: 'GLOBAL_PAUSE_TOGGLE',
+        operatorId: authCtx.operatorId,
+        sessionId: authCtx.sessionId,
+        outcome: 'EXECUTED',
+        details: { globalPaused: false, botRunning, previewFallback: !saveRes.ok },
+      }).catch(() => {});
     }
-    for (const ep of Object.keys(symbolsState) as SymbolEpic[]) {
-      const sym = symbolsState[ep];
-      await reconcileWaveStateAndEvaluateConfirmedBricks(sym, false, !paused);
-    }
-    await securityStore.saveSafetyControlState({
-      emergencyStop,
-      globalPaused,
-      updatedAtMs: Date.now(),
-      updatedAt: new Date().toISOString(),
-      updatedByOperatorId: authCtx.operatorId,
-      updatedBySessionId: authCtx.sessionId,
-      reason: paused ? 'Global pause enabled' : 'Global pause released',
-    }).catch(() => {});
-    savePersistentState();
   }
   res.json({ running: !emergencyStop && !globalPaused, globalPaused, emergencyStop });
 });
@@ -15015,27 +15084,96 @@ app.post('/api/bot/toggle', async (req: Request, res: Response) => {
         emergencyStop,
       });
     }
-    globalPaused = !running;
-    botRunning = running && !emergencyStop;
+
     if (!running) {
+      globalPaused = true;
+      botRunning = false;
       addLog('WARN', 'System', 'ALL', '[GLOBAL PAUSE ENABLED] Engine paused. Per-instrument AUTO/MANUAL settings & open positions preserved.');
+      const pauseSaveRes = await securityStore.saveSafetyControlState({
+        emergencyStop,
+        globalPaused: true,
+        updatedAtMs: Date.now(),
+        updatedAt: new Date().toISOString(),
+        updatedByOperatorId: authCtx.operatorId,
+        updatedBySessionId: authCtx.sessionId,
+        reason: 'Bot toggle paused',
+      }).catch((err) => ({ ok: false as const, reason: String(err) }));
+      safetyPersistenceDegraded = !pauseSaveRes.ok;
+      savePersistentState();
+
+      for (const ep of Object.keys(symbolsState) as SymbolEpic[]) {
+        await reconcileWaveStateAndEvaluateConfirmedBricks(symbolsState[ep], false, false);
+      }
+
+      if (!pauseSaveRes.ok) {
+        await recordManualOperatorAudit({
+          endpoint: '/api/bot/toggle',
+          action: 'BOT_TOGGLE',
+          operatorId: authCtx.operatorId,
+          sessionId: authCtx.sessionId,
+          outcome: 'FAILED',
+          reason: pauseSaveRes.reason,
+        }).catch(() => {});
+        return res.status(503).json({
+          success: false,
+          code: 'SAFETY_STATE_PERSISTENCE_FAILED',
+          error: `Execution is paused in memory, but durable pause persistence failed (${pauseSaveRes.reason}).`,
+          running: false,
+          globalPaused: true,
+          emergencyStop,
+        });
+      }
     } else {
+      const allowPreviewFallback = await shouldAllowPreviewInMemoryFallback();
+      const saveRes = await securityStore.saveSafetyControlState({
+        emergencyStop,
+        globalPaused: false,
+        updatedAtMs: Date.now(),
+        updatedAt: new Date().toISOString(),
+        updatedByOperatorId: authCtx.operatorId,
+        updatedBySessionId: authCtx.sessionId,
+        reason: 'Bot toggle armed',
+      });
+
+      if (!saveRes.ok && !allowPreviewFallback) {
+        globalPaused = true;
+        botRunning = false;
+        safetyPersistenceDegraded = true;
+        await recordManualOperatorAudit({
+          endpoint: '/api/bot/toggle',
+          action: 'BOT_TOGGLE',
+          operatorId: authCtx.operatorId,
+          sessionId: authCtx.sessionId,
+          outcome: 'FAILED',
+          reason: saveRes.reason,
+        }).catch(() => {});
+        return res.status(503).json({
+          success: false,
+          code: 'SAFETY_STATE_PERSISTENCE_FAILED',
+          error: `Unable to persist bot resume state durably (${saveRes.reason}). Execution remains paused.`,
+          running: false,
+          globalPaused: true,
+          emergencyStop,
+        });
+      }
+
+      globalPaused = false;
+      botRunning = !emergencyStop;
+      safetyPersistenceDegraded = !saveRes.ok;
       addLog('SUCCESS', 'System', 'ALL', '[GLOBAL EXECUTION RESUMED] 24x7 Engine Armed for AUTO-configured instruments.');
+      for (const ep of Object.keys(symbolsState) as SymbolEpic[]) {
+        await reconcileWaveStateAndEvaluateConfirmedBricks(symbolsState[ep], false, true);
+      }
+      savePersistentState();
+      await recordManualOperatorAudit({
+        endpoint: '/api/bot/toggle',
+        action: 'BOT_TOGGLE',
+        operatorId: authCtx.operatorId,
+        sessionId: authCtx.sessionId,
+        outcome: 'EXECUTED',
+        details: { globalPaused: false, botRunning, previewFallback: !saveRes.ok },
+      }).catch(() => {});
     }
-    for (const ep of Object.keys(symbolsState) as SymbolEpic[]) {
-      const sym = symbolsState[ep];
-      await reconcileWaveStateAndEvaluateConfirmedBricks(sym, false, running);
-    }
-    await securityStore.saveSafetyControlState({
-      emergencyStop,
-      globalPaused,
-      updatedAtMs: Date.now(),
-      updatedAt: new Date().toISOString(),
-      updatedByOperatorId: authCtx.operatorId,
-      updatedBySessionId: authCtx.sessionId,
-      reason: running ? 'Bot toggle armed' : 'Bot toggle paused',
-    }).catch(() => {});
-    savePersistentState();
   }
   res.json({ running: !emergencyStop && !globalPaused, globalPaused, emergencyStop });
 });
