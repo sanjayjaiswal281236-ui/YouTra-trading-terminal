@@ -11,3 +11,9 @@ android
 macos-electron
 public/youtra-latest-source.tar.gz
 public/assets/aistudio
+
+# Local safety-remediation backups
+package-lock.json.pre-repair-20261119
+package-lock.json.repaired-20261119
+scripts/test_manual_safety_review.ts.pre-resume-safety
+server.ts.pre-resume-safety
