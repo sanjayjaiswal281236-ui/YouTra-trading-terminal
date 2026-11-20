@@ -17,17 +17,28 @@ function computeCanonicalRenkoGridAnchor(seedClose: number, brickSize: number, t
   return rnd(k * brickSize, tick);
 }
 
-// Rolling ATR(5) matching server.ts
+// Rolling ATR(5) over approved 23-hour (1,380-minute / 92 x 15m bars) sessions matching server.ts
 function computeAtrAndBrickSize(
   finalizedCandles: Array<{ open: number; high: number; low: number; close: number; timestamp: number }>,
   tick: number,
   atrLen: number,
   atrDiv: number
 ): { atr: number; brickSize: number } {
-  const atrWindowCandles = finalizedCandles.length > 480 ? finalizedCandles.slice(-480) : finalizedCandles;
-  const barsPerSession = Math.max(8, Math.floor(atrWindowCandles.length / Math.max(2, atrLen + 1)));
+  const safeAtrLen = Math.max(1, atrLen);
+  const barsPer23h = 92; // 1,380 min / 15m = 92 bars per 23-hour session
+  const maxWindowBars = Math.max(barsPer23h * 2, (safeAtrLen + 1) * barsPer23h);
+  const hasFull23hSession = finalizedCandles.length >= barsPer23h;
+  const atrWindowCandles = hasFull23hSession
+    ? finalizedCandles.length > maxWindowBars
+      ? finalizedCandles.slice(-maxWindowBars)
+      : finalizedCandles
+    : finalizedCandles;
+  const barsPerSession = hasFull23hSession
+    ? barsPer23h
+    : Math.max(8, Math.floor(atrWindowCandles.length / Math.max(2, safeAtrLen + 1)));
+  const startOffset = hasFull23hSession ? atrWindowCandles.length % barsPerSession : 0;
   const sessionBars: Array<{ open: number; high: number; low: number; close: number }> = [];
-  for (let i = 0; i < atrWindowCandles.length; i += barsPerSession) {
+  for (let i = startOffset; i < atrWindowCandles.length; i += barsPerSession) {
     const slice = atrWindowCandles.slice(i, i + barsPerSession);
     if (!slice.length) continue;
     const o = slice[0].open;
@@ -40,7 +51,6 @@ function computeAtrAndBrickSize(
   let atr = 0;
   let prevClose: number | null = null;
   const trs: number[] = [];
-  const safeAtrLen = Math.max(1, atrLen);
 
   for (const b of sessionBars) {
     const tr =

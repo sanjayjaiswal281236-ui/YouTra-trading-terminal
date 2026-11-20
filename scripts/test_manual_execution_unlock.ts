@@ -723,7 +723,7 @@ async function runManualExecutionUnlockSuite() {
     // 10. Criterion 10: Confirm zero real external broker network calls and 5 instruments remain MANUAL in live_station_state.json
     assert(realBrokerFetchCount === 0, `Zero external real broker fetch calls permitted (count=${realBrokerFetchCount}: ${realBrokerUrls.join(', ')})`);
     const liveStateRaw = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'live_station_state.json'), 'utf8'));
-    assert(liveStateRaw.emergencyStop === false, 'live_station_state.json emergencyStop === false');
+    assert(liveStateRaw.emergencyStop === true, 'live_station_state.json emergencyStop === true');
     assert(liveStateRaw.globalPaused === true, 'live_station_state.json globalPaused === true');
     for (const ep of ['XAUUSD', 'US100', 'ETHUSD', 'BTCUSD', 'USOIL']) {
       assert(liveStateRaw.symbolConfigs?.[ep]?.autoMode === false, `${ep} remains MANUAL in live_station_state.json`);

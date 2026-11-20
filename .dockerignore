@@ -1,11 +1,31 @@
+# Dependencies & build outputs
 node_modules
 dist
+build
+coverage
+*.log
+
+# Version control, CI & workspace metadata
 .git
+.github
+.aistudio
+.DS_Store
+bun.lock
+
+# Environment files & local secrets
 .env
 .env.*
 !.env.example
 .server_auth_secret
 .terminal_vault.json
+
+# Runtime state & local caches (must never be baked into production container)
+live_station_state.json
+live_station_state.json.tmp
+backtest_cache.json
+STOP
+
+# Non-container native targets & stale/unused static bundles
 ios
 android
 macos-electron

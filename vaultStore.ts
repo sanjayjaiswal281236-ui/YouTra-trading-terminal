@@ -189,6 +189,7 @@ export interface ExecutionIntentRecord {
   frozenBrickSize?: number | null;
   reversalExitPrice?: number | null;
   leg1TargetTp?: number | null;
+  leg2TargetTp?: number | null;
   leg2MidpointPrice?: number | null;
   plannedRiskUsd?: number | null;
   leg2PlannedQty?: number | null;
@@ -211,6 +212,7 @@ export interface ClaimExecutionIntentParams {
   frozenBrickSize?: number | null;
   reversalExitPrice?: number | null;
   leg1TargetTp?: number | null;
+  leg2TargetTp?: number | null;
   leg2MidpointPrice?: number | null;
   plannedRiskUsd?: number | null;
   leg2PlannedQty?: number | null;
@@ -248,6 +250,8 @@ export interface DurableTradingStateRecord {
   completedWaveDir: Record<string, 'BUY' | 'SELL' | null>;
   completedWaveIds?: Record<string, number>;
   symbolConfigs?: Record<string, any>;
+  maxMarginAllocationUsd?: number;
+  riskPercent?: number;
   modeVersions: Record<string, number>;
   intentLinks?: Record<string, DurableIntentLinkRecord>;
   reconciliationMetadata?: {
@@ -1378,6 +1382,7 @@ export class RealFirestoreAdapter implements BackingStoreAdapter {
             frozenBrickSize: params.frozenBrickSize ?? null,
             reversalExitPrice: params.reversalExitPrice ?? null,
             leg1TargetTp: params.leg1TargetTp ?? null,
+            leg2TargetTp: params.leg2TargetTp ?? null,
             leg2MidpointPrice: params.leg2MidpointPrice ?? null,
             plannedRiskUsd: params.plannedRiskUsd ?? null,
             leg2PlannedQty: params.leg2PlannedQty ?? null,
@@ -2552,6 +2557,7 @@ export class InProcessTestStoreAdapter implements BackingStoreAdapter {
         frozenBrickSize: params.frozenBrickSize ?? null,
         reversalExitPrice: params.reversalExitPrice ?? null,
         leg1TargetTp: params.leg1TargetTp ?? null,
+        leg2TargetTp: params.leg2TargetTp ?? null,
         leg2MidpointPrice: params.leg2MidpointPrice ?? null,
         plannedRiskUsd: params.plannedRiskUsd ?? null,
         leg2PlannedQty: params.leg2PlannedQty ?? null,

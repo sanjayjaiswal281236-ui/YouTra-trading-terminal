@@ -246,14 +246,23 @@ function TerminalWorkspace({
     epic: SymbolEpic,
     direction: 'BUY' | 'SELL',
     lot1MarginPct?: number,
-    lot2MarginPct?: number
+    lot2MarginPct?: number,
+    initiationMode: 'MANUAL' | 'CHART' = 'MANUAL'
   ): Promise<any> => {
     try {
       const idempotencyKey = `pkg-${epic}-${direction}-${Date.now()}`;
       const res = await apiFetch('/api/bot/deploy-package', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({ epic, direction, lot1MarginPct, lot2MarginPct, confirmed: true, idempotencyKey }),
+        body: JSON.stringify({
+          epic,
+          direction,
+          lot1MarginPct,
+          lot2MarginPct,
+          initiationMode,
+          confirmed: true,
+          idempotencyKey,
+        }),
       });
       const contentType = res.headers.get('content-type') || '';
       if (res.ok && contentType.includes('application/json')) {

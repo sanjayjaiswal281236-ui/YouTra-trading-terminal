@@ -34,19 +34,22 @@ export const RiskEngine: React.FC<RiskEngineProps> = ({ symbols, portfolios, por
   const brokerLev = activeSym?.brokerSpecs?.effectiveLeverage || 0;
   const brokerMarginPct = activeSym?.brokerSpecs?.marginFactorPct || (brokerLev > 0 ? Number((100 / brokerLev).toFixed(2)) : 0);
 
-  const [leverage, setLeverage] = useState<number>(brokerLev > 0 ? brokerLev : 2);
+  const [leverage, setLeverage] = useState<number>(brokerLev > 0 ? brokerLev : 0);
   const [orderTab, setOrderTab] = useState<'Limit' | 'Market' | 'Maker Only'>('Market');
-  const [selectedPctPreset, setSelectedPctPreset] = useState<number>(10);
-  const [customMarginPct, setCustomMarginPct] = useState<string>('10');
+  const [selectedPctPreset, setSelectedPctPreset] = useState<number>(1);
+  const [customMarginPct, setCustomMarginPct] = useState<string>('1');
   const [showBracketTpSl, setShowBracketTpSl] = useState<boolean>(true);
 
   const liveAcctEquity = portfolios.length > 0 && portfolios[0].equity > 0 ? portfolios[0].equity : 0;
   const liveAcctAvail = portfolios.length > 0 && portfolios[0].availableMargin >= 0 ? portfolios[0].availableMargin : 0;
+  const liveMaxCapUsd = portfolios.length > 0 && (portfolios[0].maxMarginAllocationUsd ?? 0) > 0 ? portfolios[0].maxMarginAllocationUsd! : 100;
 
   const [equity, setEquity] = useState<number>(liveAcctEquity);
   const [availableMargin, setAvailableMargin] = useState<number>(liveAcctAvail);
   const [manualOverrideFunds, setManualOverrideFunds] = useState<boolean>(false);
   const [riskPercent, setRiskPercent] = useState<number>(1.0);
+  const [maxMarginAllocationUsd, setMaxMarginAllocationUsd] = useState<number>(liveMaxCapUsd);
+  const [savingCap, setSavingCap] = useState<boolean>(false);
   const [sizingMode, setSizingMode] = useState<'approved_2leg_risk' | 'percent_risk' | 'percent_capital'>('percent_capital');
 
   useEffect(() => {
@@ -59,6 +62,9 @@ export const RiskEngine: React.FC<RiskEngineProps> = ({ symbols, portfolios, por
     if (!manualOverrideFunds && portfolios.length > 0) {
       setEquity(portfolios[0].equity || 0);
       setAvailableMargin(portfolios[0].availableMargin ?? portfolios[0].equity ?? 0);
+      if ((portfolios[0].maxMarginAllocationUsd ?? 0) > 0) {
+        setMaxMarginAllocationUsd(portfolios[0].maxMarginAllocationUsd!);
+      }
     }
   }, [portfolios, manualOverrideFunds]);
 
@@ -71,7 +77,7 @@ export const RiskEngine: React.FC<RiskEngineProps> = ({ symbols, portfolios, por
 
   useEffect(() => {
     let active = true;
-    const totalMarginPct = Math.max(0.5, parseFloat(customMarginPct) || selectedPctPreset);
+    const totalMarginPct = Math.max(0.1, parseFloat(customMarginPct) || selectedPctPreset);
     const compute = async () => {
       try {
         const res = await apiFetch('/api/bot/calculate-lot', {
@@ -87,6 +93,7 @@ export const RiskEngine: React.FC<RiskEngineProps> = ({ symbols, portfolios, por
             epic,
             mode: sizingMode,
             capitalPercent: totalMarginPct,
+            maxMarginAllocationUsd,
           }),
         });
         const contentType = res.headers.get('content-type') || '';
@@ -104,7 +111,23 @@ export const RiskEngine: React.FC<RiskEngineProps> = ({ symbols, portfolios, por
     return () => {
       active = false;
     };
-  }, [equity, availableMargin, leverage, riskPercent, livePrice, slDistance, epic, sizingMode, selectedPctPreset, customMarginPct]);
+  }, [equity, availableMargin, leverage, riskPercent, livePrice, slDistance, epic, sizingMode, selectedPctPreset, customMarginPct, maxMarginAllocationUsd]);
+
+  const handleSaveGlobalSizingSettings = async (nextCapUsd: number, nextPct?: number) => {
+    setSavingCap(true);
+    try {
+      await apiFetch('/api/bot/sizing-settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({
+          maxMarginAllocationUsd: nextCapUsd,
+          riskPercent: nextPct ?? (parseFloat(customMarginPct) || 1.0),
+        }),
+      });
+    } finally {
+      setSavingCap(false);
+    }
+  };
 
   const handlePercentageClick = (pct: number) => {
     setSelectedPctPreset(pct);
@@ -119,7 +142,7 @@ export const RiskEngine: React.FC<RiskEngineProps> = ({ symbols, portfolios, por
     if (!onDeployPackage) return;
     setDeploying(true);
     try {
-      const totalPct = Math.max(0.5, parseFloat(customMarginPct) || selectedPctPreset);
+      const totalPct = Math.max(0.1, parseFloat(customMarginPct) || selectedPctPreset);
       const halfPct = Number((totalPct / 2).toFixed(2));
       await onDeployPackage(epic, direction, halfPct, halfPct);
     } finally {
@@ -248,13 +271,13 @@ export const RiskEngine: React.FC<RiskEngineProps> = ({ symbols, portfolios, por
             })}
           </div>
 
-          {/* Enter Percentage of Available Margin Input Box + Percentage Allocation Bar (10% | 25% | 50% | 75% | 100%) */}
+          {/* Enter Percentage of Available Margin Input Box + Percentage Allocation Bar (1% | 2% | 5% | 10% | 25%) */}
           <div className="space-y-1">
             <div className="bg-[#161d2f] border border-slate-700/80 rounded-t-xl px-4 py-3 flex items-center justify-between gap-2">
               <input
                 type="number"
-                step="0.5"
-                min="0.5"
+                step="0.1"
+                min="0.1"
                 max="100"
                 value={customMarginPct}
                 onChange={e => setCustomMarginPct(e.target.value)}
@@ -266,9 +289,9 @@ export const RiskEngine: React.FC<RiskEngineProps> = ({ symbols, portfolios, por
               </span>
             </div>
 
-            {/* 10% | 25% | 50% | 75% | 100% Quick Percentage Bar */}
+            {/* 1% | 2% | 5% | 10% | 25% Quick Percentage Bar */}
             <div className="grid grid-cols-5 bg-[#121826] border-x border-b border-slate-800 rounded-b-xl overflow-hidden">
-              {[10, 25, 50, 75, 100].map(pct => {
+              {[1, 2, 5, 10, 25].map(pct => {
                 const isSelected = Number(customMarginPct) === pct;
                 return (
                   <button
@@ -382,7 +405,7 @@ export const RiskEngine: React.FC<RiskEngineProps> = ({ symbols, portfolios, por
           </div>
 
           {/* Sizing Model Toggle & Inputs */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
             <div>
               <label className="block text-xs text-slate-400 mb-1">Sizing Mode</label>
               <select
@@ -390,15 +413,15 @@ export const RiskEngine: React.FC<RiskEngineProps> = ({ symbols, portfolios, por
                 onChange={e => setSizingMode(e.target.value as 'approved_2leg_risk' | 'percent_risk' | 'percent_capital')}
                 className="w-full bg-[#070a12] border border-slate-700 rounded-lg px-3 py-2 text-white font-mono text-xs font-bold"
               >
-                <option value="percent_capital">% Available Margin (Default)</option>
-                <option value="percent_risk">% Equity Risk (Uncapped Portfolio Risk · Broker Margin Only)</option>
-                <option value="approved_2leg_risk">2-Leg Margin Allocation (Broker Available Margin Only)</option>
+                <option value="percent_capital">MIN(1% Free Margin, Cap)</option>
+                <option value="percent_risk">% Equity Risk</option>
+                <option value="approved_2leg_risk">2-Leg Margin Allocation</option>
               </select>
             </div>
 
             <div>
               <div className="flex items-center justify-between mb-1">
-                <label className="block text-xs text-slate-400">Portfolio Equity (USD)</label>
+                <label className="block text-xs text-slate-400">Available Margin (USD)</label>
                 {manualOverrideFunds && (
                   <button
                     type="button"
@@ -412,7 +435,7 @@ export const RiskEngine: React.FC<RiskEngineProps> = ({ symbols, portfolios, por
               <input
                 type="number"
                 step="500"
-                value={equity}
+                value={availableMargin}
                 onChange={e => {
                   const val = parseFloat(e.target.value) || 0;
                   setManualOverrideFunds(true);
@@ -424,16 +447,33 @@ export const RiskEngine: React.FC<RiskEngineProps> = ({ symbols, portfolios, por
             </div>
 
             <div>
-              <label className="block text-xs text-slate-400 mb-1">Risk Per Trade (%)</label>
-              <input
-                type="number"
-                step="0.1"
-                min="0.1"
-                max="5.0"
-                value={riskPercent}
-                onChange={e => setRiskPercent(parseFloat(e.target.value) || 1.0)}
-                className="w-full bg-[#070a12] border border-slate-700 rounded-lg px-3 py-2 text-emerald-400 font-mono text-xs font-bold"
-              />
+              <label className="block text-xs text-slate-400 mb-1">Max Margin Cap (USD)</label>
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="number"
+                  step="10"
+                  min="1"
+                  max="100000"
+                  value={maxMarginAllocationUsd}
+                  onChange={e => setMaxMarginAllocationUsd(Math.max(1, parseFloat(e.target.value) || 100))}
+                  className="w-full bg-[#070a12] border border-cyan-500/50 rounded-lg px-2.5 py-2 text-cyan-400 font-mono text-xs font-bold"
+                />
+                <button
+                  type="button"
+                  disabled={savingCap}
+                  onClick={() => handleSaveGlobalSizingSettings(maxMarginAllocationUsd)}
+                  className="px-2.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-mono text-[11px] font-bold shrink-0"
+                >
+                  {savingCap ? '...' : 'Save'}
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">Target Margin Allocation</label>
+              <div className="w-full bg-[#070a12] border border-emerald-500/40 rounded-lg px-3 py-2 text-emerald-400 font-mono text-xs font-extrabold">
+                ${(calcResult?.targetMarginBudgetUsd ?? Math.min(availableMargin * ((parseFloat(customMarginPct) || 1) / 100), maxMarginAllocationUsd)).toFixed(2)} USD
+              </div>
             </div>
           </div>
 

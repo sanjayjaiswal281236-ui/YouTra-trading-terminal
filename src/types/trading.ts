@@ -44,13 +44,15 @@ export interface InstrumentWaveState {
   leg2OrderId: string | null;
   leg2PositionId: string | null;
   leg2ActualEntryPrice: number;
-  leg2Status: 'NONE' | 'PENDING' | 'FILLED' | 'REVERSAL_CLOSED' | 'STOPPED_OUT' | 'CANCELLED' | 'MANUAL_REVIEW_REQUIRED';
+  leg2TargetTp?: number;
+  leg2Status: 'NONE' | 'PENDING' | 'FILLED' | 'TARGET_CLOSED' | 'REVERSAL_CLOSED' | 'STOPPED_OUT' | 'CANCELLED' | 'MANUAL_REVIEW_REQUIRED';
   reversalExitPrice: number;
   finalExitPrice: number;
   lastExitReason: string | null;
   plannedRiskUsd?: number;
   brokerStopLevel?: number | null;
   brokerStopVerified?: boolean;
+  initiationMode?: 'AUTO' | 'MANUAL' | 'CHART';
   updatedAt: string;
 }
 
@@ -68,6 +70,7 @@ export interface PortfolioAccount {
   connected: boolean;
   riskMode: 'percent_risk' | 'percent_capital' | 'fixed';
   riskPercent: number;
+  maxMarginAllocationUsd?: number;
   leverage: number;
   symbols: SymbolEpic[];
   circuitBreaker: boolean;
@@ -165,8 +168,14 @@ export interface ExecutionDiagnostics {
   requiredMarginLeg2: number;
   totalRequiredMargin: number;
   availableMargin: number;
+  targetMarginBudgetUsd?: number;
+  maxMarginAllocationUsd?: number;
   effectiveLeverage: number;
   marginFactorPct: number;
+  marginAvailable?: boolean;
+  accountCurrency?: string;
+  instrumentCurrency?: string;
+  fxRateToAccount?: number;
   lastBrokerOrderResult: string | null;
   rejectionCategory: RejectionCategory;
   rejectionReason: string | null;
@@ -243,7 +252,13 @@ export interface Position {
   direction: 'BUY' | 'SELL';
   lotIndex: 0 | 1;
   lotType: 'EDGE_STOP' | 'PULLBACK_50' | 'MANUAL_POSITION' | 'MANUAL_LIMIT';
-  origin?: 'AUTO' | 'MANUAL';
+  origin?: 'AUTO' | 'MANUAL' | 'UNKNOWN';
+  ownershipCategory?: 'YOUTRA_AUTO' | 'YOUTRA_MANUAL' | 'CAPITAL_DIRECT_MANUAL' | 'UNVERIFIED_OWNERSHIP_RECONCILIATION_REQUIRED';
+  provenance?: 'LIVE_CAPITAL_API' | 'SIMULATED_LOCAL' | 'LEGACY_UNVERIFIED';
+  lifecycleState?: string;
+  intendedSize?: number;
+  filledSize?: number;
+  remainingWorkingSize?: number;
   leg?: 'LEG1' | 'LEG2' | 'MANUAL';
   waveId?: string | null;
   orderStatus?: 'FILLED' | 'WORKING';
@@ -351,6 +366,11 @@ export interface LogEntry {
   account: string;
   epic: string;
   message: string;
+  provenance?: 'LIVE_CAPITAL_API' | 'SIMULATED_LOCAL' | 'LEGACY_UNVERIFIED';
+  brokerConfirmed?: boolean;
+  dealReference?: string;
+  dealId?: string;
+  lifecycleState?: string;
 }
 
 export interface RiskCalculationResult {
@@ -377,5 +397,11 @@ export interface RiskCalculationResult {
   dailyLossHalted?: boolean;
   unprotectedManualExposure?: boolean;
   marginValid?: boolean;
+  marginAvailable?: boolean;
+  accountCurrency?: string;
+  instrumentCurrency?: string;
+  fxRateToAccount?: number;
+  targetMarginBudgetUsd?: number;
+  maxMarginAllocationUsd?: number;
   reason?: string;
 }

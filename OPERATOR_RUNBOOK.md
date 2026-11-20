@@ -1,7 +1,11 @@
 # YOUtra Multi-Portfolio Bot — Production Operator Runbook
 
 **Project ID:** `youtra-multi-portfolio-bot` (`294365060456`)  
-**Region:** `europe-west2`  
+**Cloud Run Service:** `youtra-multi-portfolio-bot`  
+**Region:** `europe-west3`  
+**Previously Inspected Revision:** `youtra-multi-portfolio-bot-00001-lf8`  
+**Previously Verified Runtime Service Account:** `youtra-bot-runtime@youtra-multi-portfolio-bot.iam.gserviceaccount.com`  
+**Historical Image Digest (Baseline Reference Only):** `sha256:2780c68f784401353f1f8d6a24f4519c672b7ed403eddcff3a8e8dc833d3b3d3`  
 **Production Firestore Database:** `ai-studio-capitalcomrenkoa-51c13232-27aa-45fd-b7c0-88b3ace1042e`  
 **Isolated Candidate Verification Firestore Database:** `youtra-candidate-verify-db`
 
@@ -11,9 +15,12 @@
 
 This system connects to **Capital.com LIVE ONLY** (no Demo account or Demo endpoint exists). Before authorizing any container build or LIVE deployment, every new build digest must pass the complete isolated verification suite cleanly:
 
-1. Verify `globalPaused = true`, `emergencyStop = true`, `botRunning = false`, and all five instruments (`XAUUSD`, `US100`, `ETHUSD`, `BTCUSD`, `USOIL`) are set to `MANUAL` (`autoMode = false`).
+1. Verify `globalPaused = true`, `emergencyStop = true`, `botRunning = false`, `ENABLE_TRADING_WORKER = false`, and all five instruments (`XAUUSD`, `US100`, `ETHUSD`, `BTCUSD`, `USOIL`) are set to `MANUAL` (`autoMode = false`).
 2. Run the deterministic verification suites locally against the build before containerization (using isolated in-memory mocks / test doubles only — never live broker mutations):
    ```bash
+   npx tsx scripts/bootstrap_production_firestore.ts --test
+   npx tsx scripts/test_final_engineering_completion.ts
+   npx tsx scripts/test_execution_lifecycle_remediation.ts
    npx tsx scripts/test_duplicate_order_prevention.ts
    npx tsx scripts/test_safety_remediations.ts
    ```
@@ -22,43 +29,79 @@ This system connects to **Capital.com LIVE ONLY** (no Demo account or Demo endpo
 
 ---
 
-## 1. Architecture & Isolation Invariants
+## 1. Architecture, Historical Cloud Baseline & Isolation Invariants
 
-Because Google Cloud IAM `roles/datastore.user` is database-wide and server-side Admin SDKs bypass Firestore Security Rules, **candidate revisions and production revisions are isolated into two separate Cloud Run services, two separate IAM Service Accounts, two separate Secret Manager secrets, and two separate Firestore databases**:
+### Historically Verified Production Identity & Outstanding Operator Requirement
+- **Cloud Run Service:** `youtra-multi-portfolio-bot` in region `europe-west3`
+- **Runtime Service Account:** `youtra-bot-runtime@youtra-multi-portfolio-bot.iam.gserviceaccount.com` (previously verified to hold `roles/datastore.user` on project `youtra-multi-portfolio-bot` and `roles/secretmanager.secretAccessor` on `TERMINAL_ENCRYPTION_KEY`)
+- **Previously Inspected Revision:** `youtra-multi-portfolio-bot-00001-lf8` (`sha256:2780c68f784401353f1f8d6a24f4519c672b7ed403eddcff3a8e8dc833d3b3d3`), which had `TERMINAL_ENCRYPTION_KEY` bound and Firestore collections `terminal_sessions` and `terminal_vault` present, while `OPERATOR_RECOVERY_SECRET` was absent.
+- **Outstanding Operator Action Before Enabling Recovery Endpoints in Cloud Run:** The operator must create `OPERATOR_RECOVERY_SECRET` (>= 32 cryptographically random bytes) in Google Secret Manager, grant `roles/secretmanager.secretAccessor` on `OPERATOR_RECOVERY_SECRET` to `youtra-bot-runtime@youtra-multi-portfolio-bot.iam.gserviceaccount.com`, and mount it as a pinned version (`OPERATOR_RECOVERY_SECRET=OPERATOR_RECOVERY_SECRET:1`).
 
-| Role | Cloud Run Service | Service Account | Encryption Secret | Firestore Database | Trading Flags |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| **Candidate Verification** | `youtra-candidate-verify` | `youtra-candidate-sa@youtra-multi-portfolio-bot.iam.gserviceaccount.com` | `CANDIDATE_TERMINAL_ENCRYPTION_KEY:1` (**Zero** IAM access to production `TERMINAL_ENCRYPTION_KEY`) | `youtra-candidate-verify-db` (Synthetic test data only; **Zero** access to production DB) | `CANDIDATE_VERIFICATION_MODE=true`, `ENABLE_TRADING_WORKER=false` |
-| **Production Execution** | `youtra-prod-worker` | `youtra-prod-sa@youtra-multi-portfolio-bot.iam.gserviceaccount.com` | `TERMINAL_ENCRYPTION_KEY:1` | `ai-studio-capitalcomrenkoa-51c13232-27aa-45fd-b7c0-88b3ace1042e` | `CANDIDATE_VERIFICATION_MODE=false`, `ENABLE_TRADING_WORKER=true` |
+### Firestore Collections, Document Paths & Index Requirements
+- **Firestore IAM vs Security Rules:** `firestore.rules` explicitly denies all direct client SDK reads/writes (`allow read, write: if false`) across all 8 root collections:
+  1. `terminal_vault/{vaultId}` (`terminal_vault/primary`)
+  2. `terminal_sessions/{tokenHash}`
+  3. `terminal_auth_attempts/{clientKey}`
+  4. `terminal_worker_lease/{leaseId}` (`terminal_worker_lease/trading_engine_leader`)
+  5. `terminal_execution_intents/{intentId}`
+  6. `terminal_trading_state/{stateId}` (`terminal_trading_state/primary`)
+  7. `terminal_system_control/{controlDocId}` (`terminal_system_control/deployment_authority` and `terminal_system_control/safety_state`)
+  8. `terminal_operator_audit_logs/{auditId}`
+- **Authoritative Durable Trading State (`terminal_trading_state/primary`):** `waveStates`, `autoDealRegistry`, `consumedSignalKeys`, `firstCrossoverWaitSignalKey`, `completedWaveDir`, `completedWaveIds`, `symbolConfigs`, `maxMarginAllocationUsd`, `riskPercent`, `modeVersions`, and `intentLinks` are persisted transactionally to `terminal_trading_state/primary`. Local `/live_station_state.json` is only a local fallback cache; on worker startup, `restoreDurableTradingStateBeforeExecution()` hydrates `terminal_trading_state/primary` fail-closed before any market sync or signal evaluation.
+- **Authoritative Durable Safety Control State (`terminal_system_control/safety_state`):** `hydrateSafetyControlState()` reads `terminal_system_control/safety_state` at startup. If the document is missing, corrupted, or unreadable in production, the server fails closed (`emergencyStop = true`, `globalPaused = true`, `botRunning = false`, `safetyPersistenceDegraded = true`, `source = 'fail_safe'`). Even when valid durable safety state is read, startup hydration never automatically sets `botRunning = true`.
+- **Firestore Index Requirements (Zero Composite Indexes Required):**
+  All runtime and bootstrap queries in `vaultStore.ts` and `scripts/bootstrap_production_firestore.ts` use single-field equality, `in`, or single-field `orderBy` queries, which are automatically satisfied by Firestore's default single-field indexing:
+  - `terminal_sessions`: `.where('revoked', '==', false)` (single-field index on `revoked`)
+  - `terminal_execution_intents`: `.where('status', 'in', [...UNRESOLVED_INTENT_STATUSES])` (single-field index on `status`)
+  - `terminal_execution_intents`: `.orderBy('updatedAtMs', 'desc').limit(limit)` (single-field index on `updatedAtMs`)
+  - `terminal_operator_audit_logs`: `.orderBy('timestampMs', 'desc').limit(limit)` (single-field index on `timestampMs`)
+  - **Composite Indexes Required:** `0` (`firestore.indexes.json` requires no composite index entries).
 
-### Hard Code-Level Candidate Isolation & Durable State Guards
-- **Firestore IAM vs Security Rules Note:** `firestore.rules` explicitly denies all client SDK reads/writes (`allow read, write: if false`), whereas server-side `firebase-admin` bypasses Security Rules and relies on Cloud IAM (`roles/datastore.user`) scoped at the database boundary (`ai-studio-capitalcomrenkoa-51c13232-27aa-45fd-b7c0-88b3ace1042e` vs `youtra-candidate-verify-db`).
-- **Authoritative Durable Trading State (`terminal_trading_state/autonomous_engine_state`):** `waveStates`, `autoDealRegistry`, `consumedSignalKeys`, `firstCrossoverWaitSignalKey`, `completedWaveDir`, `modeVersions`, and `intentLinks` are persisted transactionally to Firestore (`terminal_trading_state`). Local `/live_station_state.json` is only a fallback cache; on worker startup, `restoreDurableTradingStateBeforeExecution()` hydrates Firestore state fail-closed before any market sync or signal evaluation. Unreferenced external broker orders are never blindly adopted.
+### Candidate Isolation & Secret Pinning Invariants
 - When `CANDIDATE_VERIFICATION_MODE=true`:
   - `vaultStore.ts` refuses to connect to the production Firestore database (`ai-studio-capitalcomrenkoa-51c13232-27aa-45fd-b7c0-88b3ace1042e`).
   - `vaultStore.ts` fails closed with `CANDIDATE_ISOLATION_VIOLATION_PRODUCTION_SECRET` if `TERMINAL_ENCRYPTION_KEY`, `TERMINAL_ENCRYPTION_KEY_FILE`, or a non-candidate Secret Manager secret is mounted.
   - `vaultStore.ts` rejects `acquireOrRenewWorkerLease` and `claimExecutionIntent` with `CANDIDATE_VERIFICATION_MODE_ISOLATED`.
   - `server.ts` blocks all mutating `capitalFetch` requests (`POST`/`PUT`/`DELETE`) and mutating `/api/admin/recovery/*` endpoints.
-
-### Continuous Worker, Graceful Drain & Secret Pinning Requirements
-- **Instance CPU & Scaling:** Production revisions must run with `--no-cpu-throttling --min-instances=1 --max-instances=1` so background Renko and reconciliation loops are not throttled between HTTP requests and at most one container instance runs per revision.
-- **Graceful Shutdown & Drain (`SIGTERM` / `SIGINT`):** `initiateGracefulShutdown()` immediately stops accepting new mutating requests (`WORKER_SHUTTING_DOWN`), waits for active `inFlightMutatingRequests` to complete, flushes durable trading state, and calls `releaseWorkerLease()`. If requests remain in flight past the drain window, `releaseWorkerLease()` **refuses** to mark the lease `'released'` and records `ORPHANED_IN_FLIGHT_DETECTED` so the next worker cannot acquire leadership until operator recovery completes.
-- **Pinned Secret Versions:** Never use `/versions/latest` or `:latest`. `vaultStore.ts` fails closed with `ENCRYPTION_KEY_VERSION_NOT_PINNED` if a secret version is not an explicit integer (e.g. `:1`).
-- **Immutable Image Digest:** Always deploy by immutable sha256 image digest (`@sha256:...`), never mutable tags.
+- **Pinned Secret Versions:** Never use `/versions/latest` or `:latest`. Always pin integer secret versions (`TERMINAL_ENCRYPTION_KEY:1`, `OPERATOR_RECOVERY_SECRET:1`).
+- **Immutable Image Digest:** Always deploy by immutable `sha256` image digest (`@sha256:...`), never mutable tags.
 
 ---
 
-## 2. Step-by-Step Deployment Sequence
+## 2. Controlled Production Firestore Bootstrap & Deployment Sequence
 
-### Step 1: Build Container Image & Record Immutable Digest
+### Step 1: Provision `OPERATOR_RECOVERY_SECRET` in Secret Manager (Operator Action)
+If `OPERATOR_RECOVERY_SECRET` does not yet exist in project `youtra-multi-portfolio-bot`:
 ```bash
-gcloud builds submit --tag europe-west2-docker.pkg.dev/youtra-multi-portfolio-bot/youtra-repo/youtra-bot:build-$(date +%Y%m%d-%H%M%S)
+gcloud secrets create OPERATOR_RECOVERY_SECRET \
+  --project=youtra-multi-portfolio-bot \
+  --replication-policy="automatic"
+
+# Bind a high-entropy secret (>= 32 chars) from operator workstation stdin:
+openssl rand -hex 32 | tr -d '\n' | gcloud secrets versions add OPERATOR_RECOVERY_SECRET \
+  --project=youtra-multi-portfolio-bot \
+  --data-file=-
+
+gcloud secrets add-iam-policy-binding OPERATOR_RECOVERY_SECRET \
+  --project=youtra-multi-portfolio-bot \
+  --member="serviceAccount:youtra-bot-runtime@youtra-multi-portfolio-bot.iam.gserviceaccount.com" \
+  --role="roles/secretmanager.secretAccessor"
 ```
 
-**Verification after Step 1:**
+---
+
+### Step 2: Build Container Image & Record Immutable Digest
+```bash
+gcloud builds submit \
+  --project=youtra-multi-portfolio-bot \
+  --tag europe-west3-docker.pkg.dev/youtra-multi-portfolio-bot/youtra-repo/youtra-bot:build-$(date +%Y%m%d-%H%M%S)
+```
+
+**Verification after Step 2:**
 ```bash
 IMAGE_DIGEST=$(gcloud artifacts docker images describe \
-  europe-west2-docker.pkg.dev/youtra-multi-portfolio-bot/youtra-repo/youtra-bot:latest \
+  europe-west3-docker.pkg.dev/youtra-multi-portfolio-bot/youtra-repo/youtra-bot:latest \
+  --project=youtra-multi-portfolio-bot \
   --format='value(image_summary.digest)')
 echo "Pinned Image Digest: ${IMAGE_DIGEST}"
 # Must output sha256:<64-hex-chars>
@@ -66,139 +109,88 @@ echo "Pinned Image Digest: ${IMAGE_DIGEST}"
 
 ---
 
-### Step 2: Deploy to Isolated Candidate Service (Smoke & UI Verification)
-Deploy the digest to the isolated `youtra-candidate-verify` service using `youtra-candidate-sa` (which has zero IAM access to production `TERMINAL_ENCRYPTION_KEY` or the production Firestore database), isolated `CANDIDATE_TERMINAL_ENCRYPTION_KEY:1`, isolated `youtra-candidate-verify-db` containing only synthetic test data, `CANDIDATE_VERIFICATION_MODE=true`, and `ENABLE_TRADING_WORKER=false`:
+### Step 3: Execute Create-Only Production Firestore Bootstrap (First-Time Initialization Only)
+Before promoting a new revision on an unbootstrapped database where `terminal_trading_state/primary`, `terminal_system_control/deployment_authority`, and `terminal_system_control/safety_state` do not yet exist:
 
+**Cross-System Consistency Boundary:** Firestore and Capital.com are **not** atomically reconciled across systems. A single Firestore transaction cannot span Capital.com's external broker ledger; therefore, `--confirm-reconciled` boolean declarations are **rejected** by the bootstrap script (`ABORT_MISSING_RECONCILIATION_EVIDENCE`). Instead, bootstrap requires a fresh (`<= 5 minutes` old), mutually consistent, zero-uncertainty **Structured Pre-Bootstrap Reconciliation Evidence Package** (`--reconciliation-evidence-file <path>`) covering all five domains:
+
+1. **Capital.com LIVE Open Positions (`/api/v1/positions`):** Fresh timestamp (`<= 5m`), `httpStatus == 200`, matching LIVE `accountId`, `unreconciledCount == 0`, and zero `UNKNOWN`, `AUTO`, or `blocksAutonomousBootstrap: true` open positions.
+2. **Capital.com LIVE Working Orders & Partial Fills (`/api/v1/workingorders`):** Fresh timestamp (`<= 5m`), `httpStatus == 200`, matching LIVE `accountId`, `partialFillsReviewed == true`, `unresolvedPartialFillsCount == 0`, all `partialFillRecords` broker-confirmed and quantity-consistent, and zero `UNKNOWN`, `AUTO`, or blocking working orders.
+3. **Broker Confirmations & Activity History (`/api/v1/confirms` & `/api/v1/history/activity`):** Fresh snapshot and window covering up to `now` (`<= 5m`), `ambiguousOrUnmatchedEventsCount == 0`, and `missingConfirmationsCount == 0`.
+4. **All Unresolved Firestore Execution Intents (`terminal_execution_intents`):** Fresh query explicitly covering all five unresolved statuses (`SUBMISSION_IN_PROGRESS`, `UNKNOWN_RECONCILIATION_REQUIRED`, `NO_EVIDENCE_OF_EXECUTION`, `MANUAL_REVIEW_REQUIRED`, `BLOCKED_OPERATOR_REVIEW`) against the exact target database ID, reporting `unresolvedIntentIds: []` (also re-verified live inside `db.runTransaction`).
+5. **Worker Lease, Fencing History & In-Flight Transmissions (`terminal_worker_lease/trading_engine_leader`):** Fresh check confirming `leaseStatus` is `'NONE' | 'released' | 'expired'` (never `'active'`), `inFlightMutatingRequestsCount == 0`, `unreconciledActiveTransmissionsCount == 0`, and `highestObservedFencingToken < --fencing-epoch` (also cross-checked against live Firestore lease inside `db.runTransaction`).
+
+Additionally, `atomicCrossSystemClaim` must explicitly be `false`, `capitalEnvironment` must be `'LIVE'`, `collectedByOperatorId` must match `--operator`, and `uncertaintyFlags` must be `[]`. Any missing, stale, future-dated, inconsistent, or uncertain evidence aborts with zero Firestore writes.
+
+2. Determine the explicit `FENCING_EPOCH` (integer strictly greater than any historical `fencingToken` and `highestObservedFencingToken`, e.g. `100`).
+3. Run the atomic create-only bootstrap script:
 ```bash
-CANDIDATE_SUFFIX="cand-$(date +%Y%m%d-%H%M)"
-
-gcloud run deploy youtra-candidate-verify \
-  --project=youtra-multi-portfolio-bot \
-  --region=europe-west2 \
-  --image="europe-west2-docker.pkg.dev/youtra-multi-portfolio-bot/youtra-repo/youtra-bot@${IMAGE_DIGEST}" \
-  --service-account="youtra-candidate-sa@youtra-multi-portfolio-bot.iam.gserviceaccount.com" \
-  --revision-suffix="${CANDIDATE_SUFFIX}" \
-  --no-traffic \
-  --min-instances=0 \
-  --max-instances=1 \
-  --set-env-vars="NODE_ENV=production,CANDIDATE_VERIFICATION_MODE=true,ENABLE_TRADING_WORKER=false,CANDIDATE_FIRESTORE_DATABASE_ID=youtra-candidate-verify-db" \
-  --set-secrets="CANDIDATE_TERMINAL_ENCRYPTION_KEY=CANDIDATE_TERMINAL_ENCRYPTION_KEY:1"
+npx tsx scripts/bootstrap_production_firestore.ts \
+  --confirm-production-bootstrap \
+  --revision "${EXPECTED_PROD_REV}" \
+  --image-digest "${IMAGE_DIGEST}" \
+  --operator "Sanjay Jaiswal (Live)" \
+  --fencing-epoch 100 \
+  --reconciliation-evidence-file "/secure-tmp/pre_bootstrap_evidence.json"
 ```
-
-**Verification after Step 2:**
-```bash
-gcloud run revisions describe "youtra-candidate-verify-${CANDIDATE_SUFFIX}" \
-  --project=youtra-multi-portfolio-bot \
-  --region=europe-west2 \
-  --format="yaml(spec.serviceAccountName,spec.containers[0].env,status.conditions)"
-# Verify:
-# 1. serviceAccountName == youtra-candidate-sa@youtra-multi-portfolio-bot.iam.gserviceaccount.com
-# 2. CANDIDATE_VERIFICATION_MODE == "true" and ENABLE_TRADING_WORKER == "false"
-# 3. CANDIDATE_FIRESTORE_DATABASE_ID == "youtra-candidate-verify-db"
-# 4. TERMINAL_ENCRYPTION_KEY is NOT mounted; only CANDIDATE_TERMINAL_ENCRYPTION_KEY:1 is mounted
-```
+- Creates `terminal_trading_state/primary`, `terminal_system_control/deployment_authority` (`authorityState: "PAUSED"`), `terminal_system_control/safety_state` (`emergencyStop: true`, `globalPaused: true`), and `terminal_operator_audit_logs/audit-bootstrap-<ts>` in one atomic transaction.
+- Aborts with zero writes if any target document already exists, or if any reconciliation evidence domain is absent, stale, inconsistent, or uncertain.
 
 ---
 
-### Step 3: Drain Current Production Authority & Perform Deterministic Handover Verification
-Before creating or promoting a new production revision, transition `terminal_system_control/deployment_authority` to `DRAINING` so the existing production worker stops initiating new order dispatches and releases its lease once `inFlightMutatingRequests == 0`:
-
-```bash
-gcloud firestore documents patch \
-  "projects/youtra-multi-portfolio-bot/databases/ai-studio-capitalcomrenkoa-51c13232-27aa-45fd-b7c0-88b3ace1042e/documents/terminal_system_control/deployment_authority" \
-  --update-mask=authorityState,updatedAtMs
-# Set authorityState = "DRAINING"
-```
-
-**Deterministic Handover Verification Checklist (Replaces Fixed Sleep):**
-Do **not** rely on a fixed sleep timer as proof of worker shutdown. Explicitly verify all 6 handover gates (`evaluateHandoverReadiness`) before proceeding to Step 5:
-
-1. **Lease Release or Independent Expiry Verified:**
-   Inspect `terminal_worker_lease/trading_engine_leader` in Firestore and confirm either `status == "released"` or `expiresAtMs < current_epoch_ms`.
-2. **Zero In-Flight Mutating Requests on Old Revision:**
-   Confirm `terminal_worker_lease/trading_engine_leader.inFlightMutatingRequests == 0` in Firestore and query `/api/bot/status` on the old revision to confirm `workerLease.inFlightMutatingRequests == 0`.
-3. **Zero Unresolved Execution Intents:**
-   Query `terminal_execution_intents` and confirm zero documents exist in `SUBMISSION_IN_PROGRESS`, `UNKNOWN_RECONCILIATION_REQUIRED`, `NO_EVIDENCE_OF_EXECUTION`, or `MANUAL_REVIEW_REQUIRED`.
-4. **Capital.com Positions & Working Orders Reconciled:**
-   Verify live `/positions` and `/workingorders` match persisted wave states with zero unattributed or orphaned orders.
-5. **Old Revision Blocked by Final Execution Fence:**
-   Confirm `terminal_system_control/deployment_authority.authorityState != "ACTIVE"` and `workerLease.isLeader == false` on the old revision so any late `capitalFetch` call is rejected at the final pre-transmission fence.
-6. **New Revision Leadership Gate Enforced:**
-   Code-level guard in `vaultStore.ts:acquireOrRenewWorkerLease` automatically rejects leadership acquisition with `HANDOVER_BLOCKED_IN_FLIGHT_REQUESTS` or `HANDOVER_BLOCKED_UNRESOLVED_INTENTS` if items 2 or 3 are not satisfied.
+### Step 4: Drain Existing Authority & Perform Deterministic 6-Point Handover Verification
+Before switching traffic to a new revision when an existing revision is running, transition `terminal_system_control/deployment_authority` to `DRAINING`:
+1. **Lease Release or Independent Expiry Verified:** Confirm `terminal_worker_lease/trading_engine_leader.status == "released"` or `expiresAtMs < current_epoch_ms`.
+2. **Zero In-Flight Mutating Requests:** Confirm `terminal_worker_lease/trading_engine_leader.inFlightMutatingRequests == 0`.
+3. **Zero Unresolved Execution Intents:** Confirm zero documents in `terminal_execution_intents` have status in `SUBMISSION_IN_PROGRESS`, `UNKNOWN_RECONCILIATION_REQUIRED`, `NO_EVIDENCE_OF_EXECUTION`, `MANUAL_REVIEW_REQUIRED`, or `BLOCKED_OPERATOR_REVIEW`.
+4. **Capital.com Positions & Working Orders Reconciled:** Verify live `/positions` and `/workingorders` match persisted state.
+5. **Old Revision Blocked by Final Execution Fence:** Confirm `deployment_authority.authorityState != "ACTIVE"`.
+6. **New Revision Leadership Gate Enforced:** `vaultStore.ts:acquireOrRenewWorkerLease` enforces `inFlightMutatingRequests == 0` and zero unresolved intents.
 
 ---
 
-### Step 4: Deploy Production Revision with `--no-traffic`, Pinned Digest, and Pinned Secret Version
-Deploy the verified image digest to `youtra-prod-worker` with `--no-traffic`, `--no-cpu-throttling`, `--min-instances=1`, `--max-instances=1`, and an explicit `--revision-suffix`:
+### Step 5: Deploy Production Revision on `youtra-multi-portfolio-bot` (`europe-west3`) with Worker Disabled (`ENABLE_TRADING_WORKER=false`)
+Deploy the verified image digest to `youtra-multi-portfolio-bot` in `europe-west3` using `youtra-bot-runtime@youtra-multi-portfolio-bot.iam.gserviceaccount.com`, pinned secrets (`TERMINAL_ENCRYPTION_KEY:1` and `OPERATOR_RECOVERY_SECRET:1`), `--no-traffic`, and `ENABLE_TRADING_WORKER=false`:
 
 ```bash
-PROD_SUFFIX="prod-$(date +%Y%m%d-%H%M)"
-EXPECTED_PROD_REV="youtra-prod-worker-${PROD_SUFFIX}"
+PROD_SUFFIX="rev-$(date +%Y%m%d-%H%M)"
+EXPECTED_PROD_REV="youtra-multi-portfolio-bot-${PROD_SUFFIX}"
 
-gcloud run deploy youtra-prod-worker \
+gcloud run deploy youtra-multi-portfolio-bot \
   --project=youtra-multi-portfolio-bot \
-  --region=europe-west2 \
-  --image="europe-west2-docker.pkg.dev/youtra-multi-portfolio-bot/youtra-repo/youtra-bot@${IMAGE_DIGEST}" \
-  --service-account="youtra-prod-sa@youtra-multi-portfolio-bot.iam.gserviceaccount.com" \
+  --region=europe-west3 \
+  --image="europe-west3-docker.pkg.dev/youtra-multi-portfolio-bot/youtra-repo/youtra-bot@${IMAGE_DIGEST}" \
+  --service-account="youtra-bot-runtime@youtra-multi-portfolio-bot.iam.gserviceaccount.com" \
   --revision-suffix="${PROD_SUFFIX}" \
   --no-traffic \
   --no-cpu-throttling \
   --min-instances=1 \
   --max-instances=1 \
-  --set-env-vars="NODE_ENV=production,CANDIDATE_VERIFICATION_MODE=false,ENABLE_TRADING_WORKER=true,SECRET_MANAGER_SECRET_NAME=projects/294365060456/secrets/TERMINAL_ENCRYPTION_KEY/versions/1" \
-  --set-secrets="TERMINAL_ENCRYPTION_KEY=TERMINAL_ENCRYPTION_KEY:1"
-```
-
-> **Note:** Even though `ENABLE_TRADING_WORKER=true` is set on the new revision `youtra-prod-worker-${PROD_SUFFIX}`, it **cannot** acquire the worker lease yet because `deployment_authority.authorizedProductionRevision` still points to the old revision, `authorityState` is `DRAINING`, and `acquireOrRenewWorkerLease` enforces the handover gates (`inFlightMutatingRequests == 0` and zero unresolved intents).
-
-**Verification after Step 4:**
-```bash
-gcloud run revisions describe "${EXPECTED_PROD_REV}" \
-  --project=youtra-multi-portfolio-bot \
-  --region=europe-west2 \
-  --format="yaml(status.conditions,spec.containerConcurrency,metadata.annotations)"
-# Confirm Ready=True, minScale=1, maxScale=1, cpu-throttling=false
-```
-
----
-
-### Step 5: Authorize Exact Production Revision in Firestore Authority Document
-Only after all 6 checks in Step 3 are verified, atomically update `terminal_system_control/deployment_authority` to set `authorizedProductionRevision` to `"${EXPECTED_PROD_REV}"`, increment `activeFencingEpoch` (e.g., `+100`), and set `authorityState = "ACTIVE"`:
-
-```json
-{
-  "authorizedProductionRevision": "youtra-prod-worker-prod-YYYYMMDD-HHMM",
-  "authorityState": "ACTIVE",
-  "activeFencingEpoch": 500,
-  "updatedAtMs": 1763198000000,
-  "notes": "Promoted verified digest sha256:... after 6-point handover verification"
-}
+  --set-env-vars="NODE_ENV=production,CANDIDATE_VERIFICATION_MODE=false,ENABLE_TRADING_WORKER=false,SECRET_MANAGER_SECRET_NAME=projects/294365060456/secrets/TERMINAL_ENCRYPTION_KEY/versions/1" \
+  --set-secrets="TERMINAL_ENCRYPTION_KEY=TERMINAL_ENCRYPTION_KEY:1,OPERATOR_RECOVERY_SECRET=OPERATOR_RECOVERY_SECRET:1"
 ```
 
 **Verification after Step 5:**
-Inspect `terminal_worker_lease/trading_engine_leader` in Firestore and confirm:
-- `revision == "${EXPECTED_PROD_REV}"`
-- `fencingToken > 500`
-- `status == "active"`
-- `inFlightMutatingRequests == 0`
+```bash
+gcloud run revisions describe "${EXPECTED_PROD_REV}" \
+  --project=youtra-multi-portfolio-bot \
+  --region=europe-west3 \
+  --format="yaml(spec.serviceAccountName,spec.containers[0].image,spec.containers[0].env,status.conditions)"
+# Confirm:
+# 1. serviceAccountName == youtra-bot-runtime@youtra-multi-portfolio-bot.iam.gserviceaccount.com
+# 2. image digest == ${IMAGE_DIGEST}
+# 3. ENABLE_TRADING_WORKER == "false"
+# 4. TERMINAL_ENCRYPTION_KEY:1 and OPERATOR_RECOVERY_SECRET:1 are mounted
+```
 
 ---
 
-### Step 6: Migrate HTTP Traffic to the Authorized Production Revision
+### Step 6: Migrate HTTP Traffic to the Verified Revision (Remaining in Safe MANUAL / Paused State)
 ```bash
-gcloud run services update-traffic youtra-prod-worker \
+gcloud run services update-traffic youtra-multi-portfolio-bot \
   --project=youtra-multi-portfolio-bot \
-  --region=europe-west2 \
+  --region=europe-west3 \
   --to-revisions="${EXPECTED_PROD_REV}=100"
-```
-
-**Verification after Step 6:**
-```bash
-gcloud run services describe youtra-prod-worker \
-  --project=youtra-multi-portfolio-bot \
-  --region=europe-west2 \
-  --format="value(status.traffic)"
-# Confirm 100% traffic routed to ${EXPECTED_PROD_REV}
 ```
 
 ---
@@ -208,27 +200,19 @@ gcloud run services describe youtra-prod-worker \
 Because Cloud Run revisions are immutable, rolling back **never** edits environment variables on an existing revision. Instead:
 
 1. **Block New Dispatches Immediately:**
-   Set `terminal_system_control/deployment_authority.authorityState = "DRAINING"` (or `"PAUSED"`).
-2. **Execute Deterministic 6-Point Handover Verification (No Fixed Sleep Assumption):**
+   Set `terminal_system_control/deployment_authority.authorityState = "PAUSED"` and `terminal_system_control/safety_state` (`emergencyStop = true`, `globalPaused = true`).
+2. **Execute Deterministic 6-Point Handover Verification:**
    Verify in Firestore and `/api/bot/status`:
    - `terminal_worker_lease/trading_engine_leader.status == "released"` (or `expiresAtMs < now`)
    - `terminal_worker_lease/trading_engine_leader.inFlightMutatingRequests == 0`
-   - Zero unresolved intents in `terminal_execution_intents` (`SUBMISSION_IN_PROGRESS`, `UNKNOWN_RECONCILIATION_REQUIRED`, `NO_EVIDENCE_OF_EXECUTION`, `MANUAL_REVIEW_REQUIRED`).
-   - If any intent is unresolved, **STOP**. Reconcile against the Capital.com web terminal before transferring authority.
-3. **Transfer Authority Back to Previous Known-Good Revision (`PREV_PROD_REV`):**
-   Update `terminal_system_control/deployment_authority`:
-   - `authorizedProductionRevision = "${PREV_PROD_REV}"`
-   - `activeFencingEpoch = <current + 100>`
-   - `authorityState = "ACTIVE"`
-4. **Shift HTTP Traffic Back to `PREV_PROD_REV`:**
+   - Zero unresolved intents in `terminal_execution_intents`.
+3. **Shift HTTP Traffic Back to Previous Known-Good Revision (`PREV_PROD_REV`, e.g. `youtra-multi-portfolio-bot-00001-lf8`):**
    ```bash
-   gcloud run services update-traffic youtra-prod-worker \
+   gcloud run services update-traffic youtra-multi-portfolio-bot \
      --project=youtra-multi-portfolio-bot \
-     --region=europe-west2 \
+     --region=europe-west3 \
      --to-revisions="${PREV_PROD_REV}=100"
    ```
-5. **Verification after Rollback:**
-   Confirm `terminal_worker_lease/trading_engine_leader.revision == "${PREV_PROD_REV}"` and `fencingToken` reflects the incremented epoch.
 
 ---
 
@@ -245,11 +229,9 @@ If a worker instance is abruptly terminated by `SIGKILL`, container OOM, or host
 
 Operator recovery endpoints require:
 1. An authenticated session (`Authorization: Bearer <sessionToken>` or `cr_session` cookie — dev-preview bypasses are permanently disabled on `/api/admin/recovery/*`) that explicitly carries `role: "operator"` or `permissions: ["operator_recovery"]` (issued only when login/setup explicitly requests `role: "operator"` and presents the configured `OPERATOR_RECOVERY_SECRET`).
-2. For all mutating recovery requests (and GET recovery requests when configured): `OPERATOR_RECOVERY_SECRET` (>= 32 chars) MUST be configured in environment/Secret Manager and matched timing-safely via the `X-Operator-Recovery-Secret` header (`503` fail-closed if unconfigured; `403` if mismatched).
+2. `OPERATOR_RECOVERY_SECRET` (>= 32 chars, mounted from Secret Manager `OPERATOR_RECOVERY_SECRET:1`) matched timing-safely via the `X-Operator-Recovery-Secret` header (`503` fail-closed if unconfigured; `403` if mismatched).
 3. Same-origin / allowlisted `Origin` validation on mutating requests (and mandatory allowlisted `Origin`/`Referer` whenever authenticated via session cookie).
 4. Fail-closed pre-execution operator audit logging to `terminal_operator_audit_logs` before mutating recovery actions execute.
-
-Recovery endpoints **never** require acquiring the production worker lease and remain executable while `ENABLE_TRADING_WORKER` is dead or locked by orphaned in-flight requests. Mutating `/resolve` and `/lease/complete` execute inside Firestore transactions (`runTransaction`).
 
 #### Step 0: Inspect Recovery & Lease Status
 `GET /api/admin/recovery/status`
@@ -258,20 +240,15 @@ Recovery endpoints **never** require acquiring the production worker lease and r
 #### Step 1: Detect Orphaned Lease & Trigger Automated Broker Reconciliation
 `POST /api/admin/recovery/detect-orphans` (invokes `detectAndReconcileOrphanedInFlightLease()`):
 - Identifies every `ActiveTransmissionRecord` on the expired lease where `inFlightMutatingRequests > 0` or `status != "RECONCILED"` / `!operatorCleared`.
-- Transitions each orphaned transmission to `ORPHANED_RECONCILIATION_REQUIRED` and sets `crashRecoveryStatus = "ORPHANED_RECONCILIATION_REQUIRED"` on the lease document.
+- Transitions each orphaned transmission to `ORPHANED_RECONCILIATION_REQUIRED` and sets `crashRecoveryStatus = "ORPHANED_RECONCILIATION_REQUIRED"` on `terminal_worker_lease/trading_engine_leader`.
 - Transitions each associated `ExecutionIntentRecord` to `UNKNOWN_RECONCILIATION_REQUIRED` (`orphanedTransmission = true`).
 - Executes `reconcileIntentByDiff()` against Capital.com (`GET /positions`, `GET /workingorders`, `GET /confirms/{dealReference}`, `GET /history/activity`).
 
-If local/persisted telemetry decrement retries are pending, optionally invoke:
-`POST /api/admin/recovery/telemetry/recover`
-
-#### Step 2: Inspect Reconciliation & Position Stop-Out / Disappearance Outcome (`YTA-02`)
-Check the resulting `ExecutionIntentRecord` status in `terminal_execution_intents/{intentId}` and active wave states:
-- **`CONFIRMED`**: The intent had a recorded `brokerDealReference` that resolved via `/confirms/{dealReference}` to a single matching order. Verify `brokerDealId` matches the active wave leg state.
+#### Step 2: Inspect Reconciliation & Position Disappearance Outcome
+Check the resulting `ExecutionIntentRecord` status in `terminal_execution_intents/{intentId}` and active wave states in `terminal_trading_state/primary`:
+- **`CONFIRMED`**: The intent had a recorded `brokerDealReference` that resolved via `/confirms/{dealReference}` to a single matching order.
 - **`NO_EVIDENCE_OF_EXECUTION`**: Capital.com was reachable and returned zero matching positions or working orders after the pre-dispatch snapshot. **Operator confirmation is still required** before resolving the intent or resetting the wave.
-- **`MANUAL_REVIEW_REQUIRED` (Intent or Wave State)**:
-  - For intents: multiple candidates existed, parameters diverged, or an order appeared without an unambiguous `brokerDealReference` confirmation link (inspect `ambiguousCandidateEvidence`).
-  - For active waves (`YTA-02`): if Leg 1 or Leg 2 disappears from Capital.com without confirmed `TAKE_PROFIT` (Leg 1 5-brick TP) or `STOP_LOSS` evidence (for example, `UNKNOWN` / `MANUAL_OR_EXTERNAL` / ambiguous closure), the wave cancels any unfilled pending Leg 2, enters `MANUAL_REVIEW_REQUIRED`, and halts new entries on that epic until resolved by the operator. Confirmed `STOP_LOSS` exits mark `STOPPED_OUT` (never `TARGET_CLOSED`) and cleanly close the wave.
+- **`MANUAL_REVIEW_REQUIRED`**: Multiple candidates existed, parameters diverged, or a leg disappeared without corroborated broker confirmation.
 
 #### Step 3: Explicitly Resolve Every Unresolved Execution Intent (Idempotent)
 For each intent in `UNKNOWN_RECONCILIATION_REQUIRED`, `NO_EVIDENCE_OF_EXECUTION`, or `MANUAL_REVIEW_REQUIRED`, call:
@@ -279,15 +256,12 @@ For each intent in `UNKNOWN_RECONCILIATION_REQUIRED`, `NO_EVIDENCE_OF_EXECUTION`
 Body:
 ```json
 {
-  "operatorId": "operator-name",
+  "operatorId": "Sanjay Jaiswal (Live)",
   "resolution": "CONFIRMED | REJECTED",
   "brokerDealId": "required when resolution == CONFIRMED for LIMIT/MARKET intents",
   "notes": "Verified against Capital.com web terminal and /history/activity"
 }
 ```
-- Use `resolution = "CONFIRMED"` (with the verified `brokerDealId`) if the order is confirmed live on Capital.com and belongs to the autonomous wave leg.
-- Use `resolution = "REJECTED"` if the operator verified on Capital.com that the order was not executed (or was manually closed/cancelled) and the intent must be permanently closed without automatic retry.
-- Repeated identical calls return HTTP `200` with `idempotentReplay: true`; conflicting decisions or conflicting `brokerDealId` return HTTP `409`.
 
 #### Step 4: Complete Orphaned Lease Recovery (Idempotent)
 Only after **all** orphaned transmissions have been reconciled (`status == "RECONCILED"`) and **zero** unresolved execution intents remain in `terminal_execution_intents`, call:
@@ -295,12 +269,7 @@ Only after **all** orphaned transmissions have been reconciled (`status == "RECO
 Body:
 ```json
 {
-  "operatorId": "operator-name",
+  "operatorId": "Sanjay Jaiswal (Live)",
   "resolutionNotes": "All orphaned transmissions reconciled and intents resolved"
 }
 ```
-- Verifies `crashRecoveryStatus`, reconciled `activeTransmissions`, and `listUnresolvedExecutionIntents().length === 0`.
-- Clears `inFlightMutatingRequests = 0`, marks `activeTransmissions` as `RECONCILED` + `operatorCleared: true`, sets `crashRecoveryStatus = "RECOVERED"`, and transitions the lease status to `"released"`.
-- A new or restarted authorized production worker can now safely acquire leadership via `acquireOrRenewWorkerLease()`.
-
-

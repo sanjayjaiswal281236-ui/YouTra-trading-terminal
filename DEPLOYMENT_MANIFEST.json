@@ -1,0 +1,91 @@
+{
+  "manifestVersion": "1.0.0",
+  "generatedAt": "2026-11-19T01:30:00Z",
+  "deploymentReadinessVerdict": "SOURCE REMEDIATION COMPLETE — AWAITING CLOUD VERIFICATION",
+  "historicallyVerifiedProductionIdentity": {
+    "gcpProjectId": "youtra-multi-portfolio-bot",
+    "gcpProjectNumber": "294365060456",
+    "cloudRunService": "youtra-multi-portfolio-bot",
+    "region": "europe-west3",
+    "previouslyInspectedRevision": "youtra-multi-portfolio-bot-00001-lf8",
+    "previouslyVerifiedRuntimeServiceAccount": "youtra-bot-runtime@youtra-multi-portfolio-bot.iam.gserviceaccount.com",
+    "historicalImageDigest": "sha256:2780c68f784401353f1f8d6a24f4519c672b7ed403eddcff3a8e8dc833d3b3d3",
+    "firestoreDatabaseId": "ai-studio-capitalcomrenkoa-51c13232-27aa-45fd-b7c0-88b3ace1042e",
+    "historicalFindings": {
+      "terminalEncryptionKeyBound": true,
+      "datastoreUserRoleBoundOnRuntimeServiceAccount": true,
+      "operatorRecoverySecretPreviouslyPresent": false,
+      "previouslyObservedFirestoreRootCollections": [
+        "terminal_sessions",
+        "terminal_vault"
+      ]
+    }
+  },
+  "futureCandidateDeploymentPlaceholders": {
+    "newCandidateImageDigest": null,
+    "newAuthorizedProductionRevision": null,
+    "operatorRecoverySecretVersion": "projects/294365060456/secrets/OPERATOR_RECOVERY_SECRET/versions/1",
+    "terminalEncryptionKeyVersion": "projects/294365060456/secrets/TERMINAL_ENCRYPTION_KEY/versions/1"
+  },
+  "safetyLockPosture": {
+    "emergencyStop": true,
+    "globalPaused": true,
+    "botRunning": false,
+    "enableTradingWorker": false,
+    "capitalComEnvironment": "LIVE_ONLY_NO_DEMO",
+    "instruments": {
+      "XAUUSD": { "autoMode": false, "atrLen": 5, "atrDiv": 5, "entryMode": "while_holds", "lot1MarginPct": 0.5, "lot2MarginPct": 0.5 },
+      "US100": { "autoMode": false, "atrLen": 5, "atrDiv": 5, "entryMode": "first_crossover", "lot1MarginPct": 0.5, "lot2MarginPct": 0.5 },
+      "ETHUSD": { "autoMode": false, "atrLen": 5, "atrDiv": 10, "entryMode": "while_holds", "lot1MarginPct": 0.5, "lot2MarginPct": 0.5 },
+      "BTCUSD": { "autoMode": false, "atrLen": 5, "atrDiv": 5, "entryMode": "while_holds", "lot1MarginPct": 0.5, "lot2MarginPct": 0.5 },
+      "USOIL": { "autoMode": false, "atrLen": 5, "atrDiv": 5, "entryMode": "while_holds", "lot1MarginPct": 0.5, "lot2MarginPct": 0.5 }
+    }
+  },
+  "firestoreCollectionsAndDocuments": {
+    "rootCollections": [
+      "terminal_vault",
+      "terminal_sessions",
+      "terminal_auth_attempts",
+      "terminal_worker_lease",
+      "terminal_execution_intents",
+      "terminal_trading_state",
+      "terminal_system_control",
+      "terminal_operator_audit_logs"
+    ],
+    "authoritativeDocumentPaths": {
+      "tradingState": "terminal_trading_state/primary",
+      "deploymentAuthority": "terminal_system_control/deployment_authority",
+      "safetyState": "terminal_system_control/safety_state",
+      "workerLeaseLeader": "terminal_worker_lease/trading_engine_leader",
+      "vaultPrimary": "terminal_vault/primary"
+    },
+    "compositeIndexesRequired": 0,
+    "singleFieldIndexesUsed": [
+      { "collection": "terminal_sessions", "field": "revoked", "query": "where('revoked', '==', false)" },
+      { "collection": "terminal_execution_intents", "field": "status", "query": "where('status', 'in', UNRESOLVED_INTENT_STATUSES)" },
+      { "collection": "terminal_execution_intents", "field": "updatedAtMs", "query": "orderBy('updatedAtMs', 'desc')" },
+      { "collection": "terminal_operator_audit_logs", "field": "timestampMs", "query": "orderBy('timestampMs', 'desc')" }
+    ]
+  },
+  "workspaceSourceFileHashesSha256": {
+    "server.ts": "9f310475895a2344bc7ab51e4d5cf202996729754e2b522da7f4335830cb7fb8",
+    "vaultStore.ts": "449bebe846eac64434ab8a7fa672d944570ee1b3b4bc3ae95fa53f1de80e0071",
+    "src/App.tsx": "ef12a0653d9af770c36d304187dbb0bef8a82b80b2f41ad45da59fe9e8052b1d",
+    "live_station_state.json": "4aaa67b1d64134b8f438af609816e9e111bc0f26ffcf7440ae61f4810c465796",
+    "OPERATOR_RUNBOOK.md": "2d4a3c41b2334774412b61bbb90e19c66c2401cdc38100a58db89037a7220cb2",
+    ".env.example": "991135ededc5f3257749d871bfeb5f9304206282680ba1ef300e0206aa1dbf5a",
+    "firestore.rules": "5e7857c120ca734932dd952f964052cda9e79a4d2213f5a117caabcdc740e5ad",
+    "package.json": "891d75396e60268c9245806048e044bf41416d42d7f53a63e9ddaace05815a98",
+    "config.yaml": "1d9ebad8e27f1e93772fe94d901b565bff1e9ef8a8c5e581712aa5ddda6138cd",
+    "backtester.ts": "9e3ea94a50966774fbca477e8ca9a2611916112a350df7b39d9701406ab3b1f9",
+    "scripts/bootstrap_production_firestore.ts": "8419547395f7407b373426938a7e4cb7f3b79ec377f1fdb7797a117d6ff7239a",
+    "scripts/test_final_engineering_completion.ts": "b1ed56b6e0db834e512fd575e7fed8f51d82f4c65be46e606d54393aaabcfc01",
+    "scripts/test_renko_remediation.ts": "fe638a27196161236cde3811307da50aacc48045780e1ab73c26239ca022959a",
+    "scripts/test_execution_lifecycle_remediation.ts": "7d0bacabb56981dac6932f45d2da1f27ffbc03898a30d78543206a94c318514a",
+    "scripts/test_duplicate_order_prevention.ts": "1a64b2699145f904949178fbd8d94bb2725cefea7b72d5d0904a3c64e0750220",
+    "scripts/test_safety_remediations.ts": "1de326836f1864c307fd01885aa56426a1bba6b24ff822ca4207414ec4a67b01",
+    "scripts/test_manual_safety_review.ts": "f16a53d8d8b9e861a81511b3ed15cce5c2facf8469f834f47f91aa20996dcdf4",
+    "scripts/test_manual_execution_unlock.ts": "2cfe958839f218f8fcadd6a998e5e84d61bd7d377fd6d93110c4043f7ffa144a",
+    "scripts/test_unified_strategy_and_margin.ts": "e616bcff5f40d969a5e52d7ea074a34887b31e5c329526c3b53fa2c083835683"
+  }
+}

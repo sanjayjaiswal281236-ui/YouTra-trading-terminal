@@ -107,20 +107,53 @@ export const PositionsOrdersHistory: React.FC<PositionsOrdersHistoryProps> = ({
     URL.revokeObjectURL(url);
   };
 
-  // Requirement 5: Clearly distinguish Signal Generated, Order Submitted, Order Accepted, Order Partially Filled, Order Filled, Order Rejected
-  function classifyLogLifecycleStage(msg: string, level: string): { label: string; cls: string } {
+  // Requirement 5: Clearly distinguish verified broker lifecycle states without fabricating fills from generic ACCEPTED substrings
+  function classifyLogLifecycleStage(msg: string, level: string, log?: LogEntry): { label: string; cls: string } {
     const u = msg.toUpperCase();
+    if (log?.provenance === 'LEGACY_UNVERIFIED' || u.includes('[LEGACY_UNVERIFIED]')) {
+      return { label: 'UNVERIFIED LEGACY LOG (ARCHIVED)', cls: 'bg-slate-500/20 text-slate-400 border-slate-500/40' };
+    }
+    if (log?.provenance === 'SIMULATED_LOCAL' || u.includes('[SIMULATED_LOCAL]')) {
+      return { label: 'SIMULATED PREVIEW ONLY', cls: 'bg-amber-500/20 text-amber-300 border-amber-500/40' };
+    }
+    if (
+      log?.lifecycleState === 'UNKNOWN_AWAITING_RECONCILIATION' ||
+      log?.lifecycleState === 'UNKNOWN_RECONCILIATION_REQUIRED' ||
+      u.includes('UNKNOWN_AWAITING_RECONCILIATION') ||
+      u.includes('UNKNOWN_RECONCILIATION_REQUIRED') ||
+      u.includes('MANUAL_REVIEW_REQUIRED')
+    ) {
+      return { label: 'RECONCILIATION REQUIRED', cls: 'bg-amber-500/25 text-amber-300 border-amber-500/50' };
+    }
     if (u.includes('REJECTED') || level === 'ERROR') {
       return { label: 'ORDER REJECTED', cls: 'bg-rose-500/20 text-rose-400 border-rose-500/40' };
     }
-    if (u.includes('LOT 1') && u.includes('ACCEPTED') && u.includes('LOT 2') && u.includes('ACCEPTED')) {
-      return { label: 'PARTIALLY FILLED (L1 FILLED · L2 WORKING)', cls: 'bg-emerald-500/20 text-emerald-400 border-emerald-500/40' };
+    if (
+      log?.lifecycleState === 'PARTIALLY_FILLED_CONFIRMED' ||
+      u.includes('[PARTIALLY_FILLED_CONFIRMED]') ||
+      u.includes('[LEG1_PARTIAL_FILL_RECONCILED]')
+    ) {
+      return { label: 'PARTIALLY FILLED (BROKER CONFIRMED)', cls: 'bg-teal-500/20 text-teal-300 border-teal-500/40' };
     }
-    if (u.includes('MARKET') && u.includes('ACCEPTED')) {
-      return { label: 'ORDER FILLED', cls: 'bg-emerald-500/20 text-emerald-400 border-emerald-500/40' };
+    if (
+      log?.lifecycleState === 'FILLED_CONFIRMED' ||
+      u.includes('[BUY1_FILLED]') ||
+      u.includes('[SELL1_FILLED]') ||
+      u.includes('[TWO_LEG_ACTIVE]') ||
+      u.includes('[MANUAL MARKET FILLED]') ||
+      (u.includes('MARKET') && u.includes('ACCEPTED') && log?.provenance === 'LIVE_CAPITAL_API' && log?.brokerConfirmed === true)
+    ) {
+      return { label: 'ORDER FILLED (CONFIRMED)', cls: 'bg-emerald-500/20 text-emerald-400 border-emerald-500/40' };
     }
-    if (u.includes('LIMIT') && u.includes('ACCEPTED')) {
-      return { label: 'ORDER ACCEPTED', cls: 'bg-cyan-500/20 text-cyan-400 border-cyan-500/40' };
+    if (
+      log?.lifecycleState === 'WORKING_CONFIRMED' ||
+      u.includes('[BUY1_PENDING]') ||
+      u.includes('[SELL1_PENDING]') ||
+      u.includes('[BUY2_PENDING]') ||
+      u.includes('[SELL2_PENDING]') ||
+      (u.includes('LIMIT') && u.includes('ACCEPTED') && log?.provenance === 'LIVE_CAPITAL_API')
+    ) {
+      return { label: 'WORKING ORDER CONFIRMED', cls: 'bg-cyan-500/20 text-cyan-400 border-cyan-500/40' };
     }
     if (u.includes('ROUTING') || u.includes('SUBMIT')) {
       return { label: 'ORDER SUBMITTED', cls: 'bg-blue-500/20 text-blue-400 border-blue-500/40' };
@@ -128,7 +161,12 @@ export const PositionsOrdersHistory: React.FC<PositionsOrdersHistoryProps> = ({
     if (u.includes('QUALIFIED') || u.includes('SIGNAL')) {
       return { label: 'SIGNAL GENERATED', cls: 'bg-amber-500/20 text-amber-400 border-amber-500/40' };
     }
-    if (u.includes('CLOSED') || u.includes('TP') || u.includes('SL')) {
+    if (
+      log?.lifecycleState === 'CLOSED_CONFIRMED' ||
+      u.includes('[WAVE_COMPLETED]') ||
+      u.includes('[MANUAL POSITION CLOSED]') ||
+      u.includes('POSITION CLOSED')
+    ) {
       return { label: 'POSITION CLOSED', cls: 'bg-purple-500/20 text-purple-400 border-purple-500/40' };
     }
     return { label: 'SYSTEM EVENT', cls: 'bg-slate-500/20 text-slate-400 border-slate-500/30' };
@@ -289,7 +327,16 @@ export const PositionsOrdersHistory: React.FC<PositionsOrdersHistoryProps> = ({
                     {openPositions.map(pos => {
                       const sym = symbols[pos.epic];
                       const livePx = sym?.cmp || pos.currentPrice;
-                      const originLabel = pos.origin === 'AUTO' ? 'AUTO' : 'MANUAL';
+                      const isUnverifiedOrigin =
+                        pos.origin === 'UNKNOWN' ||
+                        pos.ownershipCategory === 'UNVERIFIED_OWNERSHIP_RECONCILIATION_REQUIRED';
+                      const originLabel = isUnverifiedOrigin
+                        ? 'UNVERIFIED OWNERSHIP — RECONCILIATION REQUIRED'
+                        : pos.ownershipCategory === 'CAPITAL_DIRECT_MANUAL'
+                        ? 'DIRECT BROKER MANUAL'
+                        : pos.origin === 'AUTO'
+                        ? 'AUTO'
+                        : 'YOUTRA MANUAL';
                       const stopVerified = Boolean(pos.brokerStopVerified || (pos.brokerStopLevel && pos.brokerStopLevel > 0));
                       return (
                         <tr key={pos.id} className="hover:bg-emerald-500/5 transition-colors">
@@ -314,7 +361,9 @@ export const PositionsOrdersHistory: React.FC<PositionsOrdersHistoryProps> = ({
                               </button>
                               <span
                                 className={`px-1.5 py-0.5 rounded text-[9px] font-bold border ${
-                                  originLabel === 'AUTO'
+                                  isUnverifiedOrigin
+                                    ? 'bg-rose-500/20 text-rose-300 border-rose-500/45'
+                                    : originLabel === 'AUTO'
                                     ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/35'
                                     : 'bg-amber-500/15 text-amber-300 border-amber-500/35'
                                 }`}
@@ -325,7 +374,9 @@ export const PositionsOrdersHistory: React.FC<PositionsOrdersHistoryProps> = ({
                           </td>
                           <td className="py-3 px-4">
                             <span className="px-2 py-0.5 rounded text-[10px] font-extrabold bg-emerald-500/20 text-emerald-400 border border-emerald-500/40">
-                              ORDER FILLED
+                              {pos.lifecycleState === 'PARTIALLY_FILLED_CONFIRMED'
+                                ? 'PARTIALLY FILLED (CONFIRMED)'
+                                : 'ORDER FILLED'}
                             </span>
                           </td>
                           <td className="py-3 px-4 text-right text-cyan-500 font-bold tabular-nums">
@@ -645,7 +696,7 @@ export const PositionsOrdersHistory: React.FC<PositionsOrdersHistoryProps> = ({
             ) : (
               <div className="max-h-96 overflow-y-auto space-y-2 pr-1">
                 {filteredLogs.map(log => {
-                  const stage = classifyLogLifecycleStage(log.message, log.level);
+                  const stage = classifyLogLifecycleStage(log.message, log.level, log);
                   return (
                     <div
                       key={log.id}
