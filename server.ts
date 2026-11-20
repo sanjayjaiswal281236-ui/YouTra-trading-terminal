@@ -1904,8 +1904,16 @@ export async function maintainWorkerLease(): Promise<boolean> {
       return false;
     }
   } catch (err: any) {
-    console.error('[WorkerLease] Lease maintenance error:', err?.message || err);
-    return isLeaderWorker;
+    const wasLeader = isLeaderWorker;
+    isLeaderWorker = false;
+    leaderFencingToken = 0;
+    leaderLeaseExpiresAtMs = 0;
+    console.error('[WorkerLease] Lease verification failed; worker demoted:', err?.message || err);
+    if (wasLeader) {
+      addLog('ERROR', 'Leader-Election', 'ALL',
+        '[LEASE_VERIFICATION_FAILED] Leadership cleared. Autonomous execution is blocked until the lease is verified again.');
+    }
+    return false;
   }
 }
 
@@ -12364,6 +12372,10 @@ export async function ensureDurableStateReadyBeforeExecution(): Promise<{
 }
 
 let syncInProgress = false;
+export async function syncAllLiveMarketsForTest(): Promise<void> {
+  await syncAllLiveMarkets();
+}
+
 async function syncAllLiveMarkets() {
   if (syncInProgress || isShuttingDown) return;
   syncInProgress = true;
@@ -12380,6 +12392,19 @@ async function syncAllLiveMarkets() {
         return;
       }
     }
+    if (isTradingWorkerEnabled() && !activeTestBrokerAdapter) {
+      const leaseVerified = await maintainWorkerLease();
+      if (!leaseVerified || !isLeaderWorker) {
+        addLog(
+          'WARN',
+          'Leader-Election',
+          'ALL',
+          '[MARKET_SYNC_BLOCKED] Worker could not verify execution lease; autonomous market synchronization/evaluation skipped.'
+        );
+        return;
+      }
+    }
+
     const brokerSynced = await syncCapitalBrokerState();
     if (!brokerSynced) {
       const epics: SymbolEpic[] = ['XAUUSD', 'US100', 'ETHUSD', 'BTCUSD', 'USOIL'];
