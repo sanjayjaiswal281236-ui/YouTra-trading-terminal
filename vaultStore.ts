@@ -606,6 +606,13 @@ export class RealFirestoreAdapter implements BackingStoreAdapter {
     return this.db;
   }
 
+  public getRawFirestoreDb(): Firestore | null {
+    if (process.env.CANDIDATE_VERIFICATION_MODE === 'true' && this.databaseId === PRODUCTION_FIRESTORE_DB_ID) {
+      return null;
+    }
+    return this.db;
+  }
+
   async getHealth(): Promise<FirestoreHealthStatus> {
     const checkedAt = new Date().toISOString();
     if (process.env.CANDIDATE_VERIFICATION_MODE === 'true' && this.databaseId === PRODUCTION_FIRESTORE_DB_ID) {
@@ -3019,6 +3026,13 @@ export class PersistentSecurityStore {
 
   getAdapter(): BackingStoreAdapter {
     return this.adapter;
+  }
+
+  getFirestoreDb(): Firestore | null {
+    if (this.adapter instanceof RealFirestoreAdapter) {
+      return this.adapter.getRawFirestoreDb();
+    }
+    return null;
   }
 
   private parseAes256KeyMaterial(rawValue: string):

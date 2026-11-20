@@ -31,6 +31,15 @@ import {
   type DurableIntentLinkRecord,
   type OperatorAuditLogRecord,
 } from './vaultStore';
+import {
+  collectLiveBrokerAndFirestoreReconciliation,
+  type ReadOnlyBrokerGetFn,
+} from './reconciliationService';
+import {
+  recoverMissingProductionFirestoreStateAtomic,
+  type CanonicalProductionConfig,
+  type PreBootstrapReconciliationEvidence,
+} from './scripts/bootstrap_production_firestore';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -624,6 +633,18 @@ app.get('/api/setup/status', async (req: Request, res: Response) => {
   ).length;
 
   const p0 = portfolios[0];
+  const candidateBrokerTimestamps = [
+    vaultData.lastSuccessfulBrokerConnectionAt,
+    lastBrokerReconciliationAt,
+    readOnlyCapitalMarketDataService.getStatus().lastSuccessfulQuotePollAt,
+    manualCapitalExecutionService.getStatus().lastSuccessfulSyncAt,
+  ]
+    .filter((v): v is string => typeof v === 'string' && v.trim().length > 0 && !Number.isNaN(Date.parse(v)))
+    .sort((a, b) => Date.parse(b) - Date.parse(a));
+  const freshestBrokerConnectionAt = candidateBrokerTimestamps[0] || null;
+  const workerEnabledNow = isTradingWorkerEnabled();
+  const backendEngineRunningTruth = workerEnabledNow && isLeaderWorker && !emergencyStop && !isShuttingDown;
+
   res.json({
     needsSetup: readiness.ready && !setupCheck.completed,
     productionStorageReady: isDevPreview ? true : readiness.ready,
@@ -666,16 +687,18 @@ app.get('/api/setup/status', async (req: Request, res: Response) => {
       (readiness.ready || effectiveCredSource === 'ephemeral_preview_memory' || effectiveCredSource === 'environment') &&
       authStatus === 'CONNECTED' &&
       Boolean(p0?.connected),
-    backendEngineRunning: !emergencyStop,
+    backendEngineRunning: backendEngineRunningTruth,
     manualTradingEnabled: !emergencyStop && !isShuttingDown,
-    autoTradingEnabled: isTradingWorkerEnabled() && isLeaderWorker && !globalPaused && !emergencyStop,
-    workerEnabled: isTradingWorkerEnabled(),
+    autoTradingEnabled: workerEnabledNow && isLeaderWorker && !globalPaused && !emergencyStop && durableTradingStateHydrated,
+    workerEnabled: workerEnabledNow,
     globalPaused,
+    emergencyStop,
+    durableTradingStateHydrated,
+    durableTradingStateHydrationError,
     terminalLoginActive: isDevPreview ? true : terminalLoginActive,
     terminalSessionExpiresAt: terminalSessionExpiresAt || ephemeralPreviewSessionExpiresAt,
     sessionTtlMinutes: Math.max(1, Math.round(DEFAULT_SESSION_TTL_MS / 60000)),
-    lastSuccessfulBrokerConnectionAt:
-      vaultData.lastSuccessfulBrokerConnectionAt || lastBrokerReconciliationAt || null,
+    lastSuccessfulBrokerConnectionAt: freshestBrokerConnectionAt,
     lastConnectionError: lastAuthError || null,
     hostingEnvironment: {
       provider: isCloudRun ? 'google_cloud_run' : 'node_server',
@@ -1731,11 +1754,13 @@ export function setExecutionFlagsForTest(opts: {
   botRunning?: boolean;
   emergencyStop?: boolean;
   disableStateFileWrite?: boolean;
+  authStatus?: 'CONNECTED' | 'REFRESHING' | 'EXPIRED' | 'DISCONNECTED';
 }) {
   if (typeof opts.globalPaused === 'boolean') globalPaused = opts.globalPaused;
   if (typeof opts.botRunning === 'boolean') botRunning = opts.botRunning;
   if (typeof opts.emergencyStop === 'boolean') emergencyStop = opts.emergencyStop;
   if (typeof opts.disableStateFileWrite === 'boolean') disableStateFileWriteForTest = opts.disableStateFileWrite;
+  if (opts.authStatus) authStatus = opts.authStatus;
 }
 
 let authStatus: 'CONNECTED' | 'REFRESHING' | 'EXPIRED' | 'DISCONNECTED' = 'DISCONNECTED';
@@ -1863,6 +1888,18 @@ export async function maintainWorkerLease(): Promise<boolean> {
     leaderLeaseExpiresAtMs = 0;
     return false;
   }
+  if (!activeTestBrokerAdapter && (await isProductionExecutionEnvironment()) && !durableTradingStateHydrated) {
+    isLeaderWorker = false;
+    leaderFencingToken = 0;
+    leaderLeaseExpiresAtMs = 0;
+    addLog(
+      'WARN',
+      'Leader-Election',
+      'ALL',
+      `[LEASE_BLOCKED_UNHYDRATED] Worker ${WORKER_ID} refused lease acquisition because authoritative durable trading state is not hydrated (${durableTradingStateHydrationError || 'UNHYDRATED'}).`
+    );
+    return false;
+  }
   try {
     const res = await securityStore.acquireOrRenewWorkerLease(
       WORKER_ID,
@@ -1890,10 +1927,11 @@ export async function maintainWorkerLease(): Promise<boolean> {
       }
       return true;
     } else {
-      if (isLeaderWorker) {
-        isLeaderWorker = false;
-        leaderFencingToken = 0;
-        leaderLeaseExpiresAtMs = 0;
+      const wasLeader = isLeaderWorker;
+      isLeaderWorker = false;
+      leaderFencingToken = 0;
+      leaderLeaseExpiresAtMs = 0;
+      if (wasLeader) {
         addLog(
           'WARN',
           'Leader-Election',
@@ -3114,6 +3152,27 @@ export async function restoreDurableTradingStateBeforeExecution(): Promise<{
     };
   }
 
+  if (!stateRes.exists) {
+    const inProdRuntime = !activeTestBrokerAdapter && (await isProductionExecutionEnvironment());
+    if (inProdRuntime) {
+      durableTradingStateHydrated = false;
+      durableTradingStateHydrationError =
+        'MISSING_AUTHORITATIVE_TRADING_STATE_DOC: terminal_trading_state/primary does not exist in production Firestore. Execute verified state recovery before starting autonomous execution.';
+      addLog(
+        'ERROR',
+        'Durable-State',
+        'ALL',
+        `[HYDRATION_FAIL_CLOSED] ${durableTradingStateHydrationError}`
+      );
+      return {
+        ok: false,
+        restored: false,
+        recoveredConfirmedIntents: 0,
+        reason: durableTradingStateHydrationError,
+      };
+    }
+  }
+
   let stateUpdatedAtMs = 0;
   if (stateRes.exists && stateRes.data) {
     const data = stateRes.data;
@@ -3153,8 +3212,14 @@ export async function restoreDurableTradingStateBeforeExecution(): Promise<{
       const savedCfg = data.symbolConfigs && data.symbolConfigs[ep];
       if (savedCfg && typeof savedCfg === 'object' && symbolsState[ep]) {
         const curCfg = symbolsState[ep].config;
+        const restoredAutoMode = emergencyStop
+          ? false
+          : typeof savedCfg.autoMode === 'boolean'
+          ? savedCfg.autoMode
+          : curCfg.autoMode;
         symbolsState[ep].config = {
           ...curCfg,
+          autoMode: restoredAutoMode,
           atrLen: typeof savedCfg.atrLen === 'number' && savedCfg.atrLen > 0 ? savedCfg.atrLen : curCfg.atrLen,
           atrDiv: typeof savedCfg.atrDiv === 'number' && savedCfg.atrDiv > 0 ? savedCfg.atrDiv : curCfg.atrDiv,
           greenBuy: typeof savedCfg.greenBuy === 'number' && savedCfg.greenBuy > 0 ? savedCfg.greenBuy : curCfg.greenBuy,
@@ -3163,6 +3228,10 @@ export async function restoreDurableTradingStateBeforeExecution(): Promise<{
             savedCfg.entryMode === 'first_crossover' || savedCfg.entryMode === 'while_holds'
               ? savedCfg.entryMode
               : curCfg.entryMode,
+          lot1Size:
+            typeof savedCfg.lot1Size === 'number' && savedCfg.lot1Size > 0 ? savedCfg.lot1Size : curCfg.lot1Size,
+          lot2Size:
+            typeof savedCfg.lot2Size === 'number' && savedCfg.lot2Size > 0 ? savedCfg.lot2Size : curCfg.lot2Size,
           lot1MarginPct:
             typeof savedCfg.lot1MarginPct === 'number' && savedCfg.lot1MarginPct > 0
               ? savedCfg.lot1MarginPct
@@ -3180,8 +3249,12 @@ export async function restoreDurableTradingStateBeforeExecution(): Promise<{
             typeof savedCfg.exitOnSupertrendFlip === 'boolean'
               ? savedCfg.exitOnSupertrendFlip
               : curCfg.exitOnSupertrendFlip,
-          redExit: 1,
-          greenCover: 1,
+          redExit:
+            typeof savedCfg.redExit === 'number' && savedCfg.redExit > 0 ? savedCfg.redExit : curCfg.redExit,
+          greenCover:
+            typeof savedCfg.greenCover === 'number' && savedCfg.greenCover > 0
+              ? savedCfg.greenCover
+              : curCfg.greenCover,
           useHighLow: false,
         };
       }
@@ -4058,9 +4131,21 @@ export function authorizeAutonomousExecution(
     return { authorized: false, category: 'UNPROTECTED_MANUAL_EXPOSURE', reason: msg };
   }
 
-  // Distributed Singleton Worker Lease & Fencing Token Gate
-  if (!isLeaderWorker || Date.now() >= leaderLeaseExpiresAtMs) {
-    const msg = `[DISTRIBUTED_FENCING_BLOCKED] Autonomous ${legDescription} blocked for ${epic}: Worker ${WORKER_ID} is in STANDBY mode or lease expired.`;
+  // Distributed Singleton Worker Lease, Hydration & Fencing Token Gate
+  if (!activeTestBrokerAdapter) {
+    if (!isTradingWorkerEnabled()) {
+      const msg = `[WORKER_DISABLED_BLOCKED] Autonomous ${legDescription} blocked for ${epic}: ENABLE_TRADING_WORKER is not active.`;
+      addLog('WARN', 'Auth-Gate', epic, msg);
+      return { authorized: false, category: 'BROKER_REJECTED', reason: msg };
+    }
+    if (!mockTransportHook && !durableTradingStateHydrated) {
+      const msg = `[UNHYDRATED_STATE_BLOCKED] Autonomous ${legDescription} blocked for ${epic}: Authoritative durable trading state is not hydrated (${durableTradingStateHydrationError || 'pending'}).`;
+      addLog('ERROR', 'Durable-State', epic, msg);
+      return { authorized: false, category: 'BROKER_REJECTED', reason: msg };
+    }
+  }
+  if (!isLeaderWorker || leaderFencingToken <= 0 || Date.now() >= leaderLeaseExpiresAtMs) {
+    const msg = `[DISTRIBUTED_FENCING_BLOCKED] Autonomous ${legDescription} blocked for ${epic}: Worker ${WORKER_ID} is in STANDBY mode, fencing token invalid, or lease expired.`;
     addLog('ERROR', 'Fencing-Guard', epic, msg);
     return { authorized: false, category: 'BROKER_REJECTED', reason: msg };
   }
@@ -12627,8 +12712,17 @@ export function startTradingWorkerBackgroundLoops(): void {
         await recomputeRenkoForSymbol(symbolsState[ep], candleCache[ep], symbolsState[ep].cmp);
       }
     }
-    await maintainWorkerLease();
-    await syncAllLiveMarkets();
+    if (!emergencyStop) {
+      await maintainWorkerLease();
+      await syncAllLiveMarkets();
+    } else {
+      addLog(
+        'WARN',
+        'Leader-Election',
+        'ALL',
+        '[STARTUP_EMERGENCY_STOP_ACTIVE] Trading worker standing by without acquiring autonomous lease while emergencyStop=true.'
+      );
+    }
     if (logs.length === 0) {
       addLog(
         'SUCCESS',
@@ -12640,10 +12734,27 @@ export function startTradingWorkerBackgroundLoops(): void {
   });
 
   tradingWorkerIntervalId = setInterval(async () => {
-    if (!isShuttingDown && !emergencyStop && !activeTestBrokerAdapter && isTradingWorkerEnabled()) {
-      await maintainWorkerLease();
-      await syncAllLiveMarkets();
+    if (isShuttingDown || activeTestBrokerAdapter || !isTradingWorkerEnabled()) {
+      return;
     }
+    if (emergencyStop) {
+      if (isLeaderWorker) {
+        const tokenToRelease = leaderFencingToken;
+        isLeaderWorker = false;
+        leaderFencingToken = 0;
+        leaderLeaseExpiresAtMs = 0;
+        if (tokenToRelease > 0) {
+          await securityStore.releaseWorkerLease(WORKER_ID, tokenToRelease).catch(() => {});
+        }
+      }
+      return;
+    }
+    if (!durableTradingStateHydrated) {
+      const hydration = await ensureDurableStateReadyBeforeExecution();
+      if (!hydration.ok) return;
+    }
+    await maintainWorkerLease();
+    await syncAllLiveMarkets();
   }, 5000);
 }
 
@@ -14586,8 +14697,10 @@ app.get('/api/bot/status', (req: Request, res: Response) => {
       emergencyStop,
       manualTradingEnabled: !emergencyStop && !isShuttingDown,
       autoTradingEnabled:
-        isTradingWorkerEnabled() && !emergencyStop && !globalPaused && isLeaderWorker,
+        isTradingWorkerEnabled() && !emergencyStop && !globalPaused && isLeaderWorker && durableTradingStateHydrated,
       workerEnabled: isTradingWorkerEnabled(),
+      durableTradingStateHydrated,
+      durableTradingStateHydrationError,
       authStatus,
       lastAuthError,
       lastBrokerReconciliationAt,
@@ -14712,7 +14825,20 @@ app.post('/api/bot/symbol-config', async (req: Request, res: Response) => {
     await reconcileWaveStateAndEvaluateConfirmedBricks(sym, false, autoJustActivated);
   }
 
-  await persistDurableTradingStateForTransition(epic, 'SYMBOL_CONFIG_UPDATE');
+  if (isLeaderWorker && leaderFencingToken > 0 && !isShuttingDown) {
+    await persistDurableTradingStateForTransition(epic, 'SYMBOL_CONFIG_UPDATE');
+  } else {
+    const existingState = await securityStore.getDurableTradingState().catch(() => ({ ok: false, exists: false } as any));
+    if (existingState?.ok && existingState.exists) {
+      await persistDurableTradingState({
+        allowOperatorRecoveryWithoutLease: true,
+        source: 'OPERATOR_RECOVERY',
+      }).catch(err => {
+        addLog('WARN', 'Durable-State', epic, `[SYMBOL_CONFIG_PERSIST_WARN] ${err?.message || err}`);
+      });
+    }
+    savePersistentStateLocalOnly();
+  }
   res.json({
     success: true,
     running: !emergencyStop && !globalPaused,
@@ -20269,6 +20395,204 @@ app.post('/api/admin/recovery/lease/complete', requireOperatorRecoveryAuth, asyn
   return res.status(result.statusCode || (result.ok ? 200 : 409)).json(result);
 });
 
+let injectedRecoveryFirestoreDbForTest: any = null;
+export function setRecoveryFirestoreDbForTest(db: any | null): void {
+  injectedRecoveryFirestoreDbForTest = db;
+}
+
+let injectedReconciliationBrokerGetForTest: ReadOnlyBrokerGetFn | null = null;
+export function setReconciliationBrokerGetForTest(fn: ReadOnlyBrokerGetFn | null): void {
+  injectedReconciliationBrokerGetForTest = fn;
+}
+
+/**
+ * Strictly READ-ONLY Capital.com LIVE + Firestore reconciliation endpoint for authorized operators.
+ * Uses the existing encrypted credential vault & authenticated Capital.com LIVE session.
+ * Never submits, modifies, or cancels broker orders; never clears unresolved intents; never guesses origin.
+ */
+app.post('/api/admin/recovery/live-reconcile', requireOperatorRecoveryAuth, async (req: Request, res: Response) => {
+  const authSession = (req as any).authSession as AuthSessionRecord | undefined;
+  const operatorId = String(
+    req.body?.operatorId || req.headers['x-operator-id'] || authSession?.deviceId || ''
+  ).trim();
+  if (!operatorId) {
+    return res.status(400).json({ ok: false, errorCode: 'MISSING_OPERATOR_ID', reason: 'operatorId is required.' });
+  }
+
+  const readiness = await securityStore.isProductionStorageReady(false);
+  const firestoreDbId = readiness.firestore.databaseId || 'unknown';
+  const expectedAccountId = String(
+    req.body?.expectedAccountId || portfolios[0]?.accountId || '199818912450303172'
+  ).trim();
+  const activityLookbackMs =
+    typeof req.body?.activityLookbackMs === 'number' && req.body.activityLookbackMs > 0
+      ? req.body.activityLookbackMs
+      : 24 * 60 * 60 * 1000;
+
+  let brokerGet: ReadOnlyBrokerGetFn;
+  if (injectedReconciliationBrokerGetForTest) {
+    brokerGet = injectedReconciliationBrokerGetForTest;
+  } else {
+    const p0 = portfolios[0];
+    if (!p0 || !p0.apiKey || !p0.identifier || !p0.password) {
+      await hydrateBrokerCredsFromVault();
+    }
+    const acct = portfolios[0];
+    if (!acct || !acct.apiKey || !acct.identifier || !acct.password) {
+      return res.status(503).json({
+        ok: false,
+        errorCode: 'BROKER_CREDENTIALS_UNAVAILABLE',
+        reason: 'Encrypted Capital.com LIVE credentials are not available on this server.',
+      });
+    }
+    const sessionOk = await ensureCapitalSession(acct, false);
+    if (!sessionOk) {
+      return res.status(503).json({
+        ok: false,
+        errorCode: 'BROKER_SESSION_UNAVAILABLE',
+        reason: lastAuthError || 'Failed to authenticate Capital.com LIVE session for reconciliation.',
+      });
+    }
+    brokerGet = async (endpoint: string) => {
+      const r = await manualCapitalFetch(
+        acct,
+        endpoint,
+        { method: 'GET' },
+        { origin: 'MANUAL' }
+      );
+      return {
+        ok: Boolean(r.ok),
+        status: Number(r.status || (r.ok ? 200 : 500)),
+        data: r.data,
+        error: r.ok ? undefined : String(r.data?.errorCode || r.data?.error || `HTTP ${r.status}`),
+      };
+    };
+  }
+
+  const report = await collectLiveBrokerAndFirestoreReconciliation({
+    operatorId,
+    expectedAccountId,
+    firestoreDatabaseId: firestoreDbId,
+    brokerGet,
+    getWorkerLeaseRecord: () => securityStore.getWorkerLeaseRecord(),
+    listUnresolvedExecutionIntents: () => securityStore.listUnresolvedExecutionIntents(),
+    listRecentExecutionIntents: limit => securityStore.listRecentExecutionIntents(limit ?? 200),
+    knownRegistries: {
+      autoDealIds: new Set(Object.keys(autoDealRegistry)),
+      youtraManualDealIds: new Set(Object.keys(observedManualDealIds)),
+    },
+    activityLookbackMs,
+  });
+
+  await recordOperatorRecoveryAudit({
+    endpoint: '/api/admin/recovery/live-reconcile',
+    action: 'LIVE_BROKER_FIRESTORE_RECONCILIATION',
+    operatorId,
+    sessionId: authSession?.sessionId || null,
+    outcome: report.safeToAuthorize ? 'EXECUTED' : 'DENIED_VALIDATION',
+    reason: report.safeToAuthorize
+      ? 'LIVE_RECONCILIATION_CLEAN'
+      : report.blockers.slice(0, 5).join(' | ') || 'AMBIGUOUS_OR_UNRECONCILED_STATE',
+    details: {
+      expectedAccountId,
+      accountId: report.accountId,
+      accountEnvironment: report.accountEnvironment,
+      safeToAuthorize: report.safeToAuthorize,
+      summary: report.summary,
+      blockerCount: report.blockers.length,
+    },
+  });
+
+  return res.status(report.ok ? 200 : 409).json(report);
+});
+
+/**
+ * Atomic, create-only, idempotent production Firestore recovery endpoint.
+ * Creates ONLY missing documents (terminal_trading_state/primary, terminal_system_control/safety_state,
+ * terminal_system_control/deployment_authority) without ever overwriting existing documents,
+ * preserving validated canonical user settings verbatim and keeping emergencyStop=true, globalPaused=true,
+ * deployment_authority=PAUSED.
+ */
+app.post('/api/admin/recovery/recover-state', requireOperatorRecoveryAuth, async (req: Request, res: Response) => {
+  const authSession = (req as any).authSession as AuthSessionRecord | undefined;
+  const {
+    operatorId: bodyOperatorId,
+    confirmed,
+    canonicalConfig,
+    reconciliationEvidence,
+    verifiedProductionRevision,
+    verifiedImageDigest,
+    verifiedHistoricalFencingEpoch,
+    targetDatabaseId,
+    nowMs: reqNowMs,
+  } = (req.body || {}) as {
+    operatorId?: string;
+    confirmed?: boolean;
+    canonicalConfig?: CanonicalProductionConfig;
+    reconciliationEvidence?: PreBootstrapReconciliationEvidence;
+    verifiedProductionRevision?: string;
+    verifiedImageDigest?: string;
+    verifiedHistoricalFencingEpoch?: number;
+    targetDatabaseId?: string;
+    nowMs?: number;
+  };
+  const operatorId = String(bodyOperatorId || req.headers['x-operator-id'] || authSession?.deviceId || '').trim();
+  if (!operatorId) {
+    return res.status(400).json({ ok: false, errorCode: 'MISSING_OPERATOR_ID', reason: 'operatorId is required.' });
+  }
+  if (confirmed !== true) {
+    return res.status(400).json({
+      ok: false,
+      errorCode: 'CONFIRMATION_REQUIRED',
+      reason: 'Explicit confirmed: true is required to execute production Firestore recovery.',
+    });
+  }
+
+  const db = injectedRecoveryFirestoreDbForTest || securityStore.getFirestoreDb();
+  if (!db) {
+    return res.status(503).json({
+      ok: false,
+      errorCode: 'FIRESTORE_DB_UNAVAILABLE',
+      reason: 'Production Firestore database handle is unavailable in this runtime.',
+    });
+  }
+
+  const readiness = await securityStore.isProductionStorageReady(false);
+  const result = await recoverMissingProductionFirestoreStateAtomic(db, {
+    operatorId,
+    verifiedProductionRevision: String(verifiedProductionRevision || process.env.K_REVISION || '').trim(),
+    verifiedImageDigest: String(verifiedImageDigest || '').trim(),
+    verifiedHistoricalFencingEpoch: Number(verifiedHistoricalFencingEpoch),
+    reconciliationEvidence: reconciliationEvidence as PreBootstrapReconciliationEvidence,
+    canonicalConfig,
+    targetDatabaseId: String(targetDatabaseId || readiness.firestore.databaseId || '').trim() || undefined,
+    nowMs: typeof reqNowMs === 'number' ? reqNowMs : Date.now(),
+  });
+
+  if (result.ok) {
+    await hydrateSafetyControlState();
+    await restoreDurableTradingStateBeforeExecution();
+  }
+
+  await recordOperatorRecoveryAudit({
+    endpoint: '/api/admin/recovery/recover-state',
+    action: 'RECOVER_MISSING_PRODUCTION_FIRESTORE_STATE',
+    operatorId,
+    sessionId: authSession?.sessionId || null,
+    outcome: result.ok ? (result.idempotentNoOp ? 'IDEMPOTENT_REPLAY' : 'EXECUTED') : 'DENIED_VALIDATION',
+    reason: result.reason || null,
+    details: {
+      idempotentNoOp: Boolean(result.idempotentNoOp),
+      createdDocuments: result.createdDocuments || [],
+      existingDocuments: result.existingDocuments || [],
+      missingOrInvalidField: result.missingOrInvalidField || null,
+      auditLogCreated: Boolean(result.auditLogCreated),
+    },
+  });
+
+  return res.status(result.ok ? 200 : 409).json(result);
+});
+
 app.all('/api/*', (req: Request, res: Response) => {
   res.setHeader('Content-Type', 'application/json');
   res.status(404).json({ error: `API endpoint not found: ${req.method} ${req.originalUrl}` });
@@ -20283,6 +20607,17 @@ app.use('/api', (err: any, req: Request, res: Response, next: any) => {
 export async function startServer() {
   // Hydrate durable safety control state from Firestore (never overwrite persisted emergencyStop=true with false)
   await hydrateSafetyControlState();
+
+  // Hydrate authoritative symbol configs & trading state from Firestore when present even if trading worker is disabled,
+  // so UI and manual trading reflect persisted user settings rather than stale defaults.
+  try {
+    const existingDurableState = await securityStore.getDurableTradingState();
+    if (existingDurableState.ok && existingDurableState.exists) {
+      await restoreDurableTradingStateBeforeExecution();
+    }
+  } catch (err: any) {
+    console.warn('[STARTUP] Read-only durable trading state pre-hydration skipped:', err?.message || err);
+  }
 
   // Hydrate encrypted broker credentials and Renko checkpoints from Firestore vault on server boot
   void hydrateBrokerCredsFromVault();

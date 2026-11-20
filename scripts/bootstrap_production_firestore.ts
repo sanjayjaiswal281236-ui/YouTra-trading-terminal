@@ -148,12 +148,57 @@ export interface PreBootstrapReconciliationEvidence {
   };
 }
 
+export const REQUIRED_EPICS = ['XAUUSD', 'US100', 'ETHUSD', 'BTCUSD', 'USOIL'] as const;
+export type RequiredSymbolEpic = (typeof REQUIRED_EPICS)[number];
+
+export interface CanonicalSymbolStrategyConfig {
+  atrLen: number;
+  atrDiv: number;
+  greenBuy: number;
+  redExit: number;
+  redSell: number;
+  greenCover: number;
+  stAtrLen: number;
+  stFactor: number;
+  entryMode: 'first_crossover' | 'while_holds';
+  useHighLow: boolean;
+  useSupertrend: boolean;
+  exitOnSupertrendFlip: boolean;
+  autoMode: boolean;
+  lot1MarginPct: number;
+  lot2MarginPct: number;
+  lot1Size: number;
+  lot2Size: number;
+  preset?: string;
+}
+
+export interface CanonicalProductionConfig {
+  configSource: string;
+  configSourcePath?: string;
+  capturedAtIso?: string;
+  maxMarginAllocationUsd: number;
+  riskPercent: number;
+  symbolConfigs: Record<RequiredSymbolEpic, CanonicalSymbolStrategyConfig>;
+}
+
 export interface BootstrapProductionParams {
   verifiedProductionRevision: string;
   verifiedImageDigest: string;
   operatorId: string;
   verifiedHistoricalFencingEpoch: number;
   reconciliationEvidence: PreBootstrapReconciliationEvidence;
+  canonicalConfig?: CanonicalProductionConfig;
+  targetDatabaseId?: string;
+  nowMs?: number;
+}
+
+export interface RecoverMissingStateParams {
+  verifiedProductionRevision: string;
+  verifiedImageDigest: string;
+  operatorId: string;
+  verifiedHistoricalFencingEpoch: number;
+  reconciliationEvidence: PreBootstrapReconciliationEvidence;
+  canonicalConfig?: CanonicalProductionConfig;
   targetDatabaseId?: string;
   nowMs?: number;
 }
@@ -161,10 +206,14 @@ export interface BootstrapProductionParams {
 export interface BootstrapResult {
   ok: boolean;
   reason?: string;
+  idempotentNoOp?: boolean;
+  missingOrInvalidField?: string;
   tradingStateCreated?: boolean;
   deploymentAuthorityCreated?: boolean;
   safetyStateCreated?: boolean;
   auditLogCreated?: boolean;
+  existingDocuments?: string[];
+  createdDocuments?: string[];
   details?: Record<string, any>;
 }
 
@@ -347,6 +396,201 @@ function isFiniteNonNegativeNumber(v: unknown): v is number {
 
 function isFinitePositiveNumber(v: unknown): v is number {
   return typeof v === 'number' && Number.isFinite(v) && v > 0;
+}
+
+function isPositiveInteger(v: unknown): v is number {
+  return typeof v === 'number' && Number.isInteger(v) && v >= 1;
+}
+
+/**
+ * Strictly validates canonical production strategy, risk, and allocation configuration.
+ * NEVER invents guessed defaults for missing fields — fails closed reporting the exact missing setting.
+ */
+export function validateCanonicalProductionConfig(
+  raw: CanonicalProductionConfig | undefined | null
+):
+  | { ok: true; config: CanonicalProductionConfig }
+  | { ok: false; missingOrInvalidField: string; reason: string } {
+  if (!raw || typeof raw !== 'object') {
+    return {
+      ok: false,
+      missingOrInvalidField: 'canonicalConfig',
+      reason:
+        'ABORT_MISSING_CANONICAL_SETTING: canonicalConfig is required from an authoritative source (hardcoded defaults are prohibited).',
+    };
+  }
+  const source = typeof raw.configSource === 'string' ? raw.configSource.trim() : '';
+  if (!source) {
+    return {
+      ok: false,
+      missingOrInvalidField: 'canonicalConfig.configSource',
+      reason: 'ABORT_MISSING_CANONICAL_SETTING: canonicalConfig.configSource must identify the authoritative configuration source.',
+    };
+  }
+  if (!isFinitePositiveNumber(raw.maxMarginAllocationUsd)) {
+    return {
+      ok: false,
+      missingOrInvalidField: 'canonicalConfig.maxMarginAllocationUsd',
+      reason: `ABORT_MISSING_CANONICAL_SETTING: canonicalConfig.maxMarginAllocationUsd is missing or invalid (${String((raw as any).maxMarginAllocationUsd)}).`,
+    };
+  }
+  if (!isFinitePositiveNumber(raw.riskPercent)) {
+    return {
+      ok: false,
+      missingOrInvalidField: 'canonicalConfig.riskPercent',
+      reason: `ABORT_MISSING_CANONICAL_SETTING: canonicalConfig.riskPercent is missing or invalid (${String((raw as any).riskPercent)}).`,
+    };
+  }
+  if (!raw.symbolConfigs || typeof raw.symbolConfigs !== 'object') {
+    return {
+      ok: false,
+      missingOrInvalidField: 'canonicalConfig.symbolConfigs',
+      reason: 'ABORT_MISSING_CANONICAL_SETTING: canonicalConfig.symbolConfigs is missing.',
+    };
+  }
+
+  const normalizedSymbols = {} as Record<RequiredSymbolEpic, CanonicalSymbolStrategyConfig>;
+  for (const ep of REQUIRED_EPICS) {
+    const cfg = (raw.symbolConfigs as Record<string, any>)[ep];
+    if (!cfg || typeof cfg !== 'object') {
+      return {
+        ok: false,
+        missingOrInvalidField: `symbolConfigs.${ep}`,
+        reason: `ABORT_MISSING_CANONICAL_SETTING: Missing saved configuration for instrument ${ep}.`,
+      };
+    }
+    const positiveFields: Array<keyof CanonicalSymbolStrategyConfig> = [
+      'atrLen',
+      'atrDiv',
+      'stAtrLen',
+      'stFactor',
+      'lot1MarginPct',
+      'lot2MarginPct',
+    ];
+    for (const f of positiveFields) {
+      if (!isFinitePositiveNumber(cfg[f])) {
+        return {
+          ok: false,
+          missingOrInvalidField: `symbolConfigs.${ep}.${f}`,
+          reason: `ABORT_MISSING_CANONICAL_SETTING: symbolConfigs.${ep}.${f} is missing or not a positive finite number (${String(cfg[f])}).`,
+        };
+      }
+    }
+    const intFields: Array<keyof CanonicalSymbolStrategyConfig> = ['greenBuy', 'redExit', 'redSell', 'greenCover'];
+    for (const f of intFields) {
+      if (!isPositiveInteger(cfg[f])) {
+        return {
+          ok: false,
+          missingOrInvalidField: `symbolConfigs.${ep}.${f}`,
+          reason: `ABORT_MISSING_CANONICAL_SETTING: symbolConfigs.${ep}.${f} must be a positive integer (${String(cfg[f])}).`,
+        };
+      }
+    }
+    if (cfg.entryMode !== 'first_crossover' && cfg.entryMode !== 'while_holds') {
+      return {
+        ok: false,
+        missingOrInvalidField: `symbolConfigs.${ep}.entryMode`,
+        reason: `ABORT_MISSING_CANONICAL_SETTING: symbolConfigs.${ep}.entryMode must be 'first_crossover' or 'while_holds' (${String(cfg.entryMode)}).`,
+      };
+    }
+    const boolFields: Array<keyof CanonicalSymbolStrategyConfig> = [
+      'useHighLow',
+      'useSupertrend',
+      'exitOnSupertrendFlip',
+      'autoMode',
+    ];
+    for (const f of boolFields) {
+      if (typeof cfg[f] !== 'boolean') {
+        return {
+          ok: false,
+          missingOrInvalidField: `symbolConfigs.${ep}.${f}`,
+          reason: `ABORT_MISSING_CANONICAL_SETTING: symbolConfigs.${ep}.${f} must be an explicit boolean (${String(cfg[f])}).`,
+        };
+      }
+    }
+    const nonNegFields: Array<keyof CanonicalSymbolStrategyConfig> = ['lot1Size', 'lot2Size'];
+    for (const f of nonNegFields) {
+      if (!isFiniteNonNegativeNumber(cfg[f])) {
+        return {
+          ok: false,
+          missingOrInvalidField: `symbolConfigs.${ep}.${f}`,
+          reason: `ABORT_MISSING_CANONICAL_SETTING: symbolConfigs.${ep}.${f} must be a finite number >= 0 (${String(cfg[f])}).`,
+        };
+      }
+    }
+    normalizedSymbols[ep] = {
+      atrLen: cfg.atrLen,
+      atrDiv: cfg.atrDiv,
+      greenBuy: cfg.greenBuy,
+      redExit: cfg.redExit,
+      redSell: cfg.redSell,
+      greenCover: cfg.greenCover,
+      stAtrLen: cfg.stAtrLen,
+      stFactor: cfg.stFactor,
+      entryMode: cfg.entryMode,
+      useHighLow: cfg.useHighLow,
+      useSupertrend: cfg.useSupertrend,
+      exitOnSupertrendFlip: cfg.exitOnSupertrendFlip,
+      autoMode: cfg.autoMode,
+      lot1MarginPct: cfg.lot1MarginPct,
+      lot2MarginPct: cfg.lot2MarginPct,
+      lot1Size: cfg.lot1Size,
+      lot2Size: cfg.lot2Size,
+      ...(typeof cfg.preset === 'string' && cfg.preset.trim() ? { preset: cfg.preset.trim() } : {}),
+    };
+  }
+
+  return {
+    ok: true,
+    config: {
+      configSource: source,
+      configSourcePath: raw.configSourcePath,
+      capturedAtIso: raw.capturedAtIso,
+      maxMarginAllocationUsd: raw.maxMarginAllocationUsd,
+      riskPercent: raw.riskPercent,
+      symbolConfigs: normalizedSymbols,
+    },
+  };
+}
+
+/**
+ * Loads canonical production configuration from an authoritative saved snapshot file
+ * (either direct CanonicalProductionConfig JSON or saved live_station_state.json format)
+ * without inventing guessed defaults for any missing setting.
+ */
+export function loadCanonicalProductionConfigFromFile(filePath: string):
+  | { ok: true; config: CanonicalProductionConfig }
+  | { ok: false; missingOrInvalidField: string; reason: string } {
+  if (!filePath || !fs.existsSync(filePath)) {
+    return {
+      ok: false,
+      missingOrInvalidField: 'canonicalConfigFile',
+      reason: `ABORT_MISSING_CANONICAL_SETTING: Canonical configuration file not found at ${filePath || '(empty)'}.`,
+    };
+  }
+  let raw: any;
+  try {
+    raw = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  } catch (err: any) {
+    return {
+      ok: false,
+      missingOrInvalidField: 'canonicalConfigFile',
+      reason: `ABORT_MISSING_CANONICAL_SETTING: Failed to parse JSON from ${filePath}: ${err?.message || err}`,
+    };
+  }
+  const primaryPortfolio = Array.isArray(raw?.portfolios) ? raw.portfolios[0] : null;
+  const candidate: CanonicalProductionConfig = {
+    configSource: typeof raw?.configSource === 'string' && raw.configSource.trim()
+      ? raw.configSource.trim()
+      : 'CANONICAL_STATE_FILE',
+    configSourcePath: filePath,
+    capturedAtIso: typeof raw?.capturedAtIso === 'string' ? raw.capturedAtIso : undefined,
+    maxMarginAllocationUsd:
+      raw?.maxMarginAllocationUsd ?? primaryPortfolio?.maxMarginAllocationUsd,
+    riskPercent: raw?.riskPercent ?? primaryPortfolio?.riskPercent,
+    symbolConfigs: raw?.symbolConfigs,
+  };
+  return validateCanonicalProductionConfig(candidate);
 }
 
 /**
@@ -919,6 +1163,25 @@ export async function bootstrapProductionFirestoreAtomic(
         };
       }
 
+      let resolvedSymbolConfigs: Record<string, any> = JSON.parse(JSON.stringify(INITIAL_SAVED_SYMBOL_CONFIGS));
+      let resolvedMaxMarginAllocationUsd = 100;
+      let resolvedRiskPercent = 1;
+      let resolvedConfigSource = 'LEGACY_TEST_DEFAULT';
+      if (params.canonicalConfig !== undefined) {
+        const cfgCheck = validateCanonicalProductionConfig(params.canonicalConfig);
+        if (cfgCheck.ok === false) {
+          return {
+            ok: false,
+            missingOrInvalidField: cfgCheck.missingOrInvalidField,
+            reason: cfgCheck.reason,
+          };
+        }
+        resolvedSymbolConfigs = JSON.parse(JSON.stringify(cfgCheck.config.symbolConfigs));
+        resolvedMaxMarginAllocationUsd = cfgCheck.config.maxMarginAllocationUsd;
+        resolvedRiskPercent = cfgCheck.config.riskPercent;
+        resolvedConfigSource = cfgCheck.config.configSource;
+      }
+
       const initialTradingState = {
         version: 1,
         waveStates: {
@@ -945,9 +1208,9 @@ export async function bootstrapProductionFirestoreAtomic(
           BTCUSD: 0,
           USOIL: 0,
         },
-        symbolConfigs: JSON.parse(JSON.stringify(INITIAL_SAVED_SYMBOL_CONFIGS)),
-        maxMarginAllocationUsd: 100,
-        riskPercent: 1,
+        symbolConfigs: resolvedSymbolConfigs,
+        maxMarginAllocationUsd: resolvedMaxMarginAllocationUsd,
+        riskPercent: resolvedRiskPercent,
         modeVersions: {
           XAUUSD: 1,
           US100: 1,
@@ -1003,6 +1266,9 @@ export async function bootstrapProductionFirestoreAtomic(
           activeFencingEpoch: epoch,
           emergencyStop: true,
           globalPaused: true,
+          configSource: resolvedConfigSource,
+          maxMarginAllocationUsd: resolvedMaxMarginAllocationUsd,
+          riskPercent: resolvedRiskPercent,
           atomicCrossSystemReconciliationClaimed: false,
           evidenceSummary: {
             capitalEnvironment: evidence.capitalEnvironment,
@@ -1046,9 +1312,352 @@ export async function bootstrapProductionFirestoreAtomic(
           activeFencingEpoch: epoch,
           emergencyStop: true,
           globalPaused: true,
+          configSource: resolvedConfigSource,
           atomicCrossSystemReconciliationClaimed: false,
           imageDigest: digest,
           operator,
+          createdAt: isoNow,
+        },
+      };
+    });
+  } catch (err: any) {
+    return {
+      ok: false,
+      reason: `TRANSACTION_ABORTED: ${err?.message || String(err)}`,
+    };
+  }
+}
+
+/**
+ * Safe, idempotent, create-only recovery for partially missing production Firestore state documents.
+ *
+ * Guarantees:
+ * 1. NEVER overwrites any existing Firestore document (strict `transaction.create` ONLY for missing docs).
+ * 2. NEVER uses INITIAL_SAVED_SYMBOL_CONFIGS or hardcoded riskPercent/maxMarginAllocationUsd defaults —
+ *    requires a fully validated `canonicalConfig` whenever `terminal_trading_state/primary` is missing.
+ * 3. Preserves all 5 instruments' saved configuration, risk, and margin allocation values verbatim.
+ * 4. Keeps `deployment_authority` PAUSED (aborts if an existing `deployment_authority` is not PAUSED).
+ * 5. Creates missing `safety_state` with `emergencyStop: true` and `globalPaused: true`.
+ * 6. Cross-checks worker lease, fencing epoch, and zero unresolved intents inside the same atomic transaction.
+ * 7. Records a complete immutable audit trail entry for every recovery execution (including idempotent no-op).
+ */
+export async function recoverMissingProductionFirestoreStateAtomic(
+  db: {
+    collection: (name: string) => {
+      doc: (id: string) => any;
+      where?: (field: string, op: string, value: any) => any;
+    };
+    runTransaction: <T>(updateFunction: (transaction: any) => Promise<T>) => Promise<T>;
+  },
+  params: RecoverMissingStateParams
+): Promise<BootstrapResult> {
+  const revision = typeof params?.verifiedProductionRevision === 'string' ? params.verifiedProductionRevision.trim() : '';
+  const digest = typeof params?.verifiedImageDigest === 'string' ? params.verifiedImageDigest.trim() : '';
+  const operator = typeof params?.operatorId === 'string' ? params.operatorId.trim() : '';
+  const epoch = params?.verifiedHistoricalFencingEpoch;
+  const nowMs = typeof params?.nowMs === 'number' && Number.isFinite(params.nowMs) ? params.nowMs : Date.now();
+
+  if (!revision || revision.includes('placeholder') || revision.includes('unknown')) {
+    return {
+      ok: false,
+      reason: 'INVALID_ARGUMENT: verifiedProductionRevision must be an explicit, non-empty Cloud Run revision name.',
+    };
+  }
+  if (!digest || !SHA256_DIGEST_REGEX.test(digest)) {
+    return {
+      ok: false,
+      reason: 'INVALID_ARGUMENT: verifiedImageDigest must be an immutable sha256:<64-lowercase-hex> image digest.',
+    };
+  }
+  if (!operator) {
+    return {
+      ok: false,
+      reason: 'INVALID_ARGUMENT: operatorId must be a non-empty authenticated operator identifier.',
+    };
+  }
+  if (typeof epoch !== 'number' || !Number.isInteger(epoch) || epoch < 1) {
+    return {
+      ok: false,
+      reason: 'INVALID_ARGUMENT: verifiedHistoricalFencingEpoch must be an explicit integer >= 1.',
+    };
+  }
+
+  const evidenceCheck = validatePreBootstrapReconciliationEvidence(params?.reconciliationEvidence, {
+    operatorId: operator,
+    verifiedHistoricalFencingEpoch: epoch,
+    targetDatabaseId: params?.targetDatabaseId,
+    nowMs,
+  });
+  if (evidenceCheck.ok === false) {
+    return { ok: false, reason: evidenceCheck.reason };
+  }
+
+  // If canonicalConfig was supplied, validate it immediately before entering the transaction
+  let validatedConfig: CanonicalProductionConfig | null = null;
+  if (params.canonicalConfig !== undefined) {
+    const cfgCheck = validateCanonicalProductionConfig(params.canonicalConfig);
+    if (cfgCheck.ok === false) {
+      return {
+        ok: false,
+        missingOrInvalidField: cfgCheck.missingOrInvalidField,
+        reason: cfgCheck.reason,
+      };
+    }
+    validatedConfig = cfgCheck.config;
+  }
+
+  const evidence = params.reconciliationEvidence;
+  const stateRef = db.collection(TARGET_COLLECTIONS.TRADING_STATE).doc(TARGET_DOC_IDS.TRADING_STATE_PRIMARY);
+  const authRef = db.collection(TARGET_COLLECTIONS.SYSTEM_CONTROL).doc(TARGET_DOC_IDS.DEPLOYMENT_AUTHORITY);
+  const safetyRef = db.collection(TARGET_COLLECTIONS.SYSTEM_CONTROL).doc(TARGET_DOC_IDS.SAFETY_STATE);
+  const leaseRef = db.collection(TARGET_COLLECTIONS.WORKER_LEASE).doc(TARGET_DOC_IDS.WORKER_LEASE_LEADER);
+  const intentsCol = db.collection(TARGET_COLLECTIONS.EXECUTION_INTENTS);
+
+  try {
+    return await db.runTransaction(async transaction => {
+      const isoNow = new Date(nowMs).toISOString();
+      const auditDocId = `audit-recovery-${nowMs}`;
+      const auditRef = db.collection(TARGET_COLLECTIONS.OPERATOR_AUDIT_LOGS).doc(auditDocId);
+
+      const [stateSnap, authSnap, safetySnap, leaseSnap, auditSnap] = await Promise.all([
+        transaction.get(stateRef),
+        transaction.get(authRef),
+        transaction.get(safetyRef),
+        transaction.get(leaseRef),
+        transaction.get(auditRef),
+      ]);
+
+      // 1. Existing deployment_authority must already be PAUSED during recovery (never mutate an ACTIVE deployment)
+      if (authSnap.exists) {
+        const existingAuth = authSnap.data() || {};
+        if (existingAuth.authorityState !== 'PAUSED') {
+          return {
+            ok: false,
+            reason: `ABORT_DEPLOYMENT_AUTHORITY_NOT_PAUSED: Existing terminal_system_control/deployment_authority has authorityState=${String(existingAuth.authorityState)}. Pause deployment authority before running recovery.`,
+          };
+        }
+      }
+
+      // 2. If terminal_trading_state/primary is missing, canonicalConfig is strictly mandatory (zero guessed defaults)
+      if (!stateSnap.exists && !validatedConfig) {
+        return {
+          ok: false,
+          missingOrInvalidField: 'canonicalConfig',
+          reason:
+            'ABORT_MISSING_CANONICAL_SETTING: terminal_trading_state/primary is missing and no validated canonicalConfig was provided. Refusing to invent default symbolConfigs/riskPercent/maxMarginAllocationUsd.',
+        };
+      }
+
+      // 3. Cross-check worker lease & fencing history
+      if (leaseSnap.exists) {
+        const leaseData = leaseSnap.data() || {};
+        const leaseStatus = String(leaseData.status || '');
+        const leaseExpiresAtMs = Number(leaseData.expiresAtMs || 0);
+        const inFlight = Number(leaseData.inFlightMutatingRequests || 0);
+        const activeTx = Array.isArray(leaseData.activeTransmissions) ? leaseData.activeTransmissions : [];
+        const hasUnreconciledTx = activeTx.some((t: any) => t && (t.status !== 'RECONCILED' || !t.operatorCleared));
+        const historicalToken = Number(leaseData.fencingToken || 0);
+
+        if (!evidence.workerLeaseAndFencingHistory.leaseExists) {
+          return {
+            ok: false,
+            reason:
+              'ABORT_RECONCILIATION_INCONSISTENT: Evidence claimed workerLease.leaseExists=false, but Firestore terminal_worker_lease/trading_engine_leader exists.',
+          };
+        }
+        if (historicalToken > evidence.workerLeaseAndFencingHistory.highestObservedFencingToken) {
+          return {
+            ok: false,
+            reason: `ABORT_RECONCILIATION_INCONSISTENT: Firestore lease fencingToken (${historicalToken}) exceeds evidence.highestObservedFencingToken (${evidence.workerLeaseAndFencingHistory.highestObservedFencingToken}).`,
+          };
+        }
+        if ((leaseStatus === 'active' && leaseExpiresAtMs > nowMs) || inFlight > 0 || hasUnreconciledTx) {
+          return {
+            ok: false,
+            reason: `ABORT_ACTIVE_OR_ORPHANED_LEASE: Existing worker lease (${leaseData.workerId || 'unknown'}) has status=${leaseStatus}, inFlightMutatingRequests=${inFlight}, unreconciledTx=${hasUnreconciledTx}. Recovery aborted.`,
+          };
+        }
+        if (historicalToken >= epoch) {
+          return {
+            ok: false,
+            reason: `ABORT_FENCING_EPOCH_TOO_LOW: verifiedHistoricalFencingEpoch (${epoch}) must be strictly greater than existing historical lease fencingToken (${historicalToken}).`,
+          };
+        }
+      } else if (evidence.workerLeaseAndFencingHistory.leaseExists) {
+        return {
+          ok: false,
+          reason:
+            'ABORT_RECONCILIATION_INCONSISTENT: Evidence claimed workerLease.leaseExists=true, but Firestore terminal_worker_lease/trading_engine_leader does not exist.',
+        };
+      }
+
+      // 4. Verify zero unresolved execution intents exist in Firestore
+      let intentsSnap: { docs: Array<{ id: string; data: () => any }> } = { docs: [] };
+      if (typeof intentsCol.where === 'function') {
+        const q = intentsCol.where('status', 'in', [...UNRESOLVED_INTENT_STATUSES]);
+        intentsSnap = await transaction.get(q);
+      } else if (typeof transaction.getCollection === 'function') {
+        intentsSnap = await transaction.getCollection(TARGET_COLLECTIONS.EXECUTION_INTENTS);
+      }
+
+      const unresolvedIds: string[] = [];
+      for (const doc of intentsSnap.docs || []) {
+        const d = doc.data() || {};
+        if (UNRESOLVED_INTENT_STATUSES.includes(d.status)) {
+          unresolvedIds.push(doc.id || d.intentId || 'unknown');
+        }
+      }
+      if (unresolvedIds.length > 0) {
+        return {
+          ok: false,
+          reason: `ABORT_UNRESOLVED_INTENTS: Found ${unresolvedIds.length} unresolved execution intent(s) (${unresolvedIds.join(', ')}). Reconcile before state recovery.`,
+        };
+      }
+
+      const existingDocuments: string[] = [];
+      const createdDocuments: string[] = [];
+      let tradingStateCreated = false;
+      let deploymentAuthorityCreated = false;
+      let safetyStateCreated = false;
+
+      if (stateSnap.exists) {
+        existingDocuments.push(`${TARGET_COLLECTIONS.TRADING_STATE}/${TARGET_DOC_IDS.TRADING_STATE_PRIMARY}`);
+      } else {
+        const cfg = validatedConfig!;
+        const initialTradingState = {
+          version: 1,
+          waveStates: {
+            XAUUSD: buildEmptyWaveState(isoNow),
+            US100: buildEmptyWaveState(isoNow),
+            ETHUSD: buildEmptyWaveState(isoNow),
+            BTCUSD: buildEmptyWaveState(isoNow),
+            USOIL: buildEmptyWaveState(isoNow),
+          },
+          autoDealRegistry: {},
+          consumedSignalKeys: {},
+          firstCrossoverWaitSignalKey: {},
+          completedWaveDir: {
+            XAUUSD: null,
+            US100: null,
+            ETHUSD: null,
+            BTCUSD: null,
+            USOIL: null,
+          },
+          completedWaveIds: {
+            XAUUSD: 0,
+            US100: 0,
+            ETHUSD: 0,
+            BTCUSD: 0,
+            USOIL: 0,
+          },
+          symbolConfigs: JSON.parse(JSON.stringify(cfg.symbolConfigs)),
+          maxMarginAllocationUsd: cfg.maxMarginAllocationUsd,
+          riskPercent: cfg.riskPercent,
+          modeVersions: {
+            XAUUSD: 1,
+            US100: 1,
+            ETHUSD: 1,
+            BTCUSD: 1,
+            USOIL: 1,
+          },
+          intentLinks: {},
+          reconciliationMetadata: {
+            lastReconciledAt: isoNow,
+            workerId: 'operator-recovery',
+            fencingToken: 0,
+            source: 'OPERATOR_RECOVERY' as const,
+          },
+          workerId: 'operator-recovery',
+          fencingToken: 0,
+          revision,
+          updatedAtMs: nowMs,
+          updatedAt: isoNow,
+        };
+        transaction.create(stateRef, initialTradingState);
+        tradingStateCreated = true;
+        createdDocuments.push(`${TARGET_COLLECTIONS.TRADING_STATE}/${TARGET_DOC_IDS.TRADING_STATE_PRIMARY}`);
+      }
+
+      if (authSnap.exists) {
+        existingDocuments.push(`${TARGET_COLLECTIONS.SYSTEM_CONTROL}/${TARGET_DOC_IDS.DEPLOYMENT_AUTHORITY}`);
+      } else {
+        transaction.create(authRef, {
+          authorizedProductionRevision: revision,
+          authorityState: 'PAUSED' as const,
+          activeFencingEpoch: epoch,
+          updatedAtMs: nowMs,
+          reason: `Idempotent create-only recovery by ${operator} in PAUSED state.`,
+          notes: `Immutable image digest: ${digest}`,
+        });
+        deploymentAuthorityCreated = true;
+        createdDocuments.push(`${TARGET_COLLECTIONS.SYSTEM_CONTROL}/${TARGET_DOC_IDS.DEPLOYMENT_AUTHORITY}`);
+      }
+
+      if (safetySnap.exists) {
+        existingDocuments.push(`${TARGET_COLLECTIONS.SYSTEM_CONTROL}/${TARGET_DOC_IDS.SAFETY_STATE}`);
+      } else {
+        transaction.create(safetyRef, {
+          emergencyStop: true,
+          globalPaused: true,
+          updatedAtMs: nowMs,
+          updatedAt: isoNow,
+          updatedByOperatorId: operator,
+          updatedBySessionId: 'recovery-cli',
+          reason: `Fail-closed production safety state created during idempotent recovery for revision ${revision}.`,
+        });
+        safetyStateCreated = true;
+        createdDocuments.push(`${TARGET_COLLECTIONS.SYSTEM_CONTROL}/${TARGET_DOC_IDS.SAFETY_STATE}`);
+      }
+
+      const idempotentNoOp = createdDocuments.length === 0;
+      let auditLogCreated = false;
+      if (!auditSnap.exists) {
+        transaction.create(auditRef, {
+          auditId: auditDocId,
+          endpoint: 'CLI:scripts/bootstrap_production_firestore.ts#recover',
+          action: 'RECOVER_PRODUCTION_FIRESTORE_STATE',
+          operatorId: operator,
+          sessionId: null,
+          outcome: idempotentNoOp ? 'IDEMPOTENT_REPLAY' : 'EXECUTED',
+          reason: idempotentNoOp
+            ? 'Idempotent recovery verification: all target production state documents already exist (zero overwrites).'
+            : `Create-only atomic recovery created missing document(s): ${createdDocuments.join(', ')} while preserving existing document(s): ${existingDocuments.join(', ') || 'none'}.`,
+          details: {
+            authorizedProductionRevision: revision,
+            verifiedImageDigest: digest,
+            authorityState: 'PAUSED',
+            activeFencingEpoch: epoch,
+            emergencyStop: true,
+            globalPaused: true,
+            idempotentNoOp,
+            createdDocuments,
+            existingDocuments,
+            configSource: validatedConfig?.configSource || null,
+            maxMarginAllocationUsd: validatedConfig?.maxMarginAllocationUsd ?? null,
+            riskPercent: validatedConfig?.riskPercent ?? null,
+            atomicCrossSystemReconciliationClaimed: false,
+          },
+          timestampMs: nowMs,
+          timestampIso: isoNow,
+        });
+        auditLogCreated = true;
+      }
+
+      return {
+        ok: true,
+        idempotentNoOp,
+        tradingStateCreated,
+        deploymentAuthorityCreated,
+        safetyStateCreated,
+        auditLogCreated,
+        existingDocuments,
+        createdDocuments,
+        details: {
+          auditLogDoc: `${TARGET_COLLECTIONS.OPERATOR_AUDIT_LOGS}/${auditDocId}`,
+          authorizedRevision: revision,
+          authorityState: 'PAUSED',
+          activeFencingEpoch: epoch,
+          configSource: validatedConfig?.configSource || null,
           createdAt: isoNow,
         },
       };
@@ -2401,9 +3010,11 @@ function getCliArgValue(flag: string): string {
 }
 
 async function runProductionBootstrapCli(): Promise<void> {
-  if (!process.argv.includes('--confirm-production-bootstrap')) {
+  const isRecoverMode = process.argv.includes('--confirm-production-recovery');
+  const isBootstrapMode = process.argv.includes('--confirm-production-bootstrap');
+  if (!isRecoverMode && !isBootstrapMode) {
     console.error(
-      'ERROR: Refusing to connect to production Firestore without --confirm-production-bootstrap (use --test for isolated mock verification).'
+      'ERROR: Refusing to connect to production Firestore without --confirm-production-recovery or --confirm-production-bootstrap (use --test for isolated mock verification).'
     );
     process.exit(1);
   }
@@ -2418,10 +3029,23 @@ async function runProductionBootstrapCli(): Promise<void> {
   const operatorId = getCliArgValue('--operator');
   const epochStr = getCliArgValue('--fencing-epoch');
   const evidenceFilePath = getCliArgValue('--reconciliation-evidence-file');
+  const canonicalConfigFilePath = getCliArgValue('--canonical-config-file');
   const databaseId =
     getCliArgValue('--database-id') ||
     process.env.FIRESTORE_DATABASE_ID ||
     'ai-studio-capitalcomrenkoa-51c13232-27aa-45fd-b7c0-88b3ace1042e';
+
+  if (!canonicalConfigFilePath) {
+    console.error(
+      'ABORT_MISSING_CANONICAL_SETTING: --canonical-config-file <path> is mandatory for production recovery/bootstrap (hardcoded INITIAL_SAVED_SYMBOL_CONFIGS / riskPercent / maxMarginAllocationUsd are prohibited).'
+    );
+    process.exit(1);
+  }
+  const loadedCfg = loadCanonicalProductionConfigFromFile(canonicalConfigFilePath);
+  if (loadedCfg.ok === false) {
+    console.error(loadedCfg.reason);
+    process.exit(1);
+  }
 
   if (!evidenceFilePath || !fs.existsSync(evidenceFilePath)) {
     console.error(
@@ -2453,20 +3077,31 @@ async function runProductionBootstrapCli(): Promise<void> {
   }
 
   const db = getFirestore(app, databaseId);
-  const res = await bootstrapProductionFirestoreAtomic(db as any, {
-    verifiedProductionRevision: revision,
-    verifiedImageDigest: imageDigest,
-    operatorId,
-    verifiedHistoricalFencingEpoch: epoch,
-    reconciliationEvidence: parsedEvidence,
-    targetDatabaseId: databaseId,
-  });
+  const res = isRecoverMode
+    ? await recoverMissingProductionFirestoreStateAtomic(db as any, {
+        verifiedProductionRevision: revision,
+        verifiedImageDigest: imageDigest,
+        operatorId,
+        verifiedHistoricalFencingEpoch: epoch,
+        reconciliationEvidence: parsedEvidence,
+        canonicalConfig: loadedCfg.config,
+        targetDatabaseId: databaseId,
+      })
+    : await bootstrapProductionFirestoreAtomic(db as any, {
+        verifiedProductionRevision: revision,
+        verifiedImageDigest: imageDigest,
+        operatorId,
+        verifiedHistoricalFencingEpoch: epoch,
+        reconciliationEvidence: parsedEvidence,
+        canonicalConfig: loadedCfg.config,
+        targetDatabaseId: databaseId,
+      });
 
   if (!res.ok) {
-    console.error('BOOTSTRAP FAILED:', res.reason);
+    console.error(isRecoverMode ? 'PRODUCTION RECOVERY FAILED:' : 'BOOTSTRAP FAILED:', res.reason);
     process.exit(1);
   }
-  console.log('BOOTSTRAP SUCCEEDED:', JSON.stringify(res, null, 2));
+  console.log(isRecoverMode ? 'PRODUCTION RECOVERY SUCCEEDED:' : 'BOOTSTRAP SUCCEEDED:', JSON.stringify(res, null, 2));
 }
 
 // CLI execution handler
@@ -2474,9 +3109,12 @@ if (process.argv.includes('--test')) {
   runBootstrapVerificationTests().then(ok => {
     process.exit(ok ? 0 : 1);
   });
-} else if (process.argv.includes('--confirm-production-bootstrap')) {
+} else if (
+  process.argv.includes('--confirm-production-bootstrap') ||
+  process.argv.includes('--confirm-production-recovery')
+) {
   runProductionBootstrapCli().catch(err => {
-    console.error('UNHANDLED BOOTSTRAP ERROR:', err);
+    console.error('UNHANDLED BOOTSTRAP/RECOVERY ERROR:', err);
     process.exit(1);
   });
 }
