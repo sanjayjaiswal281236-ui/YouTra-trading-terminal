@@ -689,8 +689,8 @@ export async function collectHistoricalDataset(
 }
 
 /**
- * Exact rolling 23h session ATR & Brick Size matching server.ts without look-ahead bias.
- * Uses only the trailing <=480 finalized candles available up to index `barIdx`.
+ * Exact rolling 23h (1,380-minute / 92 x 15m bars) session ATR & Brick Size matching server.ts without look-ahead bias.
+ * Uses trailing (atrLen + 1) * 92 finalized candles available up to index `barIdx`.
  */
 function computeRollingAtrAndBrickSize(
   candles: HistoricalCandle[],
@@ -699,13 +699,20 @@ function computeRollingAtrAndBrickSize(
   atrLen: number,
   atrDiv: number
 ): { atr23h: number; brickSize: number } {
-  const windowStart = Math.max(0, barIdx - 479);
+  const safeLen = Math.max(1, atrLen);
+  const barsPer23h = 92; // 1,380 min / 15m cadence = 92 bars per 23-hour session
+  const maxWindowBars = Math.max(barsPer23h * 2, (safeLen + 1) * barsPer23h);
+  const windowStart = Math.max(0, barIdx - (maxWindowBars - 1));
   const windowSlice = candles.slice(windowStart, barIdx + 1);
   if (windowSlice.length === 0) return { atr23h: 0, brickSize: tick * 5 };
 
-  const barsPerSession = Math.max(8, Math.floor(windowSlice.length / Math.max(2, atrLen + 1)));
+  const hasFull23hSession = windowSlice.length >= barsPer23h;
+  const barsPerSession = hasFull23hSession
+    ? barsPer23h
+    : Math.max(8, Math.floor(windowSlice.length / Math.max(2, safeLen + 1)));
+  const startOffset = hasFull23hSession ? windowSlice.length % barsPerSession : 0;
   const sessionBars: Array<{ open: number; high: number; low: number; close: number }> = [];
-  for (let i = 0; i < windowSlice.length; i += barsPerSession) {
+  for (let i = startOffset; i < windowSlice.length; i += barsPerSession) {
     const slice = windowSlice.slice(i, i + barsPerSession);
     if (!slice.length) continue;
     sessionBars.push({
@@ -719,7 +726,6 @@ function computeRollingAtrAndBrickSize(
   let atr = 0;
   let prevClose: number | null = null;
   const trs: number[] = [];
-  const safeLen = Math.max(1, atrLen);
 
   for (const b of sessionBars) {
     const tr =

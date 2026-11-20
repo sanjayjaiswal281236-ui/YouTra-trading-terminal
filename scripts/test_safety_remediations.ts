@@ -1174,7 +1174,7 @@ async function runSafetyRemediationSuite() {
     for (const ep of ['XAUUSD', 'US100', 'ETHUSD', 'BTCUSD', 'USOIL'] as const) {
       const cfg = symbolsState[ep].config;
       assert(cfg.redExit === 1 && cfg.greenCover === 1, `${ep} must keep redExit=1 and greenCover=1`);
-      assert(cfg.lot1MarginPct === 5 && cfg.lot2MarginPct === 5, `${ep} must keep 5% + 5% margin`);
+      assert(cfg.lot1MarginPct === 0.5 && cfg.lot2MarginPct === 0.5, `${ep} must keep 0.5% + 0.5% (1% total) margin`);
       assert(cfg.autoMode === false, `${ep} must remain MANUAL`);
     }
     assert(symbolsState.ETHUSD.config.atrDiv === 10, 'ETHUSD must keep atrDiv=10');
@@ -1901,17 +1901,17 @@ async function runSafetyRemediationSuite() {
     // =========================================================================
     // TEST 25: Live Station State File Safety Lock & Strategy Verification
     // =========================================================================
-    console.log('TEST 25: live_station_state.json safety locks (all 5 MANUAL, globalPaused, emergencyStop=false, botRunning=false) & strategy settings');
+    console.log('TEST 25: live_station_state.json safety locks (all 5 MANUAL, globalPaused=true, emergencyStop=true, botRunning=false) & strategy settings');
     const liveStatePath = path.join(process.cwd(), 'live_station_state.json');
     const liveState = JSON.parse(fs.readFileSync(liveStatePath, 'utf-8'));
     assert(liveState.globalPaused === true, 'live_station_state.json globalPaused must be true');
-    assert(liveState.emergencyStop === false, 'live_station_state.json emergencyStop must be false so manual trading is unlocked');
+    assert(liveState.emergencyStop === true, 'live_station_state.json emergencyStop must be true (fail-closed startup posture)');
     assert(liveState.botRunning === false, 'live_station_state.json botRunning must be false');
     for (const ep of ['XAUUSD', 'US100', 'ETHUSD', 'BTCUSD', 'USOIL'] as const) {
       const sc = liveState.symbolConfigs?.[ep];
       assert(sc && sc.autoMode === false, `${ep} in live_station_state.json must have autoMode=false (MANUAL)`);
       assert(sc.redExit === 1 && sc.greenCover === 1, `${ep} must have redExit=1 and greenCover=1`);
-      assert(sc.lot1MarginPct === 5 && sc.lot2MarginPct === 5, `${ep} must have 5% + 5% margin`);
+      assert(sc.lot1MarginPct === 0.5 && sc.lot2MarginPct === 0.5, `${ep} must have 0.5% + 0.5% (1% total) margin`);
     }
     assert(liveState.symbolConfigs.ETHUSD.atrDiv === 10, 'ETHUSD in live_station_state.json must have atrDiv=10');
     assert(liveState.symbolConfigs.US100.entryMode === 'first_crossover', 'US100 in live_station_state.json must have entryMode=first_crossover');
@@ -1924,7 +1924,7 @@ async function runSafetyRemediationSuite() {
     console.log('======================================================================');
   } finally {
     restoreDefaults();
-    setExecutionFlagsForTest({ globalPaused: true, emergencyStop: false, botRunning: false, disableStateFileWrite: true });
+    setExecutionFlagsForTest({ globalPaused: true, emergencyStop: true, botRunning: false, disableStateFileWrite: true });
     if (fs.existsSync(tempStateFile)) {
       try { fs.unlinkSync(tempStateFile); } catch { /* ignore */ }
     }

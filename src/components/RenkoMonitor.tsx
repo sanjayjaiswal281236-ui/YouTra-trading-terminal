@@ -58,7 +58,8 @@ interface RenkoMonitorProps {
     epic: SymbolEpic,
     direction: 'BUY' | 'SELL',
     lot1MarginPct?: number,
-    lot2MarginPct?: number
+    lot2MarginPct?: number,
+    initiationMode?: 'MANUAL' | 'CHART'
   ) => Promise<any>;
   onClosePosition: (id: string) => Promise<void>;
   embedded?: boolean;
@@ -250,8 +251,8 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
   const [hoveredBrickIdx, setHoveredBrickIdx] = useState<number | null>(null);
 
   const [editingMarginEpic, setEditingMarginEpic] = useState<SymbolEpic | null>(null);
-  const [tempMargin1, setTempMargin1] = useState<string>('1');
-  const [tempMargin2, setTempMargin2] = useState<string>('1');
+  const [tempMargin1, setTempMargin1] = useState<string>('0.5');
+  const [tempMargin2, setTempMargin2] = useState<string>('0.5');
   const [deployingEpic, setDeployingEpic] = useState<string | null>(null);
   const [orderLifecycleState, setOrderLifecycleState] = useState<{
     epic: SymbolEpic;
@@ -272,12 +273,40 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
   const [manualOrderDir, setManualOrderDir] = useState<'BUY' | 'SELL'>('BUY');
   const [manualOrderType, setManualOrderType] = useState<'MARKET' | 'LIMIT'>('LIMIT');
   const initialSym = symbols[selectedEpic] || symbols['XAUUSD'] || Object.values(symbols)[0];
+  const computeDefaultAuthoritativeQty = (sym?: SymbolMarket): number => {
+    if (!sym) return 0.01;
+    if (sym.diagnostics?.proposedQtyLeg1 && sym.diagnostics.proposedQtyLeg1 > 0) {
+      return sym.diagnostics.proposedQtyLeg1;
+    }
+    if (sym.config?.lot1Size && sym.config.lot1Size > 0) {
+      return sym.config.lot1Size;
+    }
+    const avail = portfolios[0]?.availableMargin ?? 0;
+    const maxCapUsd =
+      sym.diagnostics?.maxMarginAllocationUsd ?? portfolios[0]?.maxMarginAllocationUsd ?? 100;
+    const specs = sym.brokerSpecs;
+    const minLot = specs?.minDealSize || sym.minDealSize || 0.01;
+    const step = specs?.minSizeIncrement || sym.dealSizeIncrement || minLot;
+    if (avail > 0 && specs && specs.marginFactorPct > 0 && specs.lotSize > 0 && sym.cmp > 0) {
+      const m1Pct = sym.config?.lot1MarginPct && sym.config.lot1MarginPct > 0 ? sym.config.lot1MarginPct : 0.5;
+      const m2Pct = sym.config?.lot2MarginPct && sym.config.lot2MarginPct > 0 ? sym.config.lot2MarginPct : 0.5;
+      const totalPct = m1Pct + m2Pct;
+      const combinedBudget = Math.min(avail * (totalPct / 100), maxCapUsd);
+      const legBudget = totalPct > 0 ? combinedBudget * (m1Pct / totalPct) : combinedBudget * 0.5;
+      const marginPerUnit = sym.cmp * specs.lotSize * (specs.marginFactorPct / 100);
+      if (marginPerUnit > 0) {
+        const rawQty = legBudget / marginPerUnit;
+        const decimals = step < 0.001 ? 4 : step < 0.01 ? 3 : step < 0.1 ? 2 : step < 1 ? 1 : 0;
+        const steppedDown = Number((Math.floor((rawQty + 1e-9) / step) * step).toFixed(decimals));
+        if (steppedDown >= minLot) {
+          return steppedDown;
+        }
+      }
+    }
+    return minLot;
+  };
   const [manualQuantity, setManualQuantity] = useState<string>(() =>
-    String(
-      (initialSym?.config?.lot1Size && initialSym.config.lot1Size > 0
-        ? initialSym.config.lot1Size
-        : initialSym?.minDealSize) || 0.01
-    )
+    String(computeDefaultAuthoritativeQty(initialSym))
   );
   const [manualLimitPrice, setManualLimitPrice] = useState<string>('');
   const [manualStopLoss, setManualStopLoss] = useState<string>('');
@@ -464,13 +493,14 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
     setTapTradeBar(null);
     lastTapRef.current = null;
     if (activeSymbol) {
-      const defaultQty =
-        activeSymbol.config?.lot1Size && activeSymbol.config.lot1Size > 0
-          ? activeSymbol.config.lot1Size
-          : activeSymbol.minDealSize || 0.01;
-      setManualQuantity(String(defaultQty));
+      setManualQuantity(String(computeDefaultAuthoritativeQty(activeSymbol)));
     }
-  }, [selectedEpic]);
+  }, [
+    selectedEpic,
+    activeSymbol?.diagnostics?.proposedQtyLeg1,
+    activeSymbol?.config?.lot1Size,
+    activeSymbol?.brokerSpecs?.marginFactorPct,
+  ]);
 
   useEffect(() => {
     if (!chartToast) return;
@@ -618,9 +648,9 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
       : 'SELL';
 
   const isAuto = activeSymbol.config.autoMode;
-  const m1 = activeSymbol.config.lot1MarginPct ?? 1;
-  const m2 = activeSymbol.config.lot2MarginPct ?? 1;
-  const totalMarginPct = Number((m1 + m2).toFixed(1));
+  const m1 = activeSymbol.config.lot1MarginPct ?? 0.5;
+  const m2 = activeSymbol.config.lot2MarginPct ?? 0.5;
+  const totalMarginPct = Number((m1 + m2).toFixed(2));
   const isFrozen = Boolean(activeSymbol.isFrozenSignal);
   const isQualified = Boolean(activeSymbol.isQualified);
 
@@ -633,10 +663,10 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
     p => p.orderStatus === 'WORKING' || (p.orderStatus !== 'FILLED' && p.lotType === 'PULLBACK_50')
   );
 
-  const autoOpenPos = symOpenPos.filter(p => p.origin !== 'MANUAL');
-  const manualOpenPos = symOpenPos.filter(p => p.origin === 'MANUAL');
-  const autoPendingOrders = symPendingOrders.filter(p => p.origin !== 'MANUAL');
-  const manualPendingOrders = symPendingOrders.filter(p => p.origin === 'MANUAL');
+  const autoOpenPos = symOpenPos.filter(p => p.origin === 'AUTO');
+  const manualOpenPos = symOpenPos.filter(p => p.origin === 'MANUAL' || p.origin === 'UNKNOWN');
+  const autoPendingOrders = symPendingOrders.filter(p => p.origin === 'AUTO');
+  const manualPendingOrders = symPendingOrders.filter(p => p.origin === 'MANUAL' || p.origin === 'UNKNOWN');
 
   const symUnrealizedPnl = symOpenPos.reduce((acc, p) => acc + (p.unrealizedPnl || 0), 0);
 
@@ -657,11 +687,11 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
       ? activeSymbol.buy2Limit
       : Number((displayBuy1 - 0.5 * bs).toFixed(4));
   const displayLongTp =
-    waveState?.direction === 'BUY' && waveState.leg1TargetTp > 0
-      ? waveState.leg1TargetTp
+    waveState?.direction === 'BUY' && (waveState.leg2TargetTp || waveState.leg1TargetTp)
+      ? (waveState.leg2TargetTp || waveState.leg1TargetTp)
       : activeSymbol.longTp > 0
       ? activeSymbol.longTp
-      : Number((displayBuy1 + 5 * bs).toFixed(4));
+      : Number((displayBuy2 + 5 * bs).toFixed(4));
 
   const displaySell1 =
     activeSymbol.sell1Stop > 0
@@ -672,11 +702,11 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
       ? activeSymbol.sell2Limit
       : Number((displaySell1 + 0.5 * bs).toFixed(4));
   const displayShortTp =
-    waveState?.direction === 'SELL' && waveState.leg1TargetTp > 0
-      ? waveState.leg1TargetTp
+    waveState?.direction === 'SELL' && (waveState.leg2TargetTp || waveState.leg1TargetTp)
+      ? (waveState.leg2TargetTp || waveState.leg1TargetTp)
       : activeSymbol.shortTp > 0
       ? activeSymbol.shortTp
-      : Number((displaySell1 - 5 * bs).toFixed(4));
+      : Number((displaySell2 - 5 * bs).toFixed(4));
 
   const activeRevStopLoss =
     activeDirection === 'BUY'
@@ -1895,16 +1925,34 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
     setDeployingEpic(`${sym.epic}-${dir}`);
     setOrderLifecycleState({ epic: sym.epic, direction: dir, stage: 'SUBMITTED' });
     try {
-      const confirms = await onDeployPackage(sym.epic, dir, sym.config.lot1MarginPct, sym.config.lot2MarginPct);
+      const confirms = await onDeployPackage(
+        sym.epic,
+        dir,
+        sym.config.lot1MarginPct,
+        sym.config.lot2MarginPct,
+        'CHART'
+      );
       if (Array.isArray(confirms) && confirms.length > 0) {
         const first = confirms[0];
-        const l1Accepted = first?.lot1?.status === 'ACCEPTED';
-        const l2Accepted = first?.lot2?.status === 'ACCEPTED';
+        const l1Status = first?.lot1?.lifecycleState || first?.lot1?.status;
+        const l2Status = first?.lot2?.lifecycleState || first?.lot2?.status;
+        const l1Confirmed =
+          l1Status === 'FILLED_CONFIRMED' ||
+          l1Status === 'WORKING_CONFIRMED' ||
+          l1Status === 'WORKING' ||
+          l1Status === 'ACCEPTED';
+        const l2Confirmed =
+          l2Status === 'FILLED_CONFIRMED' ||
+          l2Status === 'WORKING_CONFIRMED' ||
+          l2Status === 'WORKING' ||
+          l2Status === 'ACCEPTED';
         const resolvedStage =
-          l1Accepted && l2Accepted
+          l1Status === 'FILLED_CONFIRMED'
             ? 'FILLED'
-            : l1Accepted || l2Accepted
+            : l1Status === 'PARTIALLY_FILLED_CONFIRMED'
             ? 'PARTIAL'
+            : l1Confirmed || l2Confirmed
+            ? 'ACCEPTED'
             : 'REJECTED';
         setOrderLifecycleState({
           epic: sym.epic,
@@ -1912,7 +1960,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
           stage: resolvedStage,
           receipt: confirms,
         });
-        if (onExecutionConfirmed && (l1Accepted || l2Accepted)) {
+        if (onExecutionConfirmed && (l1Confirmed || l2Confirmed)) {
           onExecutionConfirmed(sym.epic, confirms);
         }
       } else {
@@ -1934,7 +1982,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
     setManualOrderDir(direction);
     setManualOrderType(orderType);
     if (!manualQuantity || parseFloat(manualQuantity) <= 0) {
-      setManualQuantity(String(activeSymbol.minDealSize || activeSymbol.config.lot1Size || 0.01));
+      setManualQuantity(String(computeDefaultAuthoritativeQty(activeSymbol)));
     }
     const decimals = activeSymbol.tick < 0.01 ? 4 : activeSymbol.tick < 0.1 ? 2 : 1;
     const bid = activeSymbol.bid || activeSymbol.cmp;
@@ -2347,9 +2395,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
     setManualLimitPrice(exactClickedPrice.toFixed(decimals));
     setManualStopLoss(defaultSl.toFixed(decimals));
     setManualTakeProfit('');
-    if (!manualQuantity || parseFloat(manualQuantity) <= 0) {
-      setManualQuantity(String(activeSymbol.minDealSize || activeSymbol.config.lot1Size || 0.01));
-    }
+    setManualQuantity(String(computeDefaultAuthoritativeQty(activeSymbol)));
     setManualOrderFeedback(null);
     setTapTradeBar(null);
     setContextMenu({
@@ -2714,11 +2760,13 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
     tagClass: 'bg-slate-800 text-slate-300 border-slate-700',
   };
 
-  // Live Risk, Reward, Spread Cost, Margin & Validation Preview using Capital.com Contract Specs (§5, §6)
+  // Live Risk, Reward, Spread Cost, Margin & Validation Preview using Authoritative Capital.com Contract Specs (§5, §6)
+  // NEVER falls back to hardcoded margin percentages or fabricated leverage!
   const stagedRiskPreview = React.useMemo(() => {
     const specs = activeSymbol.brokerSpecs;
-    const lotSize = specs?.lotSize || 1;
-    const marginFactorPct = specs?.marginFactorPct || (specs?.effectiveLeverage ? 100 / specs.effectiveLeverage : 5);
+    const marginAvailable = Boolean(specs && specs.marginFactorPct > 0 && specs.lotSize > 0);
+    const lotSize = marginAvailable ? specs!.lotSize : 0;
+    const marginFactorPct = marginAvailable ? specs!.marginFactorPct : 0;
     const minLot = specs?.minDealSize || activeSymbol.minDealSize || 0.01;
     const maxLot = specs?.maxDealSize || activeSymbol.maxDealSize || 10000;
     const step = specs?.minSizeIncrement || activeSymbol.dealSizeIncrement || 0.01;
@@ -2738,25 +2786,30 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
 
     const slDistPts = slPx ? Math.abs(entryPx - slPx) : 0;
     const slDistBricks = slPx && bs > 0 ? slDistPts / bs : 0;
-    const estLossUsd = slPx && qty > 0 ? Number((slDistPts * qty * lotSize).toFixed(2)) : null;
+    const estLossUsd = slPx && qty > 0 && lotSize > 0 ? Number((slDistPts * qty * lotSize).toFixed(2)) : null;
 
     const tpDistPts = tpPx ? Math.abs(tpPx - entryPx) : 0;
     const tpDistBricks = tpPx && bs > 0 ? tpDistPts / bs : 0;
-    const estProfitUsd = tpPx && qty > 0 ? Number((tpDistPts * qty * lotSize).toFixed(2)) : null;
+    const estProfitUsd = tpPx && qty > 0 && lotSize > 0 ? Number((tpDistPts * qty * lotSize).toFixed(2)) : null;
 
     const rrRatio =
       estLossUsd && estLossUsd > 0 && estProfitUsd && estProfitUsd > 0
         ? Number((estProfitUsd / estLossUsd).toFixed(2))
         : null;
 
-    const spreadCostUsd = qty > 0 ? Number((spreadPts * qty * lotSize).toFixed(2)) : 0;
-    const notionalValueUsd = qty > 0 && entryPx > 0 ? Number((qty * entryPx * lotSize).toFixed(2)) : 0;
-    const requiredMarginUsd = Number((notionalValueUsd * (marginFactorPct / 100)).toFixed(2));
+    const spreadCostUsd = qty > 0 && lotSize > 0 ? Number((spreadPts * qty * lotSize).toFixed(2)) : 0;
+    const notionalValueUsd =
+      marginAvailable && qty > 0 && entryPx > 0 ? Number((qty * entryPx * lotSize).toFixed(2)) : 0;
+    const requiredMarginUsd = marginAvailable
+      ? Number((notionalValueUsd * (marginFactorPct / 100)).toFixed(2))
+      : 0;
     const availableMarginUsd = primaryAccount?.availableMargin ?? 0;
 
     // Validate client-side rules matching backend rules
     let validationError: string | null = null;
-    if (!qty || qty <= 0) {
+    if (!marginAvailable) {
+      validationError = `Authoritative Capital.com margin specification unavailable for ${activeSymbol.epic} — order blocked.`;
+    } else if (!qty || qty <= 0) {
       validationError = `Enter a valid quantity between ${minLot} and ${maxLot}`;
     } else if (qty < minLot - 1e-7) {
       validationError = `Quantity ${qty} is below minimum deal size ${minLot} for ${activeSymbol.epic}`;
@@ -2802,6 +2855,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
       qty,
       lotSize,
       marginFactorPct,
+      marginAvailable,
       entryPx,
       slPx,
       tpPx,
@@ -3382,8 +3436,13 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-800/80 text-[11px] tabular-nums">
               <div className="flex flex-wrap items-center gap-3 text-slate-300">
                 <span>
-                  Margin: <strong className="text-amber-300">${stagedRiskPreview.requiredMarginUsd.toFixed(2)}</strong> / $
-                  {stagedRiskPreview.availableMarginUsd.toFixed(2)}
+                  Margin (Calc):{' '}
+                  <strong className="text-amber-300">
+                    {stagedRiskPreview.marginAvailable
+                      ? `$${stagedRiskPreview.requiredMarginUsd.toFixed(2)} (${stagedRiskPreview.marginFactorPct}%)`
+                      : 'UNAVAILABLE'}
+                  </strong>{' '}
+                  / ${stagedRiskPreview.availableMarginUsd.toFixed(2)}
                 </span>
                 <span>
                   SL Risk:{' '}
@@ -3931,8 +3990,12 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
 
                     <div className="flex items-center justify-between px-2.5 py-1.5 rounded bg-[#050811] border border-slate-800/90 text-[11px] text-slate-300 tabular-nums">
                       <span>
-                        Est. Margin:{' '}
-                        <strong className="text-white">${stagedRiskPreview.requiredMarginUsd.toFixed(2)}</strong>
+                        Calc. Margin:{' '}
+                        <strong className="text-white">
+                          {stagedRiskPreview.marginAvailable
+                            ? `$${stagedRiskPreview.requiredMarginUsd.toFixed(2)} (${stagedRiskPreview.marginFactorPct}%)`
+                            : 'UNAVAILABLE'}
+                        </strong>
                       </span>
                       <span>
                         Avail:{' '}
@@ -3962,6 +4025,32 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                     )}
 
                     <div className="space-y-1.5 pt-0.5">
+                      {isQualified && !hasActivePos && !isFrozen && (
+                        <button
+                          type="button"
+                          disabled={deployingEpic !== null || emergencyStop}
+                          onClick={() => {
+                            setContextMenu(null);
+                            void handleDeploy(activeSymbol, isBullTrend ? 'BUY' : 'SELL');
+                          }}
+                          className={`w-full text-left px-3 py-2 rounded-lg font-extrabold flex items-center justify-between transition tabular-nums disabled:opacity-40 ${
+                            isBullTrend
+                              ? 'bg-emerald-500/25 hover:bg-emerald-500/40 border border-emerald-400/70 text-emerald-200'
+                              : 'bg-rose-500/25 hover:bg-rose-500/40 border border-rose-400/70 text-rose-200'
+                          }`}
+                        >
+                          <span>
+                            {isBullTrend
+                              ? `DEPLOY 2-LEG LONG (${totalMarginPct}%)`
+                              : `DEPLOY 2-LEG SHORT (${totalMarginPct}%)`}
+                          </span>
+                          <span className="text-[10px]">
+                            {activeSymbol.diagnostics?.proposedQtyLeg1 || activeSymbol.config.lot1Size || 0} +{' '}
+                            {activeSymbol.diagnostics?.proposedQtyLeg2 || activeSymbol.config.lot2Size || 0} Lots
+                          </span>
+                        </button>
+                      )}
+
                       <button
                         type="button"
                         disabled={submittingManualOrder || emergencyStop}
@@ -4738,11 +4827,11 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                       {isBullTrend ? (
                         <>
                           <div className="bg-[#070b14] px-2 py-1.5 rounded border border-slate-800/80 flex items-center justify-between gap-1">
-                            <span className="text-slate-300 whitespace-nowrap">BUY 1:</span>
+                            <span className="text-slate-300 whitespace-nowrap">BUY 1 (NO TP):</span>
                             <strong className="text-emerald-400 whitespace-nowrap">${fmtPrice(displayBuy1, activeSymbol.tick)}</strong>
                           </div>
                           <div className="bg-[#070b14] px-2 py-1.5 rounded border border-slate-800/80 flex items-center justify-between gap-1">
-                            <span className="text-slate-300 whitespace-nowrap">BUY 2:</span>
+                            <span className="text-slate-300 whitespace-nowrap">BUY 2 (50%):</span>
                             <strong className="text-cyan-300 whitespace-nowrap">${fmtPrice(displayBuy2, activeSymbol.tick)}</strong>
                           </div>
                           <div className="bg-[#070b14] px-2 py-1.5 rounded border border-slate-800/80 flex items-center justify-between gap-1">
@@ -4750,18 +4839,18 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                             <strong className="text-rose-400 whitespace-nowrap">${fmtPrice(activeRevStopLoss, activeSymbol.tick)}</strong>
                           </div>
                           <div className="bg-[#070b14] px-2 py-1.5 rounded border border-slate-800/80 flex items-center justify-between gap-1">
-                            <span className="text-slate-300 whitespace-nowrap">TARGET TP:</span>
+                            <span className="text-slate-300 whitespace-nowrap">BUY 2 TP (5B):</span>
                             <strong className="text-amber-300 whitespace-nowrap">${fmtPrice(displayLongTp, activeSymbol.tick)}</strong>
                           </div>
                         </>
                       ) : (
                         <>
                           <div className="bg-[#070b14] px-2 py-1.5 rounded border border-slate-800/80 flex items-center justify-between gap-1">
-                            <span className="text-slate-300 whitespace-nowrap">SELL 1:</span>
+                            <span className="text-slate-300 whitespace-nowrap">SELL 1 (NO TP):</span>
                             <strong className="text-rose-400 whitespace-nowrap">${fmtPrice(displaySell1, activeSymbol.tick)}</strong>
                           </div>
                           <div className="bg-[#070b14] px-2 py-1.5 rounded border border-slate-800/80 flex items-center justify-between gap-1">
-                            <span className="text-slate-300 whitespace-nowrap">SELL 2:</span>
+                            <span className="text-slate-300 whitespace-nowrap">SELL 2 (50%):</span>
                             <strong className="text-cyan-300 whitespace-nowrap">${fmtPrice(displaySell2, activeSymbol.tick)}</strong>
                           </div>
                           <div className="bg-[#070b14] px-2 py-1.5 rounded border border-slate-800/80 flex items-center justify-between gap-1">
@@ -4769,7 +4858,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                             <strong className="text-rose-400 whitespace-nowrap">${fmtPrice(activeRevStopLoss, activeSymbol.tick)}</strong>
                           </div>
                           <div className="bg-[#070b14] px-2 py-1.5 rounded border border-slate-800/80 flex items-center justify-between gap-1">
-                            <span className="text-slate-300 whitespace-nowrap">TARGET TP:</span>
+                            <span className="text-slate-300 whitespace-nowrap">SELL 2 TP (5B):</span>
                             <strong className="text-amber-300 whitespace-nowrap">${fmtPrice(displayShortTp, activeSymbol.tick)}</strong>
                           </div>
                         </>
@@ -4823,7 +4912,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                       >
                         <Percent className="w-3 h-3 text-emerald-400 shrink-0" />
                         <span>
-                          Margin: {m1}%+{m2}% ({totalMarginPct}%)
+                          Margin: {m1}%+{m2}% ({totalMarginPct}% · Cap ${activeSymbol.diagnostics?.maxMarginAllocationUsd ?? portfolios[0]?.maxMarginAllocationUsd ?? 100})
                         </span>
                       </button>
 
@@ -4842,8 +4931,8 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                         <div className="flex items-center gap-1">
                           <input
                             type="number"
-                            step="0.5"
-                            min="0.5"
+                            step="0.1"
+                            min="0.1"
                             max="50"
                             value={tempMargin1}
                             onChange={e => setTempMargin1(e.target.value)}
@@ -4852,8 +4941,8 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                           <span className="text-slate-400">+</span>
                           <input
                             type="number"
-                            step="0.5"
-                            min="0.5"
+                            step="0.1"
+                            min="0.1"
                             max="50"
                             value={tempMargin2}
                             onChange={e => setTempMargin2(e.target.value)}
@@ -4863,8 +4952,8 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                             type="button"
                             onClick={() => {
                               onUpdateSymbolConfig(activeSymbol.epic, {
-                                lot1MarginPct: Math.max(0.5, parseFloat(tempMargin1) || 1),
-                                lot2MarginPct: Math.max(0.5, parseFloat(tempMargin2) || 1),
+                                lot1MarginPct: Math.max(0.1, parseFloat(tempMargin1) || 0.5),
+                                lot2MarginPct: Math.max(0.1, parseFloat(tempMargin2) || 0.5),
                               });
                               setEditingMarginEpic(null);
                             }}

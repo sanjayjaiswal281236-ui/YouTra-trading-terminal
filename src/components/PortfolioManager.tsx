@@ -42,9 +42,10 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
     balance: 0,
     equity: 0,
     availableMargin: 0,
-    riskMode: 'percent_risk',
+    riskMode: 'percent_capital',
     riskPercent: 1.0,
-    leverage: 20,
+    maxMarginAllocationUsd: 100,
+    leverage: 0,
     symbols: [...ALL_EPICS],
   });
 
@@ -176,9 +177,10 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
                 balance: 0,
                 equity: 0,
                 availableMargin: 0,
-                riskMode: 'percent_risk',
+                riskMode: 'percent_capital',
                 riskPercent: 1.0,
-                leverage: 20,
+                maxMarginAllocationUsd: 100,
+                leverage: 0,
                 symbols: [...ALL_EPICS],
               });
               setAuthResult(null);
@@ -270,9 +272,9 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
                   </div>
                 </div>
                 <div>
-                  <div className="text-[10px] text-slate-400">Risk / Leverage</div>
+                  <div className="text-[10px] text-slate-400">Allocation % / Max Cap</div>
                   <div className="text-sm font-bold text-emerald-400 tabular-nums">
-                    {acct.riskPercent}% · {acct.leverage}x
+                    {acct.riskPercent}% · Max ${(acct.maxMarginAllocationUsd ?? 100).toLocaleString('en-US', { minimumFractionDigits: 0 })}
                   </div>
                 </div>
               </div>
@@ -367,21 +369,38 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
                 Your Capital.com login email, password, and API key are encrypted and kept strictly on the server — they are never transmitted back to or stored in your browser.
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-3 gap-3">
                 <div>
-                  <label className="block text-slate-400 mb-1">Risk per Trade (% of Equity)</label>
+                  <label className="block text-slate-400 mb-1">Margin Allocation (%)</label>
                   <input
                     type="number"
                     step="0.1"
                     min="0.1"
-                    max="5.0"
+                    max="25.0"
                     value={editingAccount.riskPercent}
                     onChange={e => setEditingAccount({ ...editingAccount, riskPercent: parseFloat(e.target.value) || 1.0 })}
                     className="w-full bg-[#070a12] border border-slate-800 rounded-lg px-3 py-2 text-emerald-400 font-mono font-bold"
                   />
                 </div>
                 <div>
-                  <label className="block text-slate-400 mb-1">Default Display Leverage</label>
+                  <label className="block text-slate-400 mb-1">Max Margin Cap (USD)</label>
+                  <input
+                    type="number"
+                    step="10"
+                    min="1"
+                    max="100000"
+                    value={editingAccount.maxMarginAllocationUsd ?? 100}
+                    onChange={e =>
+                      setEditingAccount({
+                        ...editingAccount,
+                        maxMarginAllocationUsd: Math.max(1, parseFloat(e.target.value) || 100),
+                      })
+                    }
+                    className="w-full bg-[#070a12] border border-slate-800 rounded-lg px-3 py-2 text-cyan-400 font-mono font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-400 mb-1">Display Leverage</label>
                   <select
                     value={editingAccount.leverage}
                     onChange={e => setEditingAccount({ ...editingAccount, leverage: Number(e.target.value) })}

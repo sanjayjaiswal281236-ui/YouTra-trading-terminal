@@ -44,7 +44,8 @@ interface OverviewDashboardProps {
     epic: SymbolEpic,
     direction: 'BUY' | 'SELL',
     lot1MarginPct?: number,
-    lot2MarginPct?: number
+    lot2MarginPct?: number,
+    initiationMode?: 'MANUAL' | 'CHART'
   ) => Promise<any>;
   onClosePosition: (id: string) => Promise<void>;
   onToggleGlobalPause?: (paused: boolean) => Promise<void>;
@@ -163,8 +164,8 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
   const [expandedCardEpic, setExpandedCardEpic] = useState<SymbolEpic | null>(null);
   const [deployingKey, setDeployingKey] = useState<string | null>(null);
   const [editingMarginEpic, setEditingMarginEpic] = useState<SymbolEpic | null>(null);
-  const [tempM1, setTempM1] = useState<string>('1');
-  const [tempM2, setTempM2] = useState<string>('1');
+  const [tempM1, setTempM1] = useState<string>('0.5');
+  const [tempM2, setTempM2] = useState<string>('0.5');
 
   // Track recently executed instrument card to animate card & show execution notification
   const [recentExecution, setRecentExecution] = useState<{
@@ -212,20 +213,41 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
     const first = receipt[0];
     const l1 = first.lot1 || {};
     const l2 = first.lot2 || {};
+    const l1Filled = l1.lifecycleState === 'FILLED_CONFIRMED' || l1.status === 'FILLED_CONFIRMED';
+    const l1Working =
+      l1.lifecycleState === 'WORKING_CONFIRMED' ||
+      l1.status === 'WORKING_CONFIRMED' ||
+      l1.status === 'WORKING' ||
+      l1.status === 'ACCEPTED';
+    const l2Working =
+      l2.lifecycleState === 'WORKING_CONFIRMED' ||
+      l2.status === 'WORKING_CONFIRMED' ||
+      l2.status === 'WORKING' ||
+      l2.status === 'ACCEPTED';
+    const l2Standby =
+      l2.status === 'STANDBY_AFTER_LEG1' ||
+      l2.lifecycleState === 'STANDBY_AWAITING_LEG1_FILL';
+
     const statusLabel =
-      l1.status === 'ACCEPTED' && l2.status === 'ACCEPTED'
-        ? 'ORDER FILLED (LOT 1) & ACCEPTED (LOT 2)'
-        : l1.status === 'ACCEPTED'
-        ? 'ORDER FILLED (LOT 1)'
-        : l2.status === 'ACCEPTED'
-        ? 'ORDER ACCEPTED (LOT 2 LIMIT)'
+      l1Filled && l2Working
+        ? 'LOT 1 FILLED (CONFIRMED) & LOT 2 WORKING'
+        : l1Filled && l2Standby
+        ? 'LOT 1 FILLED (CONFIRMED) · LOT 2 STANDBY'
+        : l1Working && l2Standby
+        ? 'WORKING LIMIT CONFIRMED (LOT 1) · LOT 2 STANDBY AWAITING L1 FILL'
+        : l1Filled
+        ? 'ORDER FILLED (LOT 1 CONFIRMED)'
+        : l1Working
+        ? 'WORKING ORDER CONFIRMED (LOT 1)'
+        : l2Working
+        ? 'WORKING ORDER CONFIRMED (LOT 2 LIMIT)'
         : 'ORDER REJECTED';
 
     setRecentExecution({
       epic,
       direction: first.direction || 'BUY',
       price: Number(l1.entry || l2.entry || symbols[epic]?.cmp || 0),
-      quantity: Number(((l1.size || 0) + (l2.size || 0)).toFixed(3)),
+      quantity: Number(((l1.size || 0) + (l2Working ? (l2.size || 0) : 0)).toFixed(3)),
       status: statusLabel,
       dealId: l1.dealId || l2.dealId,
       timestamp: new Date().toLocaleTimeString(),
@@ -236,7 +258,13 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
     if (sym.activeSide !== null || sym.isFrozenSignal) return;
     setDeployingKey(`${sym.epic}-${dir}`);
     try {
-      const confirms = await onDeployPackage(sym.epic, dir, sym.config.lot1MarginPct, sym.config.lot2MarginPct);
+      const confirms = await onDeployPackage(
+        sym.epic,
+        dir,
+        sym.config.lot1MarginPct,
+        sym.config.lot2MarginPct,
+        'MANUAL'
+      );
       if (Array.isArray(confirms) && confirms.length > 0) {
         handleTriggerExecutionToast(sym.epic, confirms);
       }
@@ -512,9 +540,9 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
             const symPendingOrders = pendingOrders.filter(p => p.epic === epic);
             const symUnrealizedPnl = symOpenPositions.reduce((s, p) => s + (p.unrealizedPnl || 0), 0);
 
-            const m1 = sym.config.lot1MarginPct ?? 1;
-            const m2 = sym.config.lot2MarginPct ?? 1;
-            const totalMarginPct = Number((m1 + m2).toFixed(1));
+            const m1 = sym.config.lot1MarginPct ?? 0.5;
+            const m2 = sym.config.lot2MarginPct ?? 0.5;
+            const totalMarginPct = Number((m1 + m2).toFixed(2));
             const sizes = getDisplaySizes(sym);
             const miniBricks = getMiniBricks(sym);
 
@@ -697,13 +725,13 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                     {isBull ? (
                       <>
                         <div>
-                          <div className="text-[9px] text-slate-400 uppercase">BUY 1</div>
+                          <div className="text-[9px] text-slate-400 uppercase">BUY 1 (NO TP)</div>
                           <div className="text-xs font-extrabold text-emerald-400 mt-0.5 tabular-nums truncate">
                             ${fmtPrice(sym.buy1Stop || sym.cmp + sym.brickSize, sym.tick)}
                           </div>
                         </div>
                         <div>
-                          <div className="text-[9px] text-slate-400 uppercase">BUY 2</div>
+                          <div className="text-[9px] text-slate-400 uppercase">BUY 2 (50%)</div>
                           <div className="text-xs font-extrabold text-cyan-400 mt-0.5 tabular-nums truncate">
                             ${fmtPrice(sym.buy2Limit || sym.cmp - sym.brickSize * 0.5, sym.tick)}
                           </div>
@@ -715,22 +743,22 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                           </div>
                         </div>
                         <div>
-                          <div className="text-[9px] text-slate-400 uppercase">TARGET TP</div>
+                          <div className="text-[9px] text-slate-400 uppercase">BUY 2 TP (5B)</div>
                           <div className="text-xs font-extrabold text-amber-400 mt-0.5 tabular-nums truncate">
-                            ${fmtPrice(sym.longTp || sym.cmp + sym.brickSize * 5, sym.tick)}
+                            ${fmtPrice(sym.longTp || (sym.buy2Limit || sym.cmp - sym.brickSize * 0.5) + sym.brickSize * 5, sym.tick)}
                           </div>
                         </div>
                       </>
                     ) : (
                       <>
                         <div>
-                          <div className="text-[9px] text-slate-400 uppercase">SELL 1</div>
+                          <div className="text-[9px] text-slate-400 uppercase">SELL 1 (NO TP)</div>
                           <div className="text-xs font-extrabold text-rose-400 mt-0.5 tabular-nums truncate">
                             ${fmtPrice(sym.sell1Stop || sym.cmp - sym.brickSize, sym.tick)}
                           </div>
                         </div>
                         <div>
-                          <div className="text-[9px] text-slate-400 uppercase">SELL 2</div>
+                          <div className="text-[9px] text-slate-400 uppercase">SELL 2 (50%)</div>
                           <div className="text-xs font-extrabold text-cyan-400 mt-0.5 tabular-nums truncate">
                             ${fmtPrice(sym.sell2Limit || sym.cmp + sym.brickSize * 0.5, sym.tick)}
                           </div>
@@ -742,9 +770,9 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                           </div>
                         </div>
                         <div>
-                          <div className="text-[9px] text-slate-400 uppercase">TARGET TP</div>
+                          <div className="text-[9px] text-slate-400 uppercase">SELL 2 TP (5B)</div>
                           <div className="text-xs font-extrabold text-amber-400 mt-0.5 tabular-nums truncate">
-                            ${fmtPrice(sym.shortTp || sym.cmp - sym.brickSize * 5, sym.tick)}
+                            ${fmtPrice(sym.shortTp || (sym.sell2Limit || sym.cmp + sym.brickSize * 0.5) - sym.brickSize * 5, sym.tick)}
                           </div>
                         </div>
                       </>
@@ -798,7 +826,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                   >
                     <Percent className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                     <span>
-                      Margin: {m1}% + {m2}% ({totalMarginPct}%)
+                      Margin: {m1}% + {m2}% ({totalMarginPct}% · Cap ${sym.diagnostics?.maxMarginAllocationUsd ?? primaryAccount?.maxMarginAllocationUsd ?? 100})
                     </span>
                     <Sliders className="w-3 h-3 text-slate-400 shrink-0" />
                   </button>
@@ -822,8 +850,8 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                     <span className="text-[10px] text-slate-400">Margin %:</span>
                     <input
                       type="number"
-                      step="0.5"
-                      min="0.5"
+                      step="0.1"
+                      min="0.1"
                       max="50"
                       value={tempM1}
                       onChange={e => setTempM1(e.target.value)}
@@ -832,8 +860,8 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                     <span className="text-slate-500">+</span>
                     <input
                       type="number"
-                      step="0.5"
-                      min="0.5"
+                      step="0.1"
+                      min="0.1"
                       max="50"
                       value={tempM2}
                       onChange={e => setTempM2(e.target.value)}
@@ -843,8 +871,8 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                       type="button"
                       onClick={() => {
                         onUpdateSymbolConfig(epic, {
-                          lot1MarginPct: Math.max(0.5, parseFloat(tempM1) || 1),
-                          lot2MarginPct: Math.max(0.5, parseFloat(tempM2) || 1),
+                          lot1MarginPct: Math.max(0.1, parseFloat(tempM1) || 0.5),
+                          lot2MarginPct: Math.max(0.1, parseFloat(tempM2) || 0.5),
                         });
                         setEditingMarginEpic(null);
                       }}

@@ -872,8 +872,8 @@ async function runDuplicateOrderPreventionTests() {
     if (cfg.redExit !== 1 || cfg.greenCover !== 1) {
       throw new Error(`FAIL: ${ep} must have redExit=1 and greenCover=1, got redExit=${cfg.redExit}, greenCover=${cfg.greenCover}`);
     }
-    if (cfg.lot1MarginPct !== 5 || cfg.lot2MarginPct !== 5) {
-      throw new Error(`FAIL: ${ep} must have lot1MarginPct=5 and lot2MarginPct=5, got ${cfg.lot1MarginPct}/${cfg.lot2MarginPct}`);
+    if (cfg.lot1MarginPct !== 0.5 || cfg.lot2MarginPct !== 0.5) {
+      throw new Error(`FAIL: ${ep} must have lot1MarginPct=0.5 and lot2MarginPct=0.5 (1% total), got ${cfg.lot1MarginPct}/${cfg.lot2MarginPct}`);
     }
   }
   if (symbolsState.ETHUSD.config.atrDiv !== 10) {
@@ -882,7 +882,7 @@ async function runDuplicateOrderPreventionTests() {
   if (symbolsState.US100.config.entryMode !== 'first_crossover') {
     throw new Error(`FAIL: US100 entryMode must be 'first_crossover', got ${symbolsState.US100.config.entryMode}`);
   }
-  console.log('  Verified all 5 instruments: redExit=1, greenCover=1, lot1MarginPct=5, lot2MarginPct=5, ETHUSD.atrDiv=10, US100.entryMode=first_crossover');
+  console.log('  Verified all 5 instruments: redExit=1, greenCover=1, lot1MarginPct=0.5, lot2MarginPct=0.5 (1% total), ETHUSD.atrDiv=10, US100.entryMode=first_crossover');
 
   // Requirement 5.2: Reversal exit after 1 confirmed opposite brick AND 2-brick protective stop distance
   const symGold = symbolsState.XAUUSD;
@@ -1386,8 +1386,8 @@ async function runDuplicateOrderPreventionTests() {
   console.log('  Autonomous Leg 2 size capped to maxDealSize:', capturedLeg2Body.size, 'with stopLevel:', capturedLeg2Body.stopLevel);
 
   // Restore approved margin pcts and strict fail-closed state immediately
-  symAuto.config.lot1MarginPct = 5;
-  symAuto.config.lot2MarginPct = 5;
+  symAuto.config.lot1MarginPct = 0.5;
+  symAuto.config.lot2MarginPct = 0.5;
   symAuto.config.autoMode = false;
   wsAuto.waveId = null;
   wsAuto.state = 'WAITING_FOR_SIGNAL';

@@ -50,7 +50,13 @@ export interface SetupStatusPayload {
   credentialSource: 'firestore_encrypted_vault' | 'environment' | 'not_configured' | 'locked_unavailable';
   brokerConnected: boolean;
   backendEngineRunning: boolean;
+  manualTradingEnabled?: boolean;
+  autoTradingEnabled?: boolean;
+  workerEnabled?: boolean;
   globalPaused: boolean;
+  emergencyStop?: boolean;
+  durableTradingStateHydrated?: boolean;
+  durableTradingStateHydrationError?: string | null;
   terminalLoginActive: boolean;
   terminalSessionExpiresAt: string | null;
   sessionTtlMinutes: number;
@@ -68,6 +74,14 @@ export interface SetupStatusPayload {
     total: number;
     manualCount: number;
     allManual: boolean;
+  };
+  workerLease?: {
+    workerId: string;
+    isLeader: boolean;
+    fencingToken: number;
+    expiresAtMs: number;
+    currentLeader: string;
+    timeRemainingMs: number;
   };
 }
 
@@ -1009,12 +1023,23 @@ export const ConnectionStatusDashboard: React.FC<ConnectionStatusDashboardProps>
     },
     {
       label: 'Backend Engine',
-      value: setupStatus?.backendEngineRunning
+      value: setupStatus?.emergencyStop
+        ? 'Halted (Emergency Stop)'
+        : setupStatus?.workerEnabled === false
+        ? 'Stopped (Worker Disabled)'
+        : !setupStatus?.workerLease?.isLeader
+        ? 'Standby (No Active Lease)'
+        : setupStatus?.backendEngineRunning
         ? setupStatus.globalPaused
-          ? 'Running (Paused)'
-          : 'Running'
+          ? 'Running (AUTO Paused)'
+          : 'Running (Leader Active)'
         : 'Stopped',
-      ok: Boolean(setupStatus?.backendEngineRunning),
+      ok: Boolean(
+        setupStatus?.backendEngineRunning &&
+          setupStatus?.workerEnabled !== false &&
+          setupStatus?.workerLease?.isLeader &&
+          !setupStatus?.emergencyStop
+      ),
       icon: <Server className="w-4 h-4" />,
     },
     {

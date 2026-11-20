@@ -1,9 +1,10 @@
 {
   "globalPaused": true,
   "botRunning": false,
-  "emergencyStop": false,
+  "emergencyStop": true,
   "activeTabState": "terminal",
   "selectedEpicState": "BTCUSD",
+  "maxMarginAllocationUsd": 100,
   "portfolios": [
     {
       "id": "live-sanjay-1",
@@ -19,7 +20,8 @@
       "connected": true,
       "riskMode": "percent_capital",
       "riskPercent": 1,
-      "leverage": 500,
+      "maxMarginAllocationUsd": 100,
+      "leverage": 0,
       "symbols": [
         "XAUUSD",
         "US100",
@@ -319,7 +321,8 @@
   "observedManualDealIds": {
     "00000000-735c-a954-02c5-e63e000154c4": {
       "brokerEpic": "US30",
-      "firstSeenAt": "2026-11-13T20:24:54.080Z"
+      "firstSeenAt": "2026-11-13T20:24:54.080Z",
+      "provenance": "LEGACY_UNVERIFIED"
     }
   },
   "manualExternalPositions": [],
@@ -349,10 +352,10 @@
       "useSupertrend": true,
       "exitOnSupertrendFlip": false,
       "autoMode": false,
-      "lot1MarginPct": 5,
-      "lot2MarginPct": 5,
-      "lot1Size": 0.23,
-      "lot2Size": 0.23
+      "lot1MarginPct": 0.5,
+      "lot2MarginPct": 0.5,
+      "lot1Size": 0,
+      "lot2Size": 0
     },
     "US100": {
       "atrLen": 5,
@@ -368,10 +371,10 @@
       "useSupertrend": true,
       "exitOnSupertrendFlip": false,
       "autoMode": false,
-      "lot1MarginPct": 5,
-      "lot2MarginPct": 5,
-      "lot1Size": 0.032,
-      "lot2Size": 0.032
+      "lot1MarginPct": 0.5,
+      "lot2MarginPct": 0.5,
+      "lot1Size": 0,
+      "lot2Size": 0
     },
     "ETHUSD": {
       "atrLen": 5,
@@ -387,10 +390,10 @@
       "useSupertrend": true,
       "exitOnSupertrendFlip": false,
       "autoMode": false,
-      "lot1MarginPct": 5,
-      "lot2MarginPct": 5,
-      "lot1Size": 0.046,
-      "lot2Size": 0.046,
+      "lot1MarginPct": 0.5,
+      "lot2MarginPct": 0.5,
+      "lot1Size": 0,
+      "lot2Size": 0,
       "preset": "custom"
     },
     "BTCUSD": {
@@ -407,10 +410,10 @@
       "useSupertrend": true,
       "exitOnSupertrendFlip": false,
       "autoMode": false,
-      "lot1MarginPct": 5,
-      "lot2MarginPct": 5,
-      "lot1Size": 0.0013,
-      "lot2Size": 0.0013
+      "lot1MarginPct": 0.5,
+      "lot2MarginPct": 0.5,
+      "lot1Size": 0,
+      "lot2Size": 0
     },
     "USOIL": {
       "atrLen": 5,
@@ -426,10 +429,10 @@
       "useSupertrend": true,
       "exitOnSupertrendFlip": false,
       "autoMode": false,
-      "lot1MarginPct": 5,
-      "lot2MarginPct": 5,
-      "lot1Size": 5,
-      "lot2Size": 5
+      "lot1MarginPct": 0.5,
+      "lot2MarginPct": 0.5,
+      "lot1Size": 0,
+      "lot2Size": 0
     }
   },
   "renkoCheckpoints": {
@@ -2206,68 +2209,12 @@
   },
   "logs": [
     {
-      "id": "log-1794731436676-kfhg",
-      "timestamp": "8:30:36 AM",
-      "level": "WARN",
-      "account": "Wave-State",
-      "epic": "XAUUSD",
-      "message": "[WAVE_COMPLETED] Confirmed RED Reversal Renko Candle Closed (2R @ $0) | Final Exit Price: $3878.49. Reconciled & transitioned to WAITING_FOR_NEXT_SIGNAL."
-    },
-    {
-      "id": "log-1794651082301-7ohq",
-      "timestamp": "10:11:22 AM",
-      "level": "SUCCESS",
-      "account": "Sanjay Jaiswal (Live)",
-      "epic": "BTCUSD",
-      "message": "[MANUAL LIMIT ACCEPTED] BUY LIMIT 0.0013 Lots @ $66736.15 | SL: None | TP: None [Order ID: man-lmt-BTCUSD-1794651082300]"
-    },
-    {
-      "id": "log-1794651082295-q1n1",
-      "timestamp": "10:11:22 AM",
-      "level": "SUCCESS",
-      "account": "Sanjay Jaiswal (Live)",
-      "epic": "ETHUSD",
-      "message": "[MANUAL LIMIT ACCEPTED] BUY LIMIT 0.047 Lots @ $1898.22 | SL: None | TP: None [Order ID: man-lmt-ETHUSD-1794651082295]"
-    },
-    {
-      "id": "log-1794651082291-e7m6",
-      "timestamp": "10:11:22 AM",
-      "level": "SUCCESS",
-      "account": "Sanjay Jaiswal (Live)",
-      "epic": "US100",
-      "message": "[MANUAL LIMIT ACCEPTED] BUY LIMIT 0.032 Lots @ $27703 | SL: None | TP: None [Order ID: man-lmt-US100-1794651082291]"
-    },
-    {
-      "id": "log-1794651082283-yz8m",
-      "timestamp": "10:11:22 AM",
-      "level": "SUCCESS",
-      "account": "Sanjay Jaiswal (Live)",
-      "epic": "XAUUSD",
-      "message": "[MANUAL LIMIT ACCEPTED] BUY LIMIT 0.04 Lots @ $3869.98 | SL: None | TP: None [Order ID: man-lmt-XAUUSD-1794651082282]"
-    },
-    {
       "id": "log-1794649522348-upp7",
       "timestamp": "9:45:22 AM",
       "level": "INFO",
       "account": "Confirmed-Renko",
       "epic": "ETHUSD",
       "message": "+1 Confirmed GREEN Renko Candle Closed @ $1905.74 (Live CMP: $1907.36)"
-    },
-    {
-      "id": "log-1794601158926-diuo",
-      "timestamp": "8:19:18 PM",
-      "level": "WARN",
-      "account": "Sanjay Jaiswal (Live)",
-      "epic": "XAUUSD",
-      "message": "Cancelled pending order [MANUAL SELL · DealID: 00000000-735d-c4d8-02c5-e63e000154c4] @ $3926.52"
-    },
-    {
-      "id": "log-1794601124333-ayux",
-      "timestamp": "8:18:44 PM",
-      "level": "SUCCESS",
-      "account": "Sanjay Jaiswal (Live)",
-      "epic": "XAUUSD",
-      "message": "[MANUAL LIMIT ACCEPTED] SELL LIMIT 1 Lots @ Chart Price $3926.52 [Order ID: 00000000-735d-c4d8-02c5-e63e000154c4] (Independent Manual Order — Autonomous Wave Unchanged: WAITING_FOR_SIGNAL)"
     },
     {
       "id": "log-1794565168089-77hb",
@@ -2284,54 +2231,6 @@
       "account": "Confirmed-Renko",
       "epic": "ETHUSD",
       "message": "+1 Confirmed GREEN Renko Candle Closed @ $1945.64 (Live CMP: $1950.93)"
-    },
-    {
-      "id": "log-1794561015725-8qsl",
-      "timestamp": "9:10:15 AM",
-      "level": "SUCCESS",
-      "account": "Sanjay Jaiswal (Live)",
-      "epic": "XAUUSD",
-      "message": "[AUTO] LIVE BROKER CONFIRMED & FROZEN (GOLD BUY): Lot 1 (0.23 @ $3899.28)=ACCEPTED [Target TP: $4005.89] | Lot 2 Runner (0.23 @ $3889.84)=REJECTED [No TP] | Dynamic Exit: 1-Reversal Brick Close ($3871.96)"
-    },
-    {
-      "id": "log-1794561015404-9eu4",
-      "timestamp": "9:10:15 AM",
-      "level": "INFO",
-      "account": "Auto-Engine",
-      "epic": "XAUUSD",
-      "message": "[24x7 AUTO-DEPLOY] BUY signal qualified (2 bricks). Auto-deploying 2-lot package to Capital.com."
-    },
-    {
-      "id": "log-1794561010810-t6u0",
-      "timestamp": "9:10:10 AM",
-      "level": "WARN",
-      "account": "Sanjay Jaiswal (Live)",
-      "epic": "XAUUSD",
-      "message": "[AUTO] Capital.com Broker Response (GOLD BUY): Lot 1=REJECTED (RC_NOT_ENOUGH_MARGIN) | Lot 2=REJECTED (RC_NOT_ENOUGH_MARGIN)"
-    },
-    {
-      "id": "log-1794561010388-ro0w",
-      "timestamp": "9:10:10 AM",
-      "level": "INFO",
-      "account": "Auto-Engine",
-      "epic": "XAUUSD",
-      "message": "[24x7 AUTO-DEPLOY] BUY signal qualified (2 bricks). Auto-deploying 2-lot package to Capital.com."
-    },
-    {
-      "id": "log-1794561005771-ykt5",
-      "timestamp": "9:10:05 AM",
-      "level": "WARN",
-      "account": "Sanjay Jaiswal (Live)",
-      "epic": "XAUUSD",
-      "message": "[AUTO] Capital.com Broker Response (GOLD BUY): Lot 1=REJECTED (RC_NOT_ENOUGH_MARGIN) | Lot 2=REJECTED (RC_NOT_ENOUGH_MARGIN)"
-    },
-    {
-      "id": "log-1794561005324-q5kr",
-      "timestamp": "9:10:05 AM",
-      "level": "INFO",
-      "account": "Auto-Engine",
-      "epic": "XAUUSD",
-      "message": "[24x7 AUTO-DEPLOY] BUY signal qualified (2 bricks). Auto-deploying 2-lot package to Capital.com."
     },
     {
       "id": "log-1794556506246-7sw6",
@@ -2798,22 +2697,6 @@
       "message": "+14 Live GREEN Brick formed @ $69187.25 (CMP: $69127.75)"
     },
     {
-      "id": "log-1794553686055-5hkb",
-      "timestamp": "7:08:06 AM",
-      "level": "SUCCESS",
-      "account": "Sanjay Jaiswal (Live)",
-      "epic": "XAUUSD",
-      "message": "[AUTO] LIVE BROKER CONFIRMED & FROZEN (GOLD BUY): Lot 1 (0.23 @ $3898.99)=ACCEPTED [Target TP: $3986.51] | Lot 2 Runner (0.23 @ $3891.92)=ACCEPTED [No TP] | Dynamic Exit: 1-Reversal Brick Close ($3878.78)"
-    },
-    {
-      "id": "log-1794553685757-u6eg",
-      "timestamp": "7:08:05 AM",
-      "level": "INFO",
-      "account": "Auto-Engine",
-      "epic": "XAUUSD",
-      "message": "[24x7 AUTO-DEPLOY] BUY signal qualified (3 bricks). Auto-deploying 2-lot package to Capital.com."
-    },
-    {
       "id": "log-1794553330658-6zyi",
       "timestamp": "7:02:10 AM",
       "level": "INFO",
@@ -2836,14 +2719,6 @@
       "account": "Live-Feed",
       "epic": "ETHUSD",
       "message": "+2 Live GREEN Brick formed @ $1935.21 (CMP: $1938.05)"
-    },
-    {
-      "id": "log-1794552725695-44za",
-      "timestamp": "6:52:05 AM",
-      "level": "WARN",
-      "account": "Order-Guard",
-      "epic": "XAUUSD",
-      "message": "[1-REV EXIT HIT] 1 Red Reversal Candle Closed (1 Red Brick @ $3897.77) — Closed BUY package on broker @ CMP $3899.2 — All active positions & pending limit orders removed for XAUUSD."
     },
     {
       "id": "log-1794552005467-pffn",
@@ -2924,6 +2799,200 @@
       "account": "Live-Feed",
       "epic": "XAUUSD",
       "message": "+2 Live GREEN Brick formed @ $3914.3 (CMP: $3900.5)"
+    }
+  ],
+  "legacyUnverifiedLogsArchive": [
+    {
+      "id": "log-1794731436676-kfhg",
+      "timestamp": "8:30:36 AM",
+      "level": "WARN",
+      "account": "Wave-State",
+      "epic": "XAUUSD",
+      "message": "[WAVE_COMPLETED] Confirmed RED Reversal Renko Candle Closed (2R @ $0) | Final Exit Price: $3878.49. Reconciled & transitioned to WAITING_FOR_NEXT_SIGNAL.",
+      "provenance": "LEGACY_UNVERIFIED",
+      "brokerConfirmed": false,
+      "archivedAt": "2026-11-18T06:00:00.000Z",
+      "quarantineReason": "Legacy unverified wave-completion log without corroborated Capital.com LIVE account trade history"
+    },
+    {
+      "id": "log-1794651082301-7ohq",
+      "timestamp": "10:11:22 AM",
+      "level": "SUCCESS",
+      "account": "Sanjay Jaiswal (Live)",
+      "epic": "BTCUSD",
+      "message": "[MANUAL LIMIT ACCEPTED] BUY LIMIT 0.0013 Lots @ $66736.15 | SL: None | TP: None [Order ID: man-lmt-BTCUSD-1794651082300]",
+      "provenance": "SIMULATED_LOCAL",
+      "brokerConfirmed": false,
+      "archivedAt": "2026-11-18T06:00:00.000Z",
+      "quarantineReason": "Simulated manual-order preview (man-lmt-* synthetic ID) previously persisted to live logs"
+    },
+    {
+      "id": "log-1794651082295-q1n1",
+      "timestamp": "10:11:22 AM",
+      "level": "SUCCESS",
+      "account": "Sanjay Jaiswal (Live)",
+      "epic": "ETHUSD",
+      "message": "[MANUAL LIMIT ACCEPTED] BUY LIMIT 0.047 Lots @ $1898.22 | SL: None | TP: None [Order ID: man-lmt-ETHUSD-1794651082295]",
+      "provenance": "SIMULATED_LOCAL",
+      "brokerConfirmed": false,
+      "archivedAt": "2026-11-18T06:00:00.000Z",
+      "quarantineReason": "Simulated manual-order preview (man-lmt-* synthetic ID) previously persisted to live logs"
+    },
+    {
+      "id": "log-1794651082291-e7m6",
+      "timestamp": "10:11:22 AM",
+      "level": "SUCCESS",
+      "account": "Sanjay Jaiswal (Live)",
+      "epic": "US100",
+      "message": "[MANUAL LIMIT ACCEPTED] BUY LIMIT 0.032 Lots @ $27703 | SL: None | TP: None [Order ID: man-lmt-US100-1794651082291]",
+      "provenance": "SIMULATED_LOCAL",
+      "brokerConfirmed": false,
+      "archivedAt": "2026-11-18T06:00:00.000Z",
+      "quarantineReason": "Simulated manual-order preview (man-lmt-* synthetic ID) previously persisted to live logs"
+    },
+    {
+      "id": "log-1794651082283-yz8m",
+      "timestamp": "10:11:22 AM",
+      "level": "SUCCESS",
+      "account": "Sanjay Jaiswal (Live)",
+      "epic": "XAUUSD",
+      "message": "[MANUAL LIMIT ACCEPTED] BUY LIMIT 0.04 Lots @ $3869.98 | SL: None | TP: None [Order ID: man-lmt-XAUUSD-1794651082282]",
+      "provenance": "SIMULATED_LOCAL",
+      "brokerConfirmed": false,
+      "archivedAt": "2026-11-18T06:00:00.000Z",
+      "quarantineReason": "Simulated manual-order preview (man-lmt-* synthetic ID) previously persisted to live logs"
+    },
+    {
+      "id": "log-1794601158926-diuo",
+      "timestamp": "8:19:18 PM",
+      "level": "WARN",
+      "account": "Sanjay Jaiswal (Live)",
+      "epic": "XAUUSD",
+      "message": "Cancelled pending order [MANUAL SELL · DealID: 00000000-735d-c4d8-02c5-e63e000154c4] @ $3926.52",
+      "provenance": "LEGACY_UNVERIFIED",
+      "brokerConfirmed": false,
+      "archivedAt": "2026-11-18T06:00:00.000Z",
+      "quarantineReason": "Legacy manual order log without persisted Capital.com dealReference confirmation receipt"
+    },
+    {
+      "id": "log-1794601124333-ayux",
+      "timestamp": "8:18:44 PM",
+      "level": "SUCCESS",
+      "account": "Sanjay Jaiswal (Live)",
+      "epic": "XAUUSD",
+      "message": "[MANUAL LIMIT ACCEPTED] SELL LIMIT 1 Lots @ Chart Price $3926.52 [Order ID: 00000000-735d-c4d8-02c5-e63e000154c4] (Independent Manual Order — Autonomous Wave Unchanged: WAITING_FOR_SIGNAL)",
+      "provenance": "LEGACY_UNVERIFIED",
+      "brokerConfirmed": false,
+      "archivedAt": "2026-11-18T06:00:00.000Z",
+      "quarantineReason": "Legacy manual order log without persisted Capital.com dealReference confirmation receipt"
+    },
+    {
+      "id": "log-1794561015725-8qsl",
+      "timestamp": "9:10:15 AM",
+      "level": "SUCCESS",
+      "account": "Sanjay Jaiswal (Live)",
+      "epic": "XAUUSD",
+      "message": "[AUTO] LIVE BROKER CONFIRMED & FROZEN (GOLD BUY): Lot 1 (0.23 @ $3899.28)=ACCEPTED [Target TP: $4005.89] | Lot 2 Runner (0.23 @ $3889.84)=REJECTED [No TP] | Dynamic Exit: 1-Reversal Brick Close ($3871.96)",
+      "provenance": "LEGACY_UNVERIFIED",
+      "brokerConfirmed": false,
+      "archivedAt": "2026-11-18T06:00:00.000Z",
+      "quarantineReason": "Unverified legacy 09:10 XAUUSD AUTO execution claim not corroborated by Capital.com LIVE account"
+    },
+    {
+      "id": "log-1794561015404-9eu4",
+      "timestamp": "9:10:15 AM",
+      "level": "INFO",
+      "account": "Auto-Engine",
+      "epic": "XAUUSD",
+      "message": "[24x7 AUTO-DEPLOY] BUY signal qualified (2 bricks). Auto-deploying 2-lot package to Capital.com.",
+      "provenance": "LEGACY_UNVERIFIED",
+      "brokerConfirmed": false,
+      "archivedAt": "2026-11-18T06:00:00.000Z",
+      "quarantineReason": "Unverified legacy 09:10 XAUUSD AUTO deployment attempt not corroborated by Capital.com LIVE account"
+    },
+    {
+      "id": "log-1794561010810-t6u0",
+      "timestamp": "9:10:10 AM",
+      "level": "WARN",
+      "account": "Sanjay Jaiswal (Live)",
+      "epic": "XAUUSD",
+      "message": "[AUTO] Capital.com Broker Response (GOLD BUY): Lot 1=REJECTED (RC_NOT_ENOUGH_MARGIN) | Lot 2=REJECTED (RC_NOT_ENOUGH_MARGIN)",
+      "provenance": "LEGACY_UNVERIFIED",
+      "brokerConfirmed": false,
+      "archivedAt": "2026-11-18T06:00:00.000Z",
+      "quarantineReason": "Unverified legacy 09:10 XAUUSD AUTO deployment response log"
+    },
+    {
+      "id": "log-1794561010388-ro0w",
+      "timestamp": "9:10:10 AM",
+      "level": "INFO",
+      "account": "Auto-Engine",
+      "epic": "XAUUSD",
+      "message": "[24x7 AUTO-DEPLOY] BUY signal qualified (2 bricks). Auto-deploying 2-lot package to Capital.com.",
+      "provenance": "LEGACY_UNVERIFIED",
+      "brokerConfirmed": false,
+      "archivedAt": "2026-11-18T06:00:00.000Z",
+      "quarantineReason": "Unverified legacy 09:10 XAUUSD AUTO deployment attempt not corroborated by Capital.com LIVE account"
+    },
+    {
+      "id": "log-1794561005771-ykt5",
+      "timestamp": "9:10:05 AM",
+      "level": "WARN",
+      "account": "Sanjay Jaiswal (Live)",
+      "epic": "XAUUSD",
+      "message": "[AUTO] Capital.com Broker Response (GOLD BUY): Lot 1=REJECTED (RC_NOT_ENOUGH_MARGIN) | Lot 2=REJECTED (RC_NOT_ENOUGH_MARGIN)",
+      "provenance": "LEGACY_UNVERIFIED",
+      "brokerConfirmed": false,
+      "archivedAt": "2026-11-18T06:00:00.000Z",
+      "quarantineReason": "Unverified legacy 09:10 XAUUSD AUTO deployment response log"
+    },
+    {
+      "id": "log-1794561005324-q5kr",
+      "timestamp": "9:10:05 AM",
+      "level": "INFO",
+      "account": "Auto-Engine",
+      "epic": "XAUUSD",
+      "message": "[24x7 AUTO-DEPLOY] BUY signal qualified (2 bricks). Auto-deploying 2-lot package to Capital.com.",
+      "provenance": "LEGACY_UNVERIFIED",
+      "brokerConfirmed": false,
+      "archivedAt": "2026-11-18T06:00:00.000Z",
+      "quarantineReason": "Unverified legacy 09:10 XAUUSD AUTO deployment attempt not corroborated by Capital.com LIVE account"
+    },
+    {
+      "id": "log-1794553686055-5hkb",
+      "timestamp": "7:08:06 AM",
+      "level": "SUCCESS",
+      "account": "Sanjay Jaiswal (Live)",
+      "epic": "XAUUSD",
+      "message": "[AUTO] LIVE BROKER CONFIRMED & FROZEN (GOLD BUY): Lot 1 (0.23 @ $3898.99)=ACCEPTED [Target TP: $3986.51] | Lot 2 Runner (0.23 @ $3891.92)=ACCEPTED [No TP] | Dynamic Exit: 1-Reversal Brick Close ($3878.78)",
+      "provenance": "LEGACY_UNVERIFIED",
+      "brokerConfirmed": false,
+      "archivedAt": "2026-11-18T06:00:00.000Z",
+      "quarantineReason": "Unverified legacy 07:08 XAUUSD AUTO execution claim not corroborated by Capital.com LIVE account"
+    },
+    {
+      "id": "log-1794553685757-u6eg",
+      "timestamp": "7:08:05 AM",
+      "level": "INFO",
+      "account": "Auto-Engine",
+      "epic": "XAUUSD",
+      "message": "[24x7 AUTO-DEPLOY] BUY signal qualified (3 bricks). Auto-deploying 2-lot package to Capital.com.",
+      "provenance": "LEGACY_UNVERIFIED",
+      "brokerConfirmed": false,
+      "archivedAt": "2026-11-18T06:00:00.000Z",
+      "quarantineReason": "Unverified legacy 07:08 XAUUSD AUTO deployment attempt not corroborated by Capital.com LIVE account"
+    },
+    {
+      "id": "log-1794552725695-44za",
+      "timestamp": "6:52:05 AM",
+      "level": "WARN",
+      "account": "Order-Guard",
+      "epic": "XAUUSD",
+      "message": "[1-REV EXIT HIT] 1 Red Reversal Candle Closed (1 Red Brick @ $3897.77) — Closed BUY package on broker @ CMP $3899.2 — All active positions & pending limit orders removed for XAUUSD.",
+      "provenance": "LEGACY_UNVERIFIED",
+      "brokerConfirmed": false,
+      "archivedAt": "2026-11-18T06:00:00.000Z",
+      "quarantineReason": "Unverified legacy 06:52 XAUUSD exit log not corroborated by Capital.com LIVE account"
     }
   ]
 }

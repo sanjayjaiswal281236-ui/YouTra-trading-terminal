@@ -33,27 +33,12 @@ import {
   registerVerifiedLiveCapitalAccountId,
   isTradingWorkerEnabled,
   tradingWorkerIntervalId,
-  globalPaused,
-  botRunning,
-  safetyPersistenceDegraded,
 } from '../server';
 
 function assert(cond: any, msg: string): asserts cond {
   if (!cond) {
     throw new Error(`ASSERTION FAILED: ${msg}`);
   }
-}
-
-function readRuntimeSafetyFlags(): {
-  globalPaused: boolean;
-  botRunning: boolean;
-  safetyPersistenceDegraded: boolean;
-} {
-  return {
-    globalPaused: Boolean(globalPaused),
-    botRunning: Boolean(botRunning),
-    safetyPersistenceDegraded: Boolean(safetyPersistenceDegraded),
-  };
 }
 
 function sha256Hex(v: string): string {
@@ -393,7 +378,7 @@ async function runFinalManualSafetyReviewTests() {
   };
 
   let passed = 0;
-  const total = 11;
+  const total = 13;
 
   try {
     // 1. Manual market & limit orders while AUTO is disabled
@@ -428,7 +413,7 @@ async function runFinalManualSafetyReviewTests() {
       },
     });
     assert(lmt.status === 200 && lmt.data.success === true, '1b: Manual LIMIT order succeeds while AUTO disabled');
-    console.log('  [PASS] 1/10 Manual MARKET and LIMIT orders succeed with AUTO disabled and worker unset.');
+    console.log('  [PASS] 1/13 Manual MARKET and LIMIT orders succeed with AUTO disabled and worker unset.');
     passed++;
 
     // 2. Chart-based manual order requires confirmed: true
@@ -446,7 +431,7 @@ async function runFinalManualSafetyReviewTests() {
       },
     });
     assert(chartUnconf.status === 400, '2: Unconfirmed chart order rejected HTTP 400');
-    console.log('  [PASS] 2/10 Chart-based manual order enforces explicit confirmed: true.');
+    console.log('  [PASS] 2/13 Chart-based manual order enforces explicit confirmed: true.');
     passed++;
 
     // 3 & 4. Emergency Stop blocks all new exposure & allows authenticated risk-reducing close/cancel/SL-tighten (no reversal!)
@@ -504,7 +489,7 @@ async function runFinalManualSafetyReviewTests() {
     });
     assert(blockedWidenSl.status === 403, '3g: Loosening SL blocked even with riskReducing: true');
     assert(brokerCalls.length === callsBeforeBlocked, '3h: Zero broker HTTP calls made by blocked exposure requests');
-    console.log('  [PASS] 3/10 Emergency Stop blocks all new exposure, working-order modifies, and SL widening.');
+    console.log('  [PASS] 3/13 Emergency Stop blocks all new exposure, working-order modifies, and SL widening.');
     passed++;
 
     // Test 4: Risk-reducing actions allowed during Emergency Stop + cannot reverse/increase exposure
@@ -565,7 +550,7 @@ async function runFinalManualSafetyReviewTests() {
       mismatchOk === false && !brokerCalls.slice(callsBeforeMismatch).some(c => c.method === 'DELETE'),
       '4g: Direction mismatch aborts close before sending DELETE'
     );
-    console.log('  [PASS] 4/10 Authenticated risk-reducing close/cancel/SL-tighten work safely during Emergency Stop without reversal risk.');
+    console.log('  [PASS] 4/13 Authenticated risk-reducing close/cancel/SL-tighten work safely during Emergency Stop without reversal risk.');
     passed++;
 
     // 5. Emergency Stop persistence across restarts + missing/corrupted state fail-safe
@@ -621,7 +606,7 @@ async function runFinalManualSafetyReviewTests() {
     fs.writeFileSync(tempStateFile, JSON.stringify({ emergencyStop: false, globalPaused: true, botRunning: false }));
     const rFalse = reloadPersistentStateForTest();
     assert(rFalse.emergencyStop === false && rFalse.safetyPersistenceDegraded === false, '5h: Explicit persisted emergencyStop=false preserved cleanly');
-    console.log('  [PASS] 5/10 Emergency Stop persistence across restarts, missing/corrupt fail-safe, and bypass blocks verified.');
+    console.log('  [PASS] 5/13 Emergency Stop persistence across restarts, missing/corrupt fail-safe, and bypass blocks verified.');
     passed++;
 
     // 6. Emergency Stop release requires authenticated authorized operator, CSRF/origin, confirmed: true, and keeps AUTO disabled
@@ -668,7 +653,7 @@ async function runFinalManualSafetyReviewTests() {
     for (const ep of ['XAUUSD', 'US100', 'ETHUSD', 'BTCUSD', 'USOIL'] as const) {
       assert(symbolsState[ep].config.autoMode === false, `6g: ${ep} remains MANUAL after Emergency Stop release`);
     }
-    console.log('  [PASS] 6/10 Emergency Stop release strictly enforces operator authorization, CSRF, confirmation, and preserves AUTO=off.');
+    console.log('  [PASS] 6/13 Emergency Stop release strictly enforces operator authorization, CSRF, confirmation, and preserves AUTO=off.');
     passed++;
 
     // 7. Spoofing client origin/explicitUserConfirmation rejected + server grant required in prod + duplicate/validation guards
@@ -781,7 +766,7 @@ async function runFinalManualSafetyReviewTests() {
     assert(badSl.status === 400, '7g: Invalid SL side rejected 400');
     const auditLogs = await adapter.listOperatorAuditLogs(20);
     assert(auditLogs.some(a => a.outcome === 'EXECUTED' && a.action === 'MANUAL_MARKET_ORDER'), '7h: Durable server-side audit log persisted');
-    console.log('  [PASS] 7/10 Authorization spoofing blocked, ServerManualExecutionGrant enforced, deduplication & validation verified.');
+    console.log('  [PASS] 7/13 Authorization spoofing blocked, ServerManualExecutionGrant enforced, deduplication & validation verified.');
     passed++;
 
     // 8. Production fail-closed idempotency & audit vs isolated preview fallback
@@ -858,7 +843,7 @@ async function runFinalManualSafetyReviewTests() {
     });
     assert(previewClaimOk.claimed === true, '8e: Isolated preview allows RAM idempotency fallback when Firestore rejects preview');
     securityStore.setAdapterForTest(adapter);
-    console.log('  [PASS] 8/10 Production fails closed without RAM fallback; isolated preview fallback stays strictly scoped.');
+    console.log('  [PASS] 8/13 Production fails closed without RAM fallback; isolated preview fallback stays strictly scoped.');
     passed++;
 
     // 9. Global resume routes persist before resuming; pause remains risk-reducing on persistence failure
@@ -892,7 +877,9 @@ async function runFinalManualSafetyReviewTests() {
       gpFail.status === 503 && gpFail.data.code === 'SAFETY_STATE_PERSISTENCE_FAILED',
       `9a: global-pause resume fails closed with 503 (got ${gpFail.status}: ${JSON.stringify(gpFail.data)})`
     );
-    assert(globalPaused === true && botRunning === false && safetyPersistenceDegraded === true,
+    const gpFailRuntime = getTradingTestSnapshotForTest();
+    assert(gpFailRuntime.globalPaused === true && gpFailRuntime.botRunning === false &&
+      gpFailRuntime.safetyPersistenceDegraded === true,
       '9a: Failed global-pause resume leaves runtime paused and marks persistence degraded');
     adapter.setSimulatedSafetyStateFailureForTest(false);
     const gpFailDurable = await adapter.getSafetyControlState();
@@ -912,7 +899,7 @@ async function runFinalManualSafetyReviewTests() {
     });
     assert(gpOk.status === 200 && gpOk.data.globalPaused === false && gpOk.data.running === true,
       `9b: global-pause resume succeeds after durable save (got ${gpOk.status}: ${JSON.stringify(gpOk.data)})`);
-    const gpOkRuntime = readRuntimeSafetyFlags();
+    const gpOkRuntime = getTradingTestSnapshotForTest();
     assert(gpOkRuntime.globalPaused === false && gpOkRuntime.botRunning === true &&
       gpOkRuntime.safetyPersistenceDegraded === false,
       '9b: Successful global-pause resume updates runtime flags cleanly');
@@ -936,7 +923,9 @@ async function runFinalManualSafetyReviewTests() {
       toggleFail.status === 503 && toggleFail.data.code === 'SAFETY_STATE_PERSISTENCE_FAILED',
       `9c: bot-toggle resume fails closed with 503 (got ${toggleFail.status}: ${JSON.stringify(toggleFail.data)})`
     );
-    assert(globalPaused === true && botRunning === false && safetyPersistenceDegraded === true,
+    const toggleFailRuntime = getTradingTestSnapshotForTest();
+    assert(toggleFailRuntime.globalPaused === true && toggleFailRuntime.botRunning === false &&
+      toggleFailRuntime.safetyPersistenceDegraded === true,
       '9c: Failed bot-toggle resume leaves runtime paused and marks persistence degraded');
     adapter.setSimulatedSafetyStateFailureForTest(false);
     const toggleFailDurable = await adapter.getSafetyControlState();
@@ -956,7 +945,7 @@ async function runFinalManualSafetyReviewTests() {
     });
     assert(toggleOk.status === 200 && toggleOk.data.globalPaused === false && toggleOk.data.running === true,
       `9d: bot-toggle resume succeeds after durable save (got ${toggleOk.status}: ${JSON.stringify(toggleOk.data)})`);
-    const toggleOkRuntime = readRuntimeSafetyFlags();
+    const toggleOkRuntime = getTradingTestSnapshotForTest();
     assert(toggleOkRuntime.globalPaused === false && toggleOkRuntime.botRunning === true &&
       toggleOkRuntime.safetyPersistenceDegraded === false,
       '9d: Successful bot-toggle resume updates runtime flags cleanly');
@@ -981,7 +970,9 @@ async function runFinalManualSafetyReviewTests() {
       pauseFail.data.code === 'SAFETY_STATE_PERSISTENCE_FAILED' &&
       pauseFail.data.globalPaused === true && pauseFail.data.running === false,
       `9e: bot-toggle pause remains effective and reports persistence failure (got ${pauseFail.status}: ${JSON.stringify(pauseFail.data)})`);
-    assert(globalPaused === true && botRunning === false && safetyPersistenceDegraded === true,
+    const pauseFailRuntime = getTradingTestSnapshotForTest();
+    assert(pauseFailRuntime.globalPaused === true && pauseFailRuntime.botRunning === false &&
+      pauseFailRuntime.safetyPersistenceDegraded === true,
       '9e: Failed pause persistence leaves runtime paused and marks persistence degraded');
     adapter.setSimulatedSafetyStateFailureForTest(false);
     const pauseFailDurable = await adapter.getSafetyControlState();
@@ -989,10 +980,10 @@ async function runFinalManualSafetyReviewTests() {
       '9e: Simulated failed pause write does not falsely claim durable pause was saved');
     assert(brokerCalls.length === pauseFailCallsBefore, '9e: Pause path makes no broker calls');
     assertAllManual('9e');
-    console.log('  [PASS] 9/11 Both resume routes fail closed on persistence errors; successful resumes persist first; pause remains risk-reducing.');
+    console.log('  [PASS] 9/13 Both resume routes fail closed on persistence errors; successful resumes persist first; pause remains risk-reducing.');
     passed++;
 
-    // 10. Autonomous execution disabled
+    // 9. Autonomous execution disabled
     resetFixtures();
     assert(isTradingWorkerEnabled() === false, '9a: ENABLE_TRADING_WORKER remains unset');
     assert(tradingWorkerIntervalId === null, '9b: Background worker loop not started');
@@ -1006,7 +997,7 @@ async function runFinalManualSafetyReviewTests() {
     }
     assert(autoFetchErr.includes('TRADING_WORKER_DISABLED'), '9e: Autonomous transport permanently disabled');
     assert(Object.keys(getTradingTestSnapshotForTest().autoDealRegistry).length === 0, '9f: Zero autonomous deals registered');
-    console.log('  [PASS] 10/11 Autonomous trading remains completely disabled with zero worker leases.');
+    console.log('  [PASS] 10/13 Autonomous trading remains completely disabled with zero worker leases.');
     passed++;
 
     // 10. Read-only transport preserved & zero real broker requests
@@ -1018,7 +1009,305 @@ async function runFinalManualSafetyReviewTests() {
     }
     assert(roErr.includes('READ_ONLY_TRANSPORT_BLOCKED'), '10a: readOnlyCapitalFetch continues rejecting mutations');
     assert(externalNetworkAttempts === 0, `10b: Zero external Capital.com network requests (got ${externalNetworkAttempts}: ${externalUrls.join(', ')})`);
-    console.log('  [PASS] 11/11 readOnlyCapitalFetch integrity preserved and zero real broker requests executed.');
+    console.log('  [PASS] 11/13 readOnlyCapitalFetch integrity preserved and zero real broker requests executed.');
+    passed++;
+
+    // 11. /api/bot/global-pause fail-closed persistence, authorization/CSRF/audit enforcement, and pause preservation
+    resetFixtures();
+    installMockBroker();
+    setExecutionFlagsForTest({ emergencyStop: false, globalPaused: true, botRunning: false, disableStateFileWrite: true });
+    setSecurityRuntimeFlagsForTest({ forceProductionAuth: true, forceProductionRuntime: true });
+    await adapter.saveSafetyControlState({
+      emergencyStop: false,
+      globalPaused: true,
+      updatedAtMs: Date.now(),
+      updatedAt: new Date().toISOString(),
+      reason: 'Initial paused baseline',
+    });
+
+    // 11a: Unauthenticated, unauthorized role, CSRF origin/cookie, and fail-closed audit enforcement
+    const gpUnauth = await httpJson(baseUrl, 'POST', '/api/bot/global-pause', {
+      body: { paused: false },
+    });
+    assert(gpUnauth.status === 401, `11a: Unauthenticated global-pause rejected 401 (got ${gpUnauth.status})`);
+
+    const gpNoPerm = await httpJson(baseUrl, 'POST', '/api/bot/global-pause', {
+      headers: readOnlyHeaders,
+      body: { paused: false },
+    });
+    assert(gpNoPerm.status === 403 && gpNoPerm.data.code === 'OPERATOR_AUTHORIZATION_REQUIRED', `11b: Read-only role rejected 403 (got ${gpNoPerm.status})`);
+
+    const gpCookieNoCsrf = await httpJson(baseUrl, 'POST', '/api/bot/global-pause', {
+      headers: { Cookie: `cr_session=${operatorToken}`, Origin: baseUrl },
+      body: { paused: false },
+    });
+    assert(gpCookieNoCsrf.status === 403 && gpCookieNoCsrf.data.code === 'CSRF_COOKIE_VALIDATION_FAILED', `11c: Cookie mutation without CSRF header rejected 403 (got ${gpCookieNoCsrf.status})`);
+
+    const gpBadOrigin = await httpJson(baseUrl, 'POST', '/api/bot/global-pause', {
+      headers: { ...opHeaders, Origin: 'https://evil-attacker.example' },
+      body: { paused: false },
+    });
+    assert(gpBadOrigin.status === 403 && gpBadOrigin.data.code === 'CSRF_ORIGIN_FORBIDDEN', `11d: Disallowed Origin rejected 403 (got ${gpBadOrigin.status})`);
+
+    adapter.setSimulatedAuditFailureForTest(true);
+    const gpAuditFail = await httpJson(baseUrl, 'POST', '/api/bot/global-pause', {
+      headers: opHeaders,
+      body: { paused: false },
+    });
+    assert(
+      gpAuditFail.status === 503 && gpAuditFail.data.code === 'AUDIT_LOG_PERSISTENCE_FAILED',
+      `11e: Production audit failure blocks global-pause with 503 (got ${gpAuditFail.status})`
+    );
+    assert(getTradingTestSnapshotForTest().globalPaused === true && getTradingTestSnapshotForTest().botRunning === false, '11f: Audit failure leaves execution paused');
+    adapter.setSimulatedAuditFailureForTest(false);
+
+    // 11g: Failed Firestore safety persistence returns HTTP 503, keeps globalPaused=true & botRunning=false, and does not reconcile/resume
+    const brokerCallsBeforeFail = brokerCalls.length;
+    const logIdsBeforeFail = new Set(getTradingTestSnapshotForTest().logs.map((l: any) => l.id));
+    symbolsState.XAUUSD.trend = 1;
+    symbolsState.XAUUSD.buy1Stop = 12345.67;
+    adapter.setSimulatedSafetyStateFailureForTest(true);
+    const gpPersistFail = await httpJson(baseUrl, 'POST', '/api/bot/global-pause', {
+      headers: opHeaders,
+      body: { paused: false },
+    });
+    adapter.setSimulatedSafetyStateFailureForTest(false);
+    const snapAfterFail = getTradingTestSnapshotForTest();
+    const durableAfterFail = await adapter.getSafetyControlState();
+    const logsAfterFail = snapAfterFail.logs.filter((l: any) => !logIdsBeforeFail.has(l.id));
+    assert(
+      gpPersistFail.status === 503 &&
+        gpPersistFail.data.code === 'SAFETY_STATE_PERSISTENCE_FAILED' &&
+        gpPersistFail.data.globalPaused === true &&
+        gpPersistFail.data.running === false,
+      `11g: Failed persistence must return HTTP 503 SAFETY_STATE_PERSISTENCE_FAILED (got ${gpPersistFail.status}: ${JSON.stringify(gpPersistFail.data)})`
+    );
+    assert(snapAfterFail.globalPaused === true && snapAfterFail.botRunning === false, '11h: In-memory globalPaused=true & botRunning=false preserved on failure');
+    assert(durableAfterFail.ok && durableAfterFail.exists && durableAfterFail.data?.globalPaused === true, '11i: Stored durable safety state remains globalPaused=true');
+    assert(symbolsState.XAUUSD.buy1Stop === 12345.67, '11j-sentinel: Resume reconciliation must NOT run when persistence fails');
+    assert(!logsAfterFail.some((l: any) => String(l.message || '').includes('[GLOBAL EXECUTION RESUMED]')), '11j: Failed release must NOT log or trigger autonomous execution resume');
+    assert(authorizeAutonomousExecution('XAUUSD', 1, 'w-gp-fail', 'AUTO', 'BUY 1').authorized === false, '11k: Autonomous execution remains blocked on failed persistence');
+    assert(brokerCalls.length === brokerCallsBeforeFail, '11l: Zero broker evaluations/calls triggered on failed persistence');
+    const gpAuditsAfterFail = await adapter.listOperatorAuditLogs(10);
+    assert(
+      gpAuditsAfterFail.some(a => a.endpoint === '/api/bot/global-pause' && a.outcome === 'FAILED'),
+      '11m: Failed global-pause release persisted FAILED operator audit entry'
+    );
+
+    // 11n: Successful Firestore persistence permits global-pause release
+    const gpPersistOk = await httpJson(baseUrl, 'POST', '/api/bot/global-pause', {
+      headers: opHeaders,
+      body: { paused: false },
+    });
+    const snapAfterOk = getTradingTestSnapshotForTest();
+    const durableAfterOk = await adapter.getSafetyControlState();
+    assert(
+      gpPersistOk.status === 200 && gpPersistOk.data.globalPaused === false && gpPersistOk.data.running === true,
+      `11n: Successful persistence permits global-pause release (got ${gpPersistOk.status}: ${JSON.stringify(gpPersistOk.data)})`
+    );
+    assert(snapAfterOk.globalPaused === false && snapAfterOk.botRunning === true, '11o: In-memory flags updated after durable save succeeded');
+    assert(durableAfterOk.ok && durableAfterOk.exists && durableAfterOk.data?.globalPaused === false, '11p: Durable safety state recorded globalPaused=false');
+    assert(symbolsState.XAUUSD.buy1Stop !== 12345.67, '11p-reconcile: Resume reconciliation runs only after successful persistence');
+    for (const ep of ['XAUUSD', 'US100', 'ETHUSD', 'BTCUSD', 'USOIL'] as const) {
+      assert(symbolsState[ep].config.autoMode === false, `11q: ${ep} remains MANUAL after global-pause release`);
+    }
+
+    // 11r: Pause request (paused: true) still works and preserves per-instrument AUTO/MANUAL settings (and fails safe even if Firestore write fails)
+    symbolsState.US100.config.autoMode = true;
+    try {
+      const gpPauseRes = await httpJson(baseUrl, 'POST', '/api/bot/global-pause', {
+        headers: opHeaders,
+        body: { paused: true },
+      });
+      const snapAfterPause = getTradingTestSnapshotForTest();
+      const durableAfterPause = await adapter.getSafetyControlState();
+      assert(
+        gpPauseRes.status === 200 && gpPauseRes.data.globalPaused === true && gpPauseRes.data.running === false,
+        `11r: Pause request paused: true succeeded (got ${gpPauseRes.status})`
+      );
+      assert(snapAfterPause.globalPaused === true && snapAfterPause.botRunning === false, '11s: Execution paused in memory');
+      assert(durableAfterPause.ok && durableAfterPause.exists && durableAfterPause.data?.globalPaused === true, '11t: Durable safety state updated to globalPaused=true');
+      assert(symbolsState.US100.config.autoMode === true, '11u: Per-instrument AUTO setting preserved across global pause');
+      for (const ep of ['XAUUSD', 'ETHUSD', 'BTCUSD', 'USOIL'] as const) {
+        assert(symbolsState[ep].config.autoMode === false, `11v: Per-instrument MANUAL setting preserved on ${ep}`);
+      }
+
+      // Pause must still succeed immediately in memory even if Firestore safety write fails (and never trigger resume reconciliation)
+      setExecutionFlagsForTest({ emergencyStop: false, globalPaused: false, botRunning: true, disableStateFileWrite: true });
+      const logIdsBeforeDegradedPause = new Set(getTradingTestSnapshotForTest().logs.map((l: any) => l.id));
+      adapter.setSimulatedSafetyStateFailureForTest(true);
+      const gpPauseDegraded = await httpJson(baseUrl, 'POST', '/api/bot/global-pause', {
+        headers: opHeaders,
+        body: { paused: true },
+      });
+      const logsAfterDegradedPause = getTradingTestSnapshotForTest().logs.filter((l: any) => !logIdsBeforeDegradedPause.has(l.id));
+      assert(
+        gpPauseDegraded.status === 503 && gpPauseDegraded.data.globalPaused === true && gpPauseDegraded.data.running === false,
+        `11w: Pause request paused: true still succeeds even when Firestore save fails (got ${gpPauseDegraded.status})`
+      );
+      assert(
+        getTradingTestSnapshotForTest().globalPaused === true && getTradingTestSnapshotForTest().botRunning === false,
+        '11x: Degraded Firestore pause leaves globalPaused=true and botRunning=false'
+      );
+      assert(
+        !logsAfterDegradedPause.some((l: any) => String(l.message || '').includes('[GLOBAL EXECUTION RESUMED]')),
+        '11y: Pause never logs or triggers resume reconciliation'
+      );
+      adapter.setSimulatedSafetyStateFailureForTest(false);
+    } finally {
+      adapter.setSimulatedSafetyStateFailureForTest(false);
+      symbolsState.US100.config.autoMode = false;
+      setExecutionFlagsForTest({ emergencyStop: true, globalPaused: true, botRunning: false, disableStateFileWrite: true });
+    }
+    console.log('  [PASS] 12/13 /api/bot/global-pause fail-closed 503 persistence, auth/CSRF/audit enforcement, and pause preservation verified.');
+    passed++;
+
+    // 12. /api/bot/toggle fail-closed persistence, auth/CSRF/audit enforcement, pause preservation, and /api/bot/resume-emergency check
+    resetFixtures();
+    installMockBroker();
+    setExecutionFlagsForTest({ emergencyStop: false, globalPaused: true, botRunning: false, disableStateFileWrite: true });
+    setSecurityRuntimeFlagsForTest({ forceProductionAuth: true, forceProductionRuntime: true });
+    await adapter.saveSafetyControlState({
+      emergencyStop: false,
+      globalPaused: true,
+      updatedAtMs: Date.now(),
+      updatedAt: new Date().toISOString(),
+      reason: 'Toggle test baseline',
+    });
+
+    // 12a-e: Auth, role permission, CSRF, and strict pre-op audit checks for /api/bot/toggle
+    const tgUnauth = await httpJson(baseUrl, 'POST', '/api/bot/toggle', {
+      body: { running: true },
+    });
+    assert(tgUnauth.status === 401, `12a: Unauthenticated /api/bot/toggle rejected 401 (got ${tgUnauth.status})`);
+
+    const tgNoPerm = await httpJson(baseUrl, 'POST', '/api/bot/toggle', {
+      headers: readOnlyHeaders,
+      body: { running: true },
+    });
+    assert(tgNoPerm.status === 403 && tgNoPerm.data.code === 'OPERATOR_AUTHORIZATION_REQUIRED', `12b: Read-only role rejected 403 (got ${tgNoPerm.status})`);
+
+    const tgCookieNoCsrf = await httpJson(baseUrl, 'POST', '/api/bot/toggle', {
+      headers: { Cookie: `cr_session=${operatorToken}`, Origin: baseUrl },
+      body: { running: true },
+    });
+    assert(tgCookieNoCsrf.status === 403 && tgCookieNoCsrf.data.code === 'CSRF_COOKIE_VALIDATION_FAILED', `12c: Cookie mutation without CSRF header rejected 403 (got ${tgCookieNoCsrf.status})`);
+
+    const tgBadOrigin = await httpJson(baseUrl, 'POST', '/api/bot/toggle', {
+      headers: { ...opHeaders, Origin: 'https://evil-attacker.example' },
+      body: { running: true },
+    });
+    assert(tgBadOrigin.status === 403 && tgBadOrigin.data.code === 'CSRF_ORIGIN_FORBIDDEN', `12d: Disallowed Origin rejected 403 (got ${tgBadOrigin.status})`);
+
+    adapter.setSimulatedAuditFailureForTest(true);
+    const tgAuditFail = await httpJson(baseUrl, 'POST', '/api/bot/toggle', {
+      headers: opHeaders,
+      body: { running: true },
+    });
+    assert(tgAuditFail.status === 503 && tgAuditFail.data.code === 'AUDIT_LOG_PERSISTENCE_FAILED', `12e: Production audit failure blocks /api/bot/toggle with 503 (got ${tgAuditFail.status})`);
+    assert(getTradingTestSnapshotForTest().globalPaused === true && getTradingTestSnapshotForTest().botRunning === false, '12f: Audit failure leaves execution paused');
+    adapter.setSimulatedAuditFailureForTest(false);
+
+    // 12g-m: Failed Firestore persistence on running:true returns HTTP 503, preserves pause, zero reconciliation, zero broker calls
+    const tgBrokerBeforeFail = brokerCalls.length;
+    const tgLogIdsBeforeFail = new Set(getTradingTestSnapshotForTest().logs.map((l: any) => l.id));
+    symbolsState.XAUUSD.trend = 1;
+    symbolsState.XAUUSD.buy1Stop = 54321.99;
+    adapter.setSimulatedSafetyStateFailureForTest(true);
+    const tgPersistFail = await httpJson(baseUrl, 'POST', '/api/bot/toggle', {
+      headers: opHeaders,
+      body: { running: true },
+    });
+    adapter.setSimulatedSafetyStateFailureForTest(false);
+    const tgSnapAfterFail = getTradingTestSnapshotForTest();
+    const tgDurableAfterFail = await adapter.getSafetyControlState();
+    const tgLogsAfterFail = tgSnapAfterFail.logs.filter((l: any) => !tgLogIdsBeforeFail.has(l.id));
+    assert(
+      tgPersistFail.status === 503 &&
+        tgPersistFail.data.code === 'SAFETY_STATE_PERSISTENCE_FAILED' &&
+        tgPersistFail.data.globalPaused === true &&
+        tgPersistFail.data.running === false,
+      `12g: Failed persistence on /api/bot/toggle must return HTTP 503 SAFETY_STATE_PERSISTENCE_FAILED (got ${tgPersistFail.status}: ${JSON.stringify(tgPersistFail.data)})`
+    );
+    assert(tgSnapAfterFail.globalPaused === true && tgSnapAfterFail.botRunning === false, '12h: In-memory globalPaused=true & botRunning=false preserved on toggle persistence failure');
+    assert(tgDurableAfterFail.ok && tgDurableAfterFail.exists && tgDurableAfterFail.data?.globalPaused === true, '12i: Durable safety state remains globalPaused=true');
+    assert(symbolsState.XAUUSD.buy1Stop === 54321.99, '12j-sentinel: Toggle persistence failure must NOT run resume reconciliation');
+    assert(!tgLogsAfterFail.some((l: any) => String(l.message || '').includes('[GLOBAL EXECUTION RESUMED]')), '12j: Failed toggle release must NOT log resume');
+    assert(authorizeAutonomousExecution('XAUUSD', 1, 'w-tg-fail', 'AUTO', 'BUY 1').authorized === false, '12k: Autonomous execution remains blocked on toggle failure');
+    assert(brokerCalls.length === tgBrokerBeforeFail, '12l: Zero broker calls triggered on toggle persistence failure');
+    const tgAuditsAfterFail = await adapter.listOperatorAuditLogs(10);
+    assert(tgAuditsAfterFail.some(a => a.endpoint === '/api/bot/toggle' && a.outcome === 'FAILED'), '12m: Failed toggle release persisted FAILED audit entry');
+
+    // 12n-q: Successful Firestore persistence permits toggle running:true release while preserving AUTO/MANUAL
+    const tgPersistOk = await httpJson(baseUrl, 'POST', '/api/bot/toggle', {
+      headers: opHeaders,
+      body: { running: true },
+    });
+    const tgSnapAfterOk = getTradingTestSnapshotForTest();
+    const tgDurableAfterOk = await adapter.getSafetyControlState();
+    assert(
+      tgPersistOk.status === 200 && tgPersistOk.data.globalPaused === false && tgPersistOk.data.running === true,
+      `12n: Successful persistence permits /api/bot/toggle resume (got ${tgPersistOk.status}: ${JSON.stringify(tgPersistOk.data)})`
+    );
+    assert(tgSnapAfterOk.globalPaused === false && tgSnapAfterOk.botRunning === true, '12o: In-memory flags updated after durable toggle save succeeded');
+    assert(tgDurableAfterOk.ok && tgDurableAfterOk.exists && tgDurableAfterOk.data?.globalPaused === false, '12p: Durable safety state recorded globalPaused=false');
+    assert(symbolsState.XAUUSD.buy1Stop !== 54321.99, '12p-reconcile: Reconciliation runs only after successful toggle save');
+    for (const ep of ['XAUUSD', 'US100', 'ETHUSD', 'BTCUSD', 'USOIL'] as const) {
+      assert(symbolsState[ep].config.autoMode === false, `12q: ${ep} remains MANUAL after toggle release`);
+    }
+
+    // 12r-y: Toggle pause (running:false) works even if Firestore persistence fails, preserves AUTO/MANUAL, and never triggers resume reconciliation
+    symbolsState.ETHUSD.config.autoMode = true;
+    try {
+      const tgPauseOk = await httpJson(baseUrl, 'POST', '/api/bot/toggle', {
+        headers: opHeaders,
+        body: { running: false },
+      });
+      const tgDurableAfterPause = await adapter.getSafetyControlState();
+      assert(tgPauseOk.status === 200 && tgPauseOk.data.globalPaused === true && tgPauseOk.data.running === false, '12r: /api/bot/toggle running:false paused cleanly');
+      assert(tgDurableAfterPause.ok && tgDurableAfterPause.exists && tgDurableAfterPause.data?.globalPaused === true, '12s: Durable safety state recorded globalPaused=true');
+      assert(symbolsState.ETHUSD.config.autoMode === true, '12t: Per-instrument AUTO setting preserved on toggle pause');
+      for (const ep of ['XAUUSD', 'US100', 'BTCUSD', 'USOIL'] as const) {
+        assert(symbolsState[ep].config.autoMode === false, `12u: Per-instrument MANUAL setting preserved on ${ep}`);
+      }
+
+      setExecutionFlagsForTest({ emergencyStop: false, globalPaused: false, botRunning: true, disableStateFileWrite: true });
+      const tgPauseLogIdsBefore = new Set(getTradingTestSnapshotForTest().logs.map((l: any) => l.id));
+      adapter.setSimulatedSafetyStateFailureForTest(true);
+      const tgPauseDegraded = await httpJson(baseUrl, 'POST', '/api/bot/toggle', {
+        headers: opHeaders,
+        body: { running: false },
+      });
+      const tgPauseDegradedLogs = getTradingTestSnapshotForTest().logs.filter((l: any) => !tgPauseLogIdsBefore.has(l.id));
+      assert(tgPauseDegraded.status === 503 && tgPauseDegraded.data.globalPaused === true && tgPauseDegraded.data.running === false, '12v: /api/bot/toggle running:false pauses even if Firestore write fails');
+      assert(getTradingTestSnapshotForTest().globalPaused === true && getTradingTestSnapshotForTest().botRunning === false, '12w: Degraded toggle pause keeps globalPaused=true and botRunning=false');
+      assert(!tgPauseDegradedLogs.some((l: any) => String(l.message || '').includes('[GLOBAL EXECUTION RESUMED]')), '12x: Degraded toggle pause never runs resume reconciliation');
+      adapter.setSimulatedSafetyStateFailureForTest(false);
+    } finally {
+      adapter.setSimulatedSafetyStateFailureForTest(false);
+      symbolsState.ETHUSD.config.autoMode = false;
+    }
+
+    // 12z: /api/bot/resume-emergency preserves globalPaused=true and keeps all 5 instruments MANUAL
+    setExecutionFlagsForTest({ emergencyStop: true, globalPaused: true, botRunning: false, disableStateFileWrite: true });
+    await adapter.saveSafetyControlState({
+      emergencyStop: true,
+      globalPaused: true,
+      updatedAtMs: Date.now(),
+      updatedAt: new Date().toISOString(),
+      reason: 'Emergency release invariant check',
+    });
+    const reCheck = await httpJson(baseUrl, 'POST', '/api/bot/resume-emergency', {
+      headers: opHeaders,
+      body: { confirmed: true, reason: 'Verify globalPaused preserved' },
+    });
+    assert(reCheck.status === 200 && reCheck.data.emergencyStop === false && reCheck.data.globalPaused === true && reCheck.data.running === false, '12z-a: /api/bot/resume-emergency clears emergencyStop while preserving globalPaused=true and botRunning=false');
+    for (const ep of ['XAUUSD', 'US100', 'ETHUSD', 'BTCUSD', 'USOIL'] as const) {
+      assert(symbolsState[ep].config.autoMode === false, `12z-b: ${ep} remains MANUAL after /api/bot/resume-emergency`);
+    }
+    setExecutionFlagsForTest({ emergencyStop: true, globalPaused: true, botRunning: false, disableStateFileWrite: true });
+
+    console.log('  [PASS] 13/13 /api/bot/toggle fail-closed 503 persistence, auth/CSRF/audit, pause preservation, and /api/bot/resume-emergency invariants verified.');
     passed++;
 
     console.log(`\nSUMMARY: ${passed}/${total} FINAL MANUAL SAFETY REVIEW TESTS PASSED`);

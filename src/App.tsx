@@ -48,6 +48,9 @@ function TerminalWorkspace({
   const [running, setRunning] = useState<boolean>(false);
   const [globalPaused, setGlobalPaused] = useState<boolean>(false);
   const [emergencyStop, setEmergencyStop] = useState<boolean>(false);
+  const [autoTradingEnabled, setAutoTradingEnabled] = useState<boolean>(false);
+  const [workerEnabled, setWorkerEnabled] = useState<boolean>(false);
+  const [workerLeaseIsLeader, setWorkerLeaseIsLeader] = useState<boolean>(false);
   const [authStatus, setAuthStatus] = useState<'CONNECTED' | 'REFRESHING' | 'EXPIRED' | 'DISCONNECTED'>('CONNECTED');
   const [lastAuthError, setLastAuthError] = useState<string | null>(null);
   const [lastBrokerReconciliationAt, setLastBrokerReconciliationAt] = useState<string | null>(null);
@@ -88,6 +91,9 @@ function TerminalWorkspace({
         setRunning(Boolean(data.running));
         setGlobalPaused(Boolean(data.globalPaused));
         setEmergencyStop(Boolean(data.emergencyStop));
+        setAutoTradingEnabled(Boolean(data.autoTradingEnabled));
+        setWorkerEnabled(Boolean(data.workerEnabled));
+        setWorkerLeaseIsLeader(Boolean(data.workerLease?.isLeader));
         if (data.authStatus) setAuthStatus(data.authStatus);
         setLastAuthError(data.lastAuthError ?? null);
         setLastBrokerReconciliationAt(data.lastBrokerReconciliationAt ?? null);
@@ -161,16 +167,24 @@ function TerminalWorkspace({
 
   const handleToggleGlobalPause = async (paused: boolean) => {
     try {
-      await apiFetch('/api/bot/global-pause', {
+      const res = await apiFetch('/api/bot/global-pause', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify({ paused }),
       });
-      setGlobalPaused(paused);
-      setRunning(!paused && !emergencyStop);
+      if (res.ok) {
+        const data = await res.json().catch(() => ({}));
+        if (typeof data.globalPaused === 'boolean') {
+          setGlobalPaused(data.globalPaused);
+        }
+        if (typeof data.running === 'boolean') {
+          setRunning(data.running);
+        }
+      }
       await fetchBotStatus();
     } catch (err) {
       console.warn(err);
+      await fetchBotStatus();
     }
   };
 
@@ -246,14 +260,23 @@ function TerminalWorkspace({
     epic: SymbolEpic,
     direction: 'BUY' | 'SELL',
     lot1MarginPct?: number,
-    lot2MarginPct?: number
+    lot2MarginPct?: number,
+    initiationMode: 'MANUAL' | 'CHART' = 'MANUAL'
   ): Promise<any> => {
     try {
       const idempotencyKey = `pkg-${epic}-${direction}-${Date.now()}`;
       const res = await apiFetch('/api/bot/deploy-package', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({ epic, direction, lot1MarginPct, lot2MarginPct, confirmed: true, idempotencyKey }),
+        body: JSON.stringify({
+          epic,
+          direction,
+          lot1MarginPct,
+          lot2MarginPct,
+          initiationMode,
+          confirmed: true,
+          idempotencyKey,
+        }),
       });
       const contentType = res.headers.get('content-type') || '';
       if (res.ok && contentType.includes('application/json')) {
@@ -318,6 +341,9 @@ function TerminalWorkspace({
         running={running}
         globalPaused={globalPaused}
         emergencyStop={emergencyStop}
+        autoTradingEnabled={autoTradingEnabled}
+        workerEnabled={workerEnabled}
+        workerLeaseIsLeader={workerLeaseIsLeader}
         authStatus={authStatus}
         lastAuthError={lastAuthError}
         onToggleRun={handleToggleRun}

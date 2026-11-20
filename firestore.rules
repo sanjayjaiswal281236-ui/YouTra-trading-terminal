@@ -43,6 +43,12 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    // Server-only system control & safety state store (deployment_authority, safety_state).
+    // Accessed strictly via server-side firebase-admin IAM credentials.
+    match /terminal_system_control/{controlDocId} {
+      allow read, write: if false;
+    }
+
     // Server-only immutable operator recovery authentication & execution audit log.
     // Accessed strictly via server-side firebase-admin IAM credentials.
     match /terminal_operator_audit_logs/{auditId} {

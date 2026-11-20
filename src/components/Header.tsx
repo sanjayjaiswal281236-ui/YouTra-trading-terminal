@@ -22,6 +22,9 @@ interface HeaderProps {
   running: boolean;
   globalPaused?: boolean;
   emergencyStop: boolean;
+  autoTradingEnabled?: boolean;
+  workerEnabled?: boolean;
+  workerLeaseIsLeader?: boolean;
   authStatus?: 'CONNECTED' | 'REFRESHING' | 'EXPIRED' | 'DISCONNECTED';
   lastAuthError?: string | null;
   onToggleRun: (running: boolean) => void;
@@ -43,6 +46,9 @@ export const Header: React.FC<HeaderProps> = ({
   running,
   globalPaused = false,
   emergencyStop,
+  autoTradingEnabled = false,
+  workerEnabled = false,
+  workerLeaseIsLeader = false,
   authStatus = 'CONNECTED',
   lastAuthError = null,
   onToggleRun,
@@ -245,16 +251,42 @@ export const Header: React.FC<HeaderProps> = ({
                 <span>EMERGENCY HALT · Unlock Manual</span>
               </button>
             ) : (
-              <span
-                title="Manual chart and ticket execution enabled; autonomous AUTO trading disabled."
-                className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-900/90 border border-slate-700/80 font-mono text-[10px] font-bold whitespace-nowrap shrink-0 text-slate-300"
-              >
-                <span className="text-emerald-400">MANUAL: READY</span>
-                <span className="text-slate-600">·</span>
-                <span className={globalPaused || autoCount === 0 ? 'text-amber-300' : 'text-cyan-300'}>
-                  AUTO: {globalPaused || autoCount === 0 ? 'OFF' : `ARMED (${autoCount})`}
-                </span>
-              </span>
+              (() => {
+                const autoArmedConfirmed =
+                  autoTradingEnabled && workerEnabled && workerLeaseIsLeader && !globalPaused && !emergencyStop && autoCount > 0;
+                const autoStatusText = autoArmedConfirmed
+                  ? `ARMED (${autoCount})`
+                  : !workerEnabled
+                  ? 'WORKER OFF'
+                  : !workerLeaseIsLeader
+                  ? 'NO LEASE'
+                  : globalPaused
+                  ? 'PAUSED'
+                  : autoCount === 0
+                  ? 'OFF'
+                  : 'BLOCKED';
+                const tooltipText = autoArmedConfirmed
+                  ? `Manual and autonomous trading active (${autoCount} instrument(s) set to AUTO with verified singleton worker lease).`
+                  : !workerEnabled
+                  ? 'Manual trading enabled; autonomous worker is disabled (ENABLE_TRADING_WORKER=false).'
+                  : !workerLeaseIsLeader
+                  ? 'Manual trading enabled; autonomous worker does not hold the active singleton lease.'
+                  : globalPaused
+                  ? 'Manual trading enabled; autonomous trading is globally paused.'
+                  : 'Manual trading enabled; all instruments are set to MANUAL.';
+                return (
+                  <span
+                    title={tooltipText}
+                    className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-900/90 border border-slate-700/80 font-mono text-[10px] font-bold whitespace-nowrap shrink-0 text-slate-300"
+                  >
+                    <span className="text-emerald-400">MANUAL: READY</span>
+                    <span className="text-slate-600">·</span>
+                    <span className={autoArmedConfirmed ? 'text-cyan-300' : 'text-amber-300'}>
+                      AUTO: {autoStatusText}
+                    </span>
+                  </span>
+                );
+              })()
             )}
           </div>
 
