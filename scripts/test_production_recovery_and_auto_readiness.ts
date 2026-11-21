@@ -51,6 +51,10 @@ import {
   waveStates,
   portfolios,
   setWorkerLeaderForTest,
+  mockTransportHook,
+  setMockTransportHook,
+  resetMockTransportRequestCounter,
+  getMockTransportRequestCounter,
 } from '../server';
 import {
   MockFirestoreDb,
@@ -324,6 +328,51 @@ async function main() {
     assert(activeRes.ok === false, 'Recovery must abort if deployment_authority is ACTIVE');
     assert(!activeDb.store.has('terminal_trading_state/primary'), 'Aborted recovery must write zero docs');
 
+    // Additional recovery regression: preserve the operator-confirmed ETHUSD ATR divisor of 5.
+    const atrFiveDb = new MockFirestoreDb();
+    const atrFiveConfig = buildCanonicalUserConfig();
+    atrFiveConfig.symbolConfigs.ETHUSD.atrDiv = 5;
+    for (const cfg of Object.values(atrFiveConfig.symbolConfigs)) {
+      cfg.autoMode = false;
+      cfg.useSupertrend = true;
+    }
+
+    const atrFiveEvidence = buildValidTestEvidence(nowMs, {
+      capitalAccountId: ACCOUNT_ID,
+      collectedByOperatorId: 'operator-sanjay',
+    });
+    atrFiveEvidence.capitalPositions.accountId = ACCOUNT_ID;
+    atrFiveEvidence.capitalWorkingOrdersAndPartialFills.accountId = ACCOUNT_ID;
+    atrFiveEvidence.capitalConfirmationsAndActivity.accountId = ACCOUNT_ID;
+
+    const atrFiveRes = await recoverMissingProductionFirestoreStateAtomic(atrFiveDb as any, {
+      operatorId: 'operator-sanjay',
+      verifiedProductionRevision: REV,
+      verifiedImageDigest: DIGEST,
+      verifiedHistoricalFencingEpoch: 42,
+      reconciliationEvidence: atrFiveEvidence,
+      canonicalConfig: atrFiveConfig,
+      nowMs,
+    });
+
+    const atrFiveState = atrFiveDb.store.get('terminal_trading_state/primary');
+    const atrFiveSafety = atrFiveDb.store.get('terminal_system_control/safety_state');
+    assert(atrFiveRes.ok === true, `ETHUSD atrDiv=5 recovery failed: ${atrFiveRes.reason}`);
+    assert(atrFiveState?.symbolConfigs?.ETHUSD?.atrDiv === 5, 'Recovery must preserve ETHUSD atrDiv=5');
+    assert(
+      Object.values(atrFiveState?.symbolConfigs || {}).length === 5 &&
+        Object.values(atrFiveState.symbolConfigs).every((cfg: any) => cfg.autoMode === false),
+      'All five recovered instruments must remain MANUAL'
+    );
+    assert(
+      Object.values(atrFiveState.symbolConfigs).every((cfg: any) => cfg.useSupertrend === true),
+      'Recovery must preserve the enabled optional Supertrend setting'
+    );
+    assert(
+      atrFiveSafety?.emergencyStop === true && atrFiveSafety?.globalPaused === true,
+      'Recovery must retain emergency stop and global pause'
+    );
+
     console.log('✓ PASS [1/6]: Firestore recovery create-only atomicity, idempotency, safety lock & audit trail verified.');
     passed++;
   }
@@ -455,6 +504,7 @@ async function main() {
       getWorkerLeaseRecord: async () => releasedLease,
       listUnresolvedExecutionIntents: async () => [],
       listRecentExecutionIntents: async () => [],
+      listAllOperatorAuditLogs: async () => [],
       nowMs,
     });
     assert(cleanReport.ok === true && cleanReport.safeToAuthorize === true, `Expected clean LIVE report safeToAuthorize=true, blockers=${JSON.stringify(cleanReport.blockers)}`);
@@ -481,6 +531,7 @@ async function main() {
       getWorkerLeaseRecord: async () => releasedLease,
       listUnresolvedExecutionIntents: async () => [],
       listRecentExecutionIntents: async () => [],
+      listAllOperatorAuditLogs: async () => [],
       nowMs,
     });
     assert(demoReport.safeToAuthorize === false && demoReport.accountEnvironment === 'DEMO', 'DEMO account must be rejected');
@@ -511,6 +562,7 @@ async function main() {
       getWorkerLeaseRecord: async () => releasedLease,
       listUnresolvedExecutionIntents: async () => [],
       listRecentExecutionIntents: async () => [],
+      listAllOperatorAuditLogs: async () => [],
       nowMs,
     });
     assert(unknownPosReport.safeToAuthorize === false, 'Unknown position must block authorization');
@@ -541,14 +593,21 @@ async function main() {
       updatedAtMs: nowMs - 20_000,
     };
     const unresolvedIntentsStore = [unresolvedIntent];
+    const unresolvedBrokerGet: ReadOnlyBrokerGetFn = async ep => {
+      if (ep === '/confirms/REF-STUCK-1') {
+        return { ok: true, status: 200, data: { dealStatus: 'OPEN', dealId: 'DEAL-STUCK-1' } };
+      }
+      return cleanBrokerGet(ep);
+    };
     const unresolvedReport = await collectLiveBrokerAndFirestoreReconciliation({
       operatorId: 'operator-sanjay',
       expectedAccountId: ACCOUNT_ID,
       firestoreDatabaseId: 'test-db',
-      brokerGet: cleanBrokerGet,
+      brokerGet: unresolvedBrokerGet,
       getWorkerLeaseRecord: async () => releasedLease,
       listUnresolvedExecutionIntents: async () => unresolvedIntentsStore,
       listRecentExecutionIntents: async () => unresolvedIntentsStore,
+      listAllOperatorAuditLogs: async () => [],
       nowMs,
     });
     assert(unresolvedReport.safeToAuthorize === false, 'Unresolved intent must block authorization');
@@ -588,6 +647,7 @@ async function main() {
       getWorkerLeaseRecord: async () => crashedLease,
       listUnresolvedExecutionIntents: async () => [],
       listRecentExecutionIntents: async () => [],
+      listAllOperatorAuditLogs: async () => [],
       nowMs,
     });
     assert(crashedLeaseReport.safeToAuthorize === false, 'Expired lease with in-flight/active transmissions must block');
@@ -630,13 +690,209 @@ async function main() {
       getWorkerLeaseRecord: async () => releasedLease,
       listUnresolvedExecutionIntents: async () => [],
       listRecentExecutionIntents: async () => [],
+      listAllOperatorAuditLogs: async () => [],
       knownRegistries: { autoDealIds: new Set(['WO-PARTIAL-1']) },
       nowMs,
     });
     assert(badPartialReport.safeToAuthorize === false, 'Partial-fill quantity mismatch must block authorization');
     assert(badPartialReport.summary.unresolvedPartialFillsCount === 1, 'Must flag 1 unresolved partial fill');
 
-    console.log('✓ PASS [3/6]: Capital.com LIVE read-only reconciliation (clean, DEMO reject, unknown pos, unresolved intent, orphaned lease, partial-fill conservation) verified.');
+    // 3g. Ownership collision must never mark an otherwise balanced partial fill reconciled.
+    const collisionBrokerGet: ReadOnlyBrokerGetFn = async ep => {
+      if (ep === '/workingorders') {
+        return {
+          ok: true,
+          status: 200,
+          data: {
+            workingOrders: [{
+              workingOrderData: {
+                dealId: 'WO-COLLISION-PARTIAL',
+                direction: 'BUY',
+                orderSize: 0.01,
+                filledSize: 0.02,
+                requestedSize: 0.03,
+                orderLevel: 2660,
+                type: 'STOP',
+              },
+              marketData: { epic: 'GOLD' },
+            }],
+          },
+        };
+      }
+      return cleanBrokerGet(ep);
+    };
+    const collisionPartialReport = await collectLiveBrokerAndFirestoreReconciliation({
+      operatorId: 'operator-sanjay',
+      expectedAccountId: ACCOUNT_ID,
+      firestoreDatabaseId: 'test-db',
+      brokerGet: collisionBrokerGet,
+      getWorkerLeaseRecord: async () => releasedLease,
+      listUnresolvedExecutionIntents: async () => [],
+      listRecentExecutionIntents: async () => [],
+      listAllOperatorAuditLogs: async () => [],
+      knownRegistries: {
+        autoDealIds: new Set(['WO-COLLISION-PARTIAL']),
+        youtraManualDealIds: new Set(['WO-COLLISION-PARTIAL']),
+      },
+      nowMs,
+    });
+    assert(collisionPartialReport.safeToAuthorize === false, 'AUTO/manual ownership collision must block authorization');
+    assert(
+      collisionPartialReport.summary.unresolvedPartialFillsCount === 1,
+      'Balanced partial fill with conflicting ownership must remain unreconciled',
+    );
+    assert(
+      collisionPartialReport.blockers.some(b => b.includes('OWNERSHIP_COLLISION_WORKING_ORDER')),
+      'Expected working-order ownership collision blocker',
+    );
+
+    // 3h. Invalid broker direction and order type must fail closed, not default to BUY/LIMIT.
+    const malformedBrokerGet: ReadOnlyBrokerGetFn = async ep => {
+      if (ep === '/positions') {
+        return {
+          ok: true,
+          status: 200,
+          data: {
+            positions: [{
+              position: { dealId: 'POS-BAD-DIRECTION', direction: 'SIDEWAYS', size: 0.01 },
+              market: { epic: 'GOLD' },
+            }],
+          },
+        };
+      }
+      if (ep === '/workingorders') {
+        return {
+          ok: true,
+          status: 200,
+          data: {
+            workingOrders: [{
+              workingOrderData: {
+                dealId: 'WO-BAD-TYPE',
+                direction: 'BUY',
+                orderSize: 0.01,
+                type: 'MARKET',
+              },
+              marketData: { epic: 'GOLD' },
+            }],
+          },
+        };
+      }
+      return cleanBrokerGet(ep);
+    };
+    const malformedReport = await collectLiveBrokerAndFirestoreReconciliation({
+      operatorId: 'operator-sanjay',
+      expectedAccountId: ACCOUNT_ID,
+      firestoreDatabaseId: 'test-db',
+      brokerGet: malformedBrokerGet,
+      getWorkerLeaseRecord: async () => releasedLease,
+      listUnresolvedExecutionIntents: async () => [],
+      listRecentExecutionIntents: async () => [],
+      listAllOperatorAuditLogs: async () => [],
+      nowMs,
+    });
+    assert(malformedReport.safeToAuthorize === false, 'Malformed broker direction/order type must block authorization');
+    assert(malformedReport.summary.unreconciledPositionsCount === 1, 'Invalid position direction must be counted as unreconciled');
+    assert(malformedReport.summary.unreconciledWorkingOrdersCount === 1, 'Invalid working-order type must be counted as unreconciled');
+    assert(
+      malformedReport.blockers.some(b => b.includes('explicit BUY/SELL direction')),
+      'Expected explicit invalid position direction blocker',
+    );
+    assert(
+      malformedReport.blockers.some(b => b.includes('LIMIT/STOP order type')),
+      'Expected explicit invalid working-order type blocker',
+    );
+
+    // 3i. Recent CONFIRMED intents must have their references checked, and
+    // activity ACCEPTED events must never inflate the broker-confirmation count.
+    const recentConfirmedIntent: ExecutionIntentRecord = {
+      ...unresolvedIntent,
+      intentId: 'intent-recent-confirmed',
+      status: 'CONFIRMED',
+      brokerDealReference: 'REF-RECENT-1',
+      brokerDealId: 'DEAL-RECENT-1',
+    };
+    const confirmationCalls: string[] = [];
+    const recentConfirmationBrokerGet: ReadOnlyBrokerGetFn = async ep => {
+      if (ep.startsWith('/confirms/')) {
+        confirmationCalls.push(ep);
+        return { ok: true, status: 200, data: { dealStatus: 'ACCEPTED', dealId: 'DEAL-RECENT-1' } };
+      }
+      if (ep.startsWith('/history/activity')) {
+        return {
+          ok: true,
+          status: 200,
+          data: { activities: [{ dealId: 'DEAL-ACTIVITY-ONLY', type: 'POSITION', source: 'API', status: 'ACCEPTED' }] },
+        };
+      }
+      return cleanBrokerGet(ep);
+    };
+    const recentConfirmationReport = await collectLiveBrokerAndFirestoreReconciliation({
+      operatorId: 'operator-sanjay',
+      expectedAccountId: ACCOUNT_ID,
+      firestoreDatabaseId: 'test-db',
+      brokerGet: recentConfirmationBrokerGet,
+      getWorkerLeaseRecord: async () => releasedLease,
+      listUnresolvedExecutionIntents: async () => [],
+      listRecentExecutionIntents: async () => [recentConfirmedIntent],
+      listAllOperatorAuditLogs: async () => [],
+      nowMs,
+    });
+    assert(confirmationCalls.includes('/confirms/REF-RECENT-1'), 'Recent confirmed intent reference must be checked');
+    assert(
+      (recentConfirmationReport.evidence as any)?.capitalConfirmationsAndActivity?.confirmedEventsCount === 1,
+      'Only the validated /confirms response may increment confirmedEventsCount; activity ACCEPTED must not count',
+    );
+
+    // 3j. HTTP 200 with malformed confirmation data must fail closed.
+    const malformedConfirmationBrokerGet: ReadOnlyBrokerGetFn = async ep => {
+      if (ep === '/confirms/REF-RECENT-1') {
+        return { ok: true, status: 200, data: { dealId: 'DEAL-RECENT-1' } };
+      }
+      return cleanBrokerGet(ep);
+    };
+    const malformedConfirmationReport = await collectLiveBrokerAndFirestoreReconciliation({
+      operatorId: 'operator-sanjay',
+      expectedAccountId: ACCOUNT_ID,
+      firestoreDatabaseId: 'test-db',
+      brokerGet: malformedConfirmationBrokerGet,
+      getWorkerLeaseRecord: async () => releasedLease,
+      listUnresolvedExecutionIntents: async () => [],
+      listRecentExecutionIntents: async () => [recentConfirmedIntent],
+      listAllOperatorAuditLogs: async () => [],
+      nowMs,
+    });
+    assert(malformedConfirmationReport.safeToAuthorize === false, 'Malformed HTTP 200 confirmation must block authorization');
+    assert(
+      malformedConfirmationReport.blockers.some(b => b.includes('INVALID_BROKER_CONFIRMATION')),
+      'Malformed confirmation must emit INVALID_BROKER_CONFIRMATION blocker',
+    );
+
+    // 3k. A valid-looking confirmation with a dealId different from the
+    // persisted intent dealId must also fail closed.
+    const mismatchedConfirmationBrokerGet: ReadOnlyBrokerGetFn = async ep => {
+      if (ep === '/confirms/REF-RECENT-1') {
+        return { ok: true, status: 200, data: { dealStatus: 'OPEN', dealId: 'DEAL-WRONG-1' } };
+      }
+      return cleanBrokerGet(ep);
+    };
+    const mismatchedConfirmationReport = await collectLiveBrokerAndFirestoreReconciliation({
+      operatorId: 'operator-sanjay',
+      expectedAccountId: ACCOUNT_ID,
+      firestoreDatabaseId: 'test-db',
+      brokerGet: mismatchedConfirmationBrokerGet,
+      getWorkerLeaseRecord: async () => releasedLease,
+      listUnresolvedExecutionIntents: async () => [],
+      listRecentExecutionIntents: async () => [recentConfirmedIntent],
+      listAllOperatorAuditLogs: async () => [],
+      nowMs,
+    });
+    assert(mismatchedConfirmationReport.safeToAuthorize === false, 'Mismatched broker dealId must block authorization');
+    assert(
+      mismatchedConfirmationReport.blockers.some(b => b.includes('does not match persisted dealId')),
+      'Mismatched confirmation must identify the persisted dealId mismatch',
+    );
+
+    console.log('✓ PASS [3/6]: Capital.com LIVE read-only reconciliation (clean, DEMO reject, unknown pos, unresolved intent, orphaned lease, partial-fill conservation, ownership collision, malformed broker fields) verified.');
     passed++;
   }
 
@@ -674,8 +930,20 @@ async function main() {
           maxMarginAllocationUsd: canonical.maxMarginAllocationUsd,
           riskPercent: canonical.riskPercent,
           symbolConfigs: canonical.symbolConfigs,
-          waveStates: {},
-          completedWaveDir: {},
+          waveStates: {
+            XAUUSD: {},
+            US100: {},
+            ETHUSD: {},
+            BTCUSD: {},
+            USOIL: {},
+          },
+          completedWaveDir: {
+            XAUUSD: null,
+            US100: null,
+            ETHUSD: null,
+            BTCUSD: null,
+            USOIL: null,
+          },
           completedWaveIds: {},
           consumedSignalKeys: {},
           firstCrossoverWaitSignalKey: {},
@@ -848,10 +1116,22 @@ async function main() {
   {
     const prevSecret = process.env.OPERATOR_RECOVERY_SECRET;
     const prevAllowed = process.env.ALLOWED_ORIGINS;
+    const prevCandidateMode = process.env.CANDIDATE_VERIFICATION_MODE;
+    const prevCandidateKey = process.env.CANDIDATE_TERMINAL_ENCRYPTION_KEY;
+    const prevProductionKey = process.env.TERMINAL_ENCRYPTION_KEY;
+    const prevSecretManagerName = process.env.SECRET_MANAGER_SECRET_NAME;
+
+    // Isolated test-only encryption key. Never use production credentials here.
+    process.env.CANDIDATE_VERIFICATION_MODE = 'true';
+    process.env.CANDIDATE_TERMINAL_ENCRYPTION_KEY = crypto.randomBytes(32).toString('hex');
+    delete process.env.TERMINAL_ENCRYPTION_KEY;
+    delete process.env.SECRET_MANAGER_SECRET_NAME;
+
     const secret = crypto.randomBytes(24).toString('hex');
     process.env.OPERATOR_RECOVERY_SECRET = secret;
     process.env.ALLOWED_ORIGINS = 'https://youtra-multi-portfolio-bot-294365060456.europe-west3.run.app';
 
+    const previousAdapter = securityStore.getAdapter();
     const adapter = new InProcessTestStoreAdapter();
     securityStore.setAdapterForTest(adapter);
     const mockDb = new MockFirestoreDb();
@@ -899,18 +1179,30 @@ async function main() {
     process.env.ALLOWED_ORIGINS = baseUrl;
 
     try {
-      // Foreign Origin must be rejected with 403 CSRF_ORIGIN_FORBIDDEN
-      const csrfRes = await httpRequest(baseUrl, '/api/admin/recovery/live-reconcile', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'x-operator-recovery-secret': secret,
-          'x-operator-id': 'operator-sanjay',
-          Origin: 'https://evil.example.com',
-        },
-        body: { operatorId: 'operator-sanjay', expectedAccountId: ACCOUNT_ID },
-      });
-      assert(csrfRes.status === 403 && csrfRes.data?.code === 'CSRF_ORIGIN_FORBIDDEN', `Expected 403 CSRF_ORIGIN_FORBIDDEN, got ${csrfRes.status}`);
+      // Exercise the CSRF guard independently of the candidate-mode route lock.
+      // The foreign Origin must be rejected before any recovery action can run.
+      const previousCandidateModeForCsrf = process.env.CANDIDATE_VERIFICATION_MODE;
+      let csrfRes: { status: number; data: any };
+      try {
+        process.env.CANDIDATE_VERIFICATION_MODE = 'false';
+        csrfRes = await httpRequest(baseUrl, '/api/admin/recovery/live-reconcile', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'x-operator-recovery-secret': secret,
+            'x-operator-id': 'operator-sanjay',
+            Origin: 'https://evil.example.com',
+          },
+          body: { operatorId: 'operator-sanjay', expectedAccountId: ACCOUNT_ID },
+        });
+      } finally {
+        if (previousCandidateModeForCsrf === undefined) {
+          delete process.env.CANDIDATE_VERIFICATION_MODE;
+        } else {
+          process.env.CANDIDATE_VERIFICATION_MODE = previousCandidateModeForCsrf;
+        }
+      }
+      assert(csrfRes.status === 403 && csrfRes.data?.code === 'CSRF_ORIGIN_FORBIDDEN', `Expected 403 CSRF_ORIGIN_FORBIDDEN, got status=${csrfRes.status}, body=${JSON.stringify(csrfRes.data)}`);
 
       const headers = {
         Authorization: `Bearer ${token}`,
@@ -919,39 +1211,301 @@ async function main() {
         Origin: baseUrl,
       };
 
-      const recRes = await httpRequest(baseUrl, '/api/admin/recovery/live-reconcile', {
-        method: 'POST',
-        headers,
-        body: { operatorId: 'operator-sanjay', expectedAccountId: ACCOUNT_ID },
-      });
-      assert(recRes.status === 200, `Expected 200 from /live-reconcile, got ${recRes.status}: ${JSON.stringify(recRes.data)}`);
-      assert(recRes.data.safeToAuthorize === true && recRes.data.evidence, 'Expected safeToAuthorize=true with evidence');
+      // Direct-manual attestation tests use only an in-memory store and
+      // a strict mock transport. No real Capital.com request is permitted.
+      const previousPortfolio = { ...portfolios[0] };
+      const previousMockTransportHook = mockTransportHook;
+      const previousWorkerEnvForAttestation = process.env.ENABLE_TRADING_WORKER;
+      const previousCandidateModeForAttestation = process.env.CANDIDATE_VERIFICATION_MODE;
+      const attestationDealIds = [
+        '00000000-7548-8a33-02c5-e63e000154c4',
+        '00000000-7548-69a7-02c5-e63e000154c4',
+        '00000000-7547-2ab2-02c5-e63e000154c4',
+        '00000000-7548-9afd-02c5-e63e000154c4',
+        '00000000-7548-bca0-02c5-e63e000154c4',
+      ];
+      const attestationRequests: Array<{ endpoint: string; method: string }> = [];
 
-      const stateRes = await httpRequest(baseUrl, '/api/admin/recovery/recover-state', {
-        method: 'POST',
-        headers,
-        body: {
+      try {
+        Object.assign(portfolios[0], {
+          identifier: 'mock-operator',
+          password: 'mock-password',
+          apiKey: 'mock-api-key',
+          accountId: ACCOUNT_ID,
+          cst: 'mock-cst',
+          securityToken: 'mock-security-token',
+          connected: true,
+        });
+        setExecutionFlagsForTest({ authStatus: 'DISCONNECTED' });
+
+        setMockTransportHook(async req => {
+          attestationRequests.push({
+            endpoint: req.endpoint.split('?')[0],
+            method: req.method.toUpperCase(),
+          });
+
+          if (req.method.toUpperCase() !== 'GET') {
+            throw new Error(`TEST BLOCKED NON-GET BROKER REQUEST: ${req.method} ${req.endpoint}`);
+          }
+
+          const endpoint = req.endpoint.split('?')[0];
+
+          if (endpoint === '/accounts') {
+            return {
+              ok: true,
+              status: 200,
+              data: {
+                accounts: [{
+                  accountId: ACCOUNT_ID,
+                  accountName: 'YOUtra Test LIVE Account',
+                  accountType: 'CFD',
+                  currency: 'USD',
+                  preferred: true,
+                }],
+              },
+            };
+          }
+
+          if (endpoint === '/positions') {
+            return {
+              ok: true,
+              status: 200,
+              data: {
+                positions: [
+                  { position: { dealId: attestationDealIds[0], direction: 'BUY', size: 0.01 }, market: { epic: 'XAUUSD' } },
+                  { position: { dealId: attestationDealIds[1], direction: 'SELL', size: 0.1 }, market: { epic: 'US100' } },
+                  { position: { dealId: attestationDealIds[2], direction: 'BUY', size: 0.01 }, market: { epic: 'ETHUSD' } },
+                  { position: { dealId: attestationDealIds[3], direction: 'SELL', size: 0.01 }, market: { epic: 'BTCUSD' } },
+                ],
+              },
+            };
+          }
+
+          if (endpoint === '/workingorders') {
+            return {
+              ok: true,
+              status: 200,
+              data: {
+                workingOrders: [{
+                  workingOrderData: {
+                    dealId: attestationDealIds[4],
+                    direction: 'BUY',
+                    orderType: 'LIMIT',
+                    orderSize: 0.1,
+                  },
+                  marketData: { epic: 'USOIL' },
+                }],
+              },
+            };
+          }
+
+          throw new Error(`TEST BLOCKED UNEXPECTED BROKER ENDPOINT: ${req.method} ${req.endpoint}`);
+        });
+
+        // Isolate route validation from the candidate-mode route lock.
+        // This is a local test server with an in-memory store and strict GET-only
+        // mock transport; the real trading worker remains disabled.
+        process.env.CANDIDATE_VERIFICATION_MODE = 'false';
+        process.env.ENABLE_TRADING_WORKER = 'false';
+
+        // Missing account identity must fail before any broker request.
+        resetMockTransportRequestCounter();
+        const missingAccountRes = await httpRequest(
+          baseUrl,
+          '/api/admin/recovery/attest-direct-manual',
+          {
+            method: 'POST',
+            headers,
+            body: {
+              operatorId: 'operator-sanjay',
+              confirmDirectManual: true,
+              dealIds: attestationDealIds,
+            },
+          }
+        );
+
+        assert(
+          missingAccountRes.status === 409 &&
+          missingAccountRes.data?.errorCode === 'ATTESTATION_NOT_COMPLETED',
+          `Missing expectedAccountId must fail closed; got ${missingAccountRes.status}: ${JSON.stringify(missingAccountRes.data)}`
+        );
+        assert(
+          getMockTransportRequestCounter() === 0,
+          'Missing expectedAccountId must be rejected before any broker request.'
+        );
+
+        // Valid five-item LIVE attestation.
+        resetMockTransportRequestCounter();
+        const attestationBody = {
           operatorId: 'operator-sanjay',
-          confirmed: true,
-          verifiedProductionRevision: REV,
-          verifiedImageDigest: DIGEST,
-          verifiedHistoricalFencingEpoch: 12,
-          canonicalConfig: buildCanonicalUserConfig(),
-          reconciliationEvidence: recRes.data.evidence,
-        },
-      });
-      assert(stateRes.status === 200 && stateRes.data.ok === true, `Expected 200 ok from /recover-state, got ${stateRes.status}: ${JSON.stringify(stateRes.data)}`);
-      assert(stateRes.data.tradingStateCreated === true, 'Must create trading_state/primary');
-      assert(stateRes.data.safetyStateCreated === true, 'Must create safety_state');
-      assert(stateRes.data.deploymentAuthorityCreated === false, 'Must preserve existing deployment_authority');
+          expectedAccountId: ACCOUNT_ID,
+          confirmDirectManual: true,
+          dealIds: attestationDealIds,
+        };
+
+        const firstAttestation = await httpRequest(
+          baseUrl,
+          '/api/admin/recovery/attest-direct-manual',
+          { method: 'POST', headers, body: attestationBody }
+        );
+
+        assert(
+          firstAttestation.status === 200 && firstAttestation.data?.ok === true,
+          `Expected successful direct-manual attestation, got ${firstAttestation.status}: ${JSON.stringify(firstAttestation.data)}`
+        );
+        assert(firstAttestation.data.attestedCount === 5, 'Exactly five items must be attested.');
+        assert(firstAttestation.data.newlyWrittenAttestationCount === 5, 'First run must write exactly five new audit records.');
+        assert(firstAttestation.data.accountId === ACCOUNT_ID, 'Attestation must report the explicitly verified account.');
+        assert(firstAttestation.data.accountEnvironment === 'LIVE', 'Attestation must identify the account as LIVE.');
+        assert(firstAttestation.data.brokerActionsPerformed === 0, 'Attestation must perform zero broker mutations.');
+        assert(firstAttestation.data.auditPersistence === 'STRICT', 'Attestation must use strict audit persistence.');
+
+        assert(attestationRequests.length >= 3, 'Expected fresh account, positions, and working-orders GET snapshots.');
+        assert(
+          attestationRequests.every(r =>
+            r.method === 'GET' &&
+            ['/accounts', '/positions', '/workingorders'].includes(r.endpoint)
+          ),
+          `Only approved GET endpoints are permitted: ${JSON.stringify(attestationRequests)}`
+        );
+
+        const auditAfterFirstRun = await securityStore.listAllOperatorAuditLogs();
+        const successfulAttestations = auditAfterFirstRun.filter(record =>
+          record.action === 'CAPITAL_DIRECT_MANUAL_ATTESTATION' &&
+          attestationDealIds.includes(String(record.details?.dealId || ''))
+        );
+
+        assert(successfulAttestations.length === 5, `Expected exactly five durable attestation records, got ${successfulAttestations.length}.`);
+
+        for (const dealId of attestationDealIds) {
+          const record = successfulAttestations.find(r => String(r.details?.dealId || '') === dealId);
+          assert(Boolean(record), `Missing durable audit record for ${dealId}.`);
+
+          const expectedAuditId = `manual-attestation-${crypto
+            .createHash('sha256')
+            .update(`${ACCOUNT_ID}:${dealId}`)
+            .digest('hex')}`;
+
+          assert(record!.auditId === expectedAuditId, `Audit ID is not deterministic for ${dealId}.`);
+          assert(record!.outcome === 'EXECUTED', `Audit outcome must be EXECUTED for ${dealId}.`);
+          assert(record!.details?.operatorAttestation === true, `Operator attestation flag missing for ${dealId}.`);
+          assert(record!.details?.source === 'DIRECT_CAPITAL_TERMINAL', `Direct-terminal source missing for ${dealId}.`);
+        }
+
+        // Same operator retry: verify broker snapshots again, but write no duplicates.
+        const secondAttestation = await httpRequest(
+          baseUrl,
+          '/api/admin/recovery/attest-direct-manual',
+          { method: 'POST', headers, body: attestationBody }
+        );
+
+        assert(
+          secondAttestation.status === 200 && secondAttestation.data?.ok === true,
+          `Idempotent retry failed: ${secondAttestation.status}: ${JSON.stringify(secondAttestation.data)}`
+        );
+        assert(secondAttestation.data.attestedCount === 5, 'Retry must recognize all five previously attested items.');
+        assert(secondAttestation.data.newlyWrittenAttestationCount === 0, 'Retry must write zero duplicate audit records.');
+        assert(secondAttestation.data.brokerActionsPerformed === 0, 'Retry must perform zero broker mutations.');
+
+        const auditAfterRetry = await securityStore.listAllOperatorAuditLogs();
+        const finalSuccessfulAttestations = auditAfterRetry.filter(record =>
+          record.action === 'CAPITAL_DIRECT_MANUAL_ATTESTATION' &&
+          attestationDealIds.includes(String(record.details?.dealId || ''))
+        );
+        assert(finalSuccessfulAttestations.length === 5, 'Retry must leave exactly five successful attestation records.');
+
+        assert(
+          attestationRequests.every(r =>
+            r.method === 'GET' &&
+            ['/accounts', '/positions', '/workingorders'].includes(r.endpoint)
+          ),
+          'A non-GET or unexpected endpoint was attempted during attestation tests.'
+        );
+
+        console.log('✓ PASS: Direct-manual attestation rejects missing account ID before broker calls.');
+        console.log('✓ PASS: Five LIVE items produce five deterministic immutable audit records.');
+        console.log('✓ PASS: Same-operator retry is idempotent and creates zero duplicate records.');
+        console.log('✓ PASS: Mock broker transport observed GET-only approved endpoints.');
+      } finally {
+        Object.assign(portfolios[0], previousPortfolio);
+        setMockTransportHook(previousMockTransportHook);
+        setExecutionFlagsForTest({ authStatus: 'DISCONNECTED' });
+        if (previousWorkerEnvForAttestation === undefined) delete process.env.ENABLE_TRADING_WORKER;
+        else process.env.ENABLE_TRADING_WORKER = previousWorkerEnvForAttestation;
+        if (previousCandidateModeForAttestation === undefined) delete process.env.CANDIDATE_VERIFICATION_MODE;
+        else process.env.CANDIDATE_VERIFICATION_MODE = previousCandidateModeForAttestation;
+      }
+
+      // Exercise the complete recovery flow only against the in-memory test
+      // database and mocked read-only broker transport.
+      const previousCandidateModeForRecovery = process.env.CANDIDATE_VERIFICATION_MODE;
+      const previousProductionKeyForRecovery = process.env.TERMINAL_ENCRYPTION_KEY;
+      const previousWorkerModeForRecovery = process.env.ENABLE_TRADING_WORKER;
+
+      try {
+        process.env.CANDIDATE_VERIFICATION_MODE = 'false';
+        process.env.ENABLE_TRADING_WORKER = 'false';
+
+        // Reuse only the random test key created by this test; never a production key.
+        const isolatedTestKey = process.env.CANDIDATE_TERMINAL_ENCRYPTION_KEY;
+        if (!isolatedTestKey) {
+          throw new Error('Isolated candidate test encryption key is missing.');
+        }
+        process.env.TERMINAL_ENCRYPTION_KEY = isolatedTestKey;
+
+        const recRes = await httpRequest(baseUrl, '/api/admin/recovery/live-reconcile', {
+          method: 'POST',
+          headers,
+          body: { operatorId: 'operator-sanjay', expectedAccountId: ACCOUNT_ID },
+        });
+        assert(recRes.status === 200, `Expected 200 from /live-reconcile, got ${recRes.status}: ${JSON.stringify(recRes.data)}`);
+        assert(recRes.data.safeToAuthorize === true && recRes.data.evidence, 'Expected safeToAuthorize=true with evidence');
+
+        const stateRes = await httpRequest(baseUrl, '/api/admin/recovery/recover-state', {
+          method: 'POST',
+          headers,
+          body: {
+            operatorId: 'operator-sanjay',
+            confirmed: true,
+            verifiedProductionRevision: REV,
+            verifiedImageDigest: DIGEST,
+            verifiedHistoricalFencingEpoch: 12,
+            canonicalConfig: buildCanonicalUserConfig(),
+            reconciliationEvidence: recRes.data.evidence,
+          },
+        });
+        assert(stateRes.status === 200 && stateRes.data.ok === true, `Expected 200 ok from /recover-state, got ${stateRes.status}: ${JSON.stringify(stateRes.data)}`);
+        assert(stateRes.data.tradingStateCreated === true, 'Must create trading_state/primary');
+        assert(stateRes.data.safetyStateCreated === true, 'Must create safety_state');
+        assert(stateRes.data.deploymentAuthorityCreated === false, 'Must preserve existing deployment_authority');
+      } finally {
+        if (previousCandidateModeForRecovery === undefined) delete process.env.CANDIDATE_VERIFICATION_MODE;
+        else process.env.CANDIDATE_VERIFICATION_MODE = previousCandidateModeForRecovery;
+
+        if (previousProductionKeyForRecovery === undefined) delete process.env.TERMINAL_ENCRYPTION_KEY;
+        else process.env.TERMINAL_ENCRYPTION_KEY = previousProductionKeyForRecovery;
+
+        if (previousWorkerModeForRecovery === undefined) delete process.env.ENABLE_TRADING_WORKER;
+        else process.env.ENABLE_TRADING_WORKER = previousWorkerModeForRecovery;
+      }
     } finally {
       await new Promise<void>(resolve => server.close(() => resolve()));
+      securityStore.setAdapterForTest(previousAdapter);
       setRecoveryFirestoreDbForTest(null);
       setReconciliationBrokerGetForTest(null);
       if (prevSecret === undefined) delete process.env.OPERATOR_RECOVERY_SECRET;
       else process.env.OPERATOR_RECOVERY_SECRET = prevSecret;
       if (prevAllowed === undefined) delete process.env.ALLOWED_ORIGINS;
       else process.env.ALLOWED_ORIGINS = prevAllowed;
+
+      if (prevCandidateMode === undefined) delete process.env.CANDIDATE_VERIFICATION_MODE;
+      else process.env.CANDIDATE_VERIFICATION_MODE = prevCandidateMode;
+      if (prevCandidateKey === undefined) delete process.env.CANDIDATE_TERMINAL_ENCRYPTION_KEY;
+      else process.env.CANDIDATE_TERMINAL_ENCRYPTION_KEY = prevCandidateKey;
+      if (prevProductionKey === undefined) delete process.env.TERMINAL_ENCRYPTION_KEY;
+      else process.env.TERMINAL_ENCRYPTION_KEY = prevProductionKey;
+      if (prevSecretManagerName === undefined) delete process.env.SECRET_MANAGER_SECRET_NAME;
+      else process.env.SECRET_MANAGER_SECRET_NAME = prevSecretManagerName;
     }
 
     console.log('✓ PASS [6/6]: Authenticated /api/admin/recovery/live-reconcile & /api/admin/recovery/recover-state end-to-end verified.');

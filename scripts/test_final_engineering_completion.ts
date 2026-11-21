@@ -13,7 +13,7 @@
  * 3. 3C: Operator recovery security (`OPERATOR_RECOVERY_SECRET` >= 32 chars, authenticated operator role,
  *        CSRF/Origin protection, and fail-closed pre-execution audit logging).
  * 4. 3D & 3E: Strategy & saved configuration preservation (pure Renko brick-run entries & 1-brick reversal exits,
- *        Supertrend inactive in execution, ATR(5) session calculation & ETHUSD saved `atrDiv: 10`,
+ *        Supertrend inactive in execution, ATR(5) session calculation & ETHUSD saved `atrDiv: 5`,
  *        US100 `first_crossover`, 0.5% + 0.5% margin, all 5 instruments MANUAL).
  * 5. 3F: Documentation, rules, `.env.example`, and `live_station_state.json` consistency with
  *        historically verified production identity (`youtra-multi-portfolio-bot`, `europe-west3`,
@@ -43,6 +43,7 @@ import {
   runBootstrapVerificationTests,
   bootstrapProductionFirestoreAtomic,
   buildValidTestEvidence,
+  buildValidTestCanonicalConfig,
   MockFirestoreDb,
 } from './bootstrap_production_firestore';
 
@@ -291,11 +292,11 @@ async function main() {
       assert(cfg.redExit === 1 && cfg.greenCover === 1, `${ep} redExit/greenCover must be 1`);
       assert(cfg.lot1MarginPct === 0.5 && cfg.lot2MarginPct === 0.5, `${ep} margin split must be 0.5% + 0.5%`);
     }
-    assert(liveStateRaw.symbolConfigs.ETHUSD.atrDiv === 10, 'ETHUSD saved atrDiv must be 10');
+    assert(liveStateRaw.symbolConfigs.ETHUSD.atrDiv === 5, 'ETHUSD default saved atrDiv must be 5');
     assert(liveStateRaw.symbolConfigs.US100.entryMode === 'first_crossover', 'US100 saved entryMode must be first_crossover');
     assert(liveStateRaw.renkoCheckpoints && typeof liveStateRaw.renkoCheckpoints === 'object', 'Renko checkpoints must be preserved');
 
-    console.log('✓ PASS [4/7] (3E): Strategy & saved configuration (all 5 MANUAL, ETHUSD atrDiv=10, US100 first_crossover, 0.5%+0.5% margin, Renko checkpoints) verified.\n');
+    console.log('✓ PASS [4/7] (3E): Strategy & saved configuration (all 5 MANUAL, all ATR divisors=5, US100 first_crossover, 0.5%+0.5% margin, Renko checkpoints) verified.\n');
     passed++;
   }
 
@@ -354,7 +355,7 @@ async function main() {
 
     // 1. Direct verification on real 15m market candles: exact 23h (92 bars = 1,380 min) vs old 20h (80 bars)
     const xauAtr23h = computeSessionAtrAndBrickSize(xauCandles, 0.01, 5, 5, APPROVED_ATR_LOOKBACK_MINUTES);
-    const ethAtr23h = computeSessionAtrAndBrickSize(ethCandles, 0.01, 5, 10, APPROVED_ATR_LOOKBACK_MINUTES);
+    const ethAtr23h = computeSessionAtrAndBrickSize(ethCandles, 0.01, 5, 5, APPROVED_ATR_LOOKBACK_MINUTES);
     assert(xauAtr23h.barsPerSession === 92, `Expected 92 x 15m bars per 23h session, got ${xauAtr23h.barsPerSession}`);
     assert(xauAtr23h.sessionDurationMinutes === 1380, `Expected 1380m session, got ${xauAtr23h.sessionDurationMinutes}`);
     assert(xauAtr23h.sessionsCount === 6, `Expected 6 sessions (atrLen+1), got ${xauAtr23h.sessionsCount}`);
@@ -362,8 +363,8 @@ async function main() {
     assert(ethAtr23h.barsPerSession === 92 && ethAtr23h.sessionDurationMinutes === 1380, 'ETHUSD must use 92x15m (1,380m) sessions');
 
     // Lookback invariance between 1k, 5k, and 8k bars under 23h window
-    const eth1k = computeSessionAtrAndBrickSize(ethCandles.slice(-1000), 0.01, 5, 10, APPROVED_ATR_LOOKBACK_MINUTES);
-    const eth5k = computeSessionAtrAndBrickSize(ethCandles.slice(-5000), 0.01, 5, 10, APPROVED_ATR_LOOKBACK_MINUTES);
+    const eth1k = computeSessionAtrAndBrickSize(ethCandles.slice(-1000), 0.01, 5, 5, APPROVED_ATR_LOOKBACK_MINUTES);
+    const eth5k = computeSessionAtrAndBrickSize(ethCandles.slice(-5000), 0.01, 5, 5, APPROVED_ATR_LOOKBACK_MINUTES);
     assert(
       eth1k.atr23h === ethAtr23h.atr23h &&
         eth5k.atr23h === ethAtr23h.atr23h &&
@@ -383,6 +384,7 @@ async function main() {
       operatorId: 'Sanjay Jaiswal (Live)',
       verifiedHistoricalFencingEpoch: 100,
       reconciliationEvidence: buildValidTestEvidence(nowMs),
+      canonicalConfig: buildValidTestCanonicalConfig(),
       targetDatabaseId: 'ai-studio-capitalcomrenkoa-51c13232-27aa-45fd-b7c0-88b3ace1042e',
       nowMs,
     });
@@ -409,7 +411,7 @@ async function main() {
 
       const snap = getTradingTestSnapshotForTest();
       assert(snap.symbolsState.ETHUSD.config.atrLen === 5, 'Restored ETHUSD atrLen must stay 5');
-      assert(snap.symbolsState.ETHUSD.config.atrDiv === 10, 'Restored ETHUSD atrDiv must stay 10');
+      assert(snap.symbolsState.ETHUSD.config.atrDiv === 5, 'Restored ETHUSD atrDiv must stay 5');
       assert(snap.symbolsState.XAUUSD.config.atrLen === 5 && snap.symbolsState.XAUUSD.config.atrDiv === 5, 'Restored XAUUSD atrLen=5, atrDiv=5');
       assert(snap.symbolsState.US100.config.entryMode === 'first_crossover', 'Restored US100 entryMode must stay first_crossover');
       for (const ep of ['XAUUSD', 'US100', 'ETHUSD', 'BTCUSD', 'USOIL'] as const) {
@@ -432,12 +434,12 @@ async function main() {
       );
       assert(
         ethSym.atr23h === ethAtr23h.atr23h && ethSym.brickSize === ethAtr23h.brickSize,
-        `Live ETHUSD recomputeRenkoForSymbol with atrDiv=10 must produce 23h atr=${ethAtr23h.atr23h}, bs=${ethAtr23h.brickSize} (got atr=${ethSym.atr23h}, bs=${ethSym.brickSize})`
+        `Live ETHUSD recomputeRenkoForSymbol with atrDiv=5 must produce 23h atr=${ethAtr23h.atr23h}, bs=${ethAtr23h.brickSize} (got atr=${ethSym.atr23h}, bs=${ethSym.brickSize})`
       );
 
       console.log(
         `✓ PASS [6/7]: Approved 23-hour (${APPROVED_ATR_LOOKBACK_MINUTES}m / 92x15m) ATR lookback preserved across restart & config restoration ` +
-          `(XAUUSD atr=${xauSym.atr23h}/bs=${xauSym.brickSize}, ETHUSD atrDiv=10 atr=${ethSym.atr23h}/bs=${ethSym.brickSize}).\n`
+          `(XAUUSD atr=${xauSym.atr23h}/bs=${xauSym.brickSize}, ETHUSD atrDiv=5 atr=${ethSym.atr23h}/bs=${ethSym.brickSize}).\n`
       );
       passed++;
     } finally {

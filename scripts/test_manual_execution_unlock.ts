@@ -728,7 +728,7 @@ async function runManualExecutionUnlockSuite() {
     for (const ep of ['XAUUSD', 'US100', 'ETHUSD', 'BTCUSD', 'USOIL']) {
       assert(liveStateRaw.symbolConfigs?.[ep]?.autoMode === false, `${ep} remains MANUAL in live_station_state.json`);
     }
-    assert(liveStateRaw.symbolConfigs?.ETHUSD?.atrDiv === 10, 'ETHUSD atrDiv remains 10');
+    assert(liveStateRaw.symbolConfigs?.ETHUSD?.atrDiv === 5, 'ETHUSD default atrDiv is 5');
     console.log('  [PASS] 10/10 Zero external real broker requests; persisted live state preserves MANUAL & ATR config.');
     passed++;
 

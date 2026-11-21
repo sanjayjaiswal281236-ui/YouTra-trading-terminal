@@ -391,7 +391,9 @@ export interface BackingStoreAdapter {
     }
   ): Promise<{ ok: true; record: DurableTradingStateRecord } | { ok: false; reason: string }>;
   appendOperatorAuditLog(entry: OperatorAuditLogRecord): Promise<void>;
+  getOperatorAuditLogById(auditId: string): Promise<OperatorAuditLogRecord | null>;
   listOperatorAuditLogs(limit?: number): Promise<OperatorAuditLogRecord[]>;
+  listAllOperatorAuditLogs(): Promise<OperatorAuditLogRecord[]>;
   getSafetyControlState(): Promise<
     { ok: true; exists: boolean; data: SafetyControlStateRecord | null } | { ok: false; errorCode: string; message: string }
   >;
@@ -772,13 +774,16 @@ export class RealFirestoreAdapter implements BackingStoreAdapter {
   }
 
   async getWorkerLeaseRecord(): Promise<WorkerLeaseRecord | null> {
-    if (!this.db) return null;
+    if (!this.db) {
+      throw new Error('WORKER_LEASE_READ_FAILED_CLOSED: Firestore is not configured.');
+    }
     try {
       const snap = await this.db.collection(LEASE_COLLECTION).doc(LEASE_DOC_ID).get();
       if (!snap.exists) return null;
       return snap.data() as WorkerLeaseRecord;
-    } catch {
-      return null;
+    } catch (err) {
+      console.error('[WorkerLease] Firestore read failed; refusing to assume no lease.', err);
+      throw new Error('WORKER_LEASE_READ_FAILED_CLOSED: Lease state is unavailable.');
     }
   }
 
@@ -1321,17 +1326,22 @@ export class RealFirestoreAdapter implements BackingStoreAdapter {
   }
 
   async listUnresolvedExecutionIntents(): Promise<ExecutionIntentRecord[]> {
-    if (!this.db) return [];
+    if (!this.db) {
+      throw new Error('EXECUTION_INTENTS_READ_FAILED_CLOSED: Firestore is not configured.');
+    }
     try {
       const snap = await this.db.collection(INTENTS_COLLECTION).where('status', 'in', [...UNRESOLVED_INTENT_STATUSES]).get();
       return snap.docs.map(d => d.data() as ExecutionIntentRecord);
-    } catch {
-      return [];
+    } catch (err) {
+      console.error('[ExecutionIntents] Unresolved-intent read failed.', err);
+      throw new Error('EXECUTION_INTENTS_READ_FAILED_CLOSED: Unresolved intents are unavailable.');
     }
   }
 
   async listRecentExecutionIntents(limit: number = 100): Promise<ExecutionIntentRecord[]> {
-    if (!this.db) return [];
+    if (!this.db) {
+      throw new Error('RECENT_INTENTS_READ_FAILED_CLOSED: Firestore is not configured.');
+    }
     try {
       const snap = await this.db
         .collection(INTENTS_COLLECTION)
@@ -1339,8 +1349,9 @@ export class RealFirestoreAdapter implements BackingStoreAdapter {
         .limit(limit)
         .get();
       return snap.docs.map(d => d.data() as ExecutionIntentRecord);
-    } catch {
-      return [];
+    } catch (err) {
+      console.error('[ExecutionIntents] Recent-intent read failed.', err);
+      throw new Error('RECENT_INTENTS_READ_FAILED_CLOSED: Historical intents are unavailable.');
     }
   }
 
@@ -1370,8 +1381,48 @@ export class RealFirestoreAdapter implements BackingStoreAdapter {
       };
     }
     try {
+      const authRef = this.db.collection(SYSTEM_CONTROL_COLLECTION).doc(DEPLOYMENT_AUTHORITY_DOC_ID);
       const intentRef = this.db.collection(INTENTS_COLLECTION).doc(params.intentId);
       const res = await this.db.runTransaction(async transaction => {
+        // Intent claims require the same active deployment authority as worker leases.
+        // Validate authority inside the transaction before reading or mutating an intent.
+        const authSnap = await transaction.get(authRef);
+        if (!authSnap.exists) {
+          return {
+            claimed: false,
+            intent: null as any,
+            reason: 'DEPLOYMENT_AUTHORITY_MISSING_FAIL_CLOSED (terminal_system_control/deployment_authority missing)',
+          };
+        }
+
+        const authData = authSnap.data() as DeploymentAuthorityRecord;
+        const currentKRevision = params.revision || process.env.K_REVISION || 'local';
+
+        if (authData.authorityState !== 'ACTIVE') {
+          return {
+            claimed: false,
+            intent: null as any,
+            reason: `DEPLOYMENT_AUTHORITY_NOT_ACTIVE (${authData.authorityState})`,
+          };
+        }
+
+        if (currentKRevision !== authData.authorizedProductionRevision) {
+          return {
+            claimed: false,
+            intent: null as any,
+            reason: `REVISION_NOT_AUTHORIZED (Current: ${currentKRevision}, Authorized: ${authData.authorizedProductionRevision})`,
+          };
+        }
+
+        const minEpochToken = authData.activeFencingEpoch || 0;
+        if (params.fencingToken < minEpochToken) {
+          return {
+            claimed: false,
+            intent: null as any,
+            reason: `FENCING_EPOCH_REJECTED (Provided: ${params.fencingToken}, Minimum: ${minEpochToken})`,
+          };
+        }
+
         const snap = await transaction.get(intentRef);
         if (!snap.exists) {
           const newRec: ExecutionIntentRecord = {
@@ -1681,20 +1732,83 @@ export class RealFirestoreAdapter implements BackingStoreAdapter {
     if (!this.db) {
       throw new Error('FIRESTORE_UNCONFIGURED_FAIL_CLOSED: Cannot persist operator audit log without Firestore.');
     }
-    await this.db.collection(OPERATOR_AUDIT_COLLECTION).doc(entry.auditId).set(entry);
+    await this.db.collection(OPERATOR_AUDIT_COLLECTION).doc(entry.auditId).create(entry);
+  }
+
+  async getOperatorAuditLogById(auditId: string): Promise<OperatorAuditLogRecord | null> {
+    if (!this.db) {
+      throw new Error('OPERATOR_AUDIT_READ_FAILED_CLOSED: Firestore is not configured.');
+    }
+    try {
+      const snap = await this.db.collection(OPERATOR_AUDIT_COLLECTION).doc(auditId).get();
+      return snap.exists ? snap.data() as OperatorAuditLogRecord : null;
+    } catch (err) {
+      console.error('[OperatorAudit] Direct audit-record lookup failed closed.', err);
+      throw new Error('OPERATOR_AUDIT_READ_FAILED_CLOSED: Audit record lookup is unavailable.');
+    }
   }
 
   async listOperatorAuditLogs(limit: number = 100): Promise<OperatorAuditLogRecord[]> {
-    if (!this.db) return [];
+    if (!this.db) {
+      throw new Error('OPERATOR_AUDIT_READ_FAILED_CLOSED: Firestore is not configured.');
+    }
+
     try {
       const snap = await this.db
         .collection(OPERATOR_AUDIT_COLLECTION)
         .orderBy('timestampMs', 'desc')
         .limit(limit)
         .get();
+
       return snap.docs.map(d => d.data() as OperatorAuditLogRecord);
-    } catch {
-      return [];
+    } catch (err) {
+      console.error(
+        '[OperatorAudit] Firestore audit-log read failed; refusing to treat unavailable evidence as empty.',
+        err,
+      );
+      throw new Error('OPERATOR_AUDIT_READ_FAILED_CLOSED: Firestore audit history is unavailable.');
+    }
+  }
+
+  async listAllOperatorAuditLogs(): Promise<OperatorAuditLogRecord[]> {
+    if (!this.db) {
+      throw new Error('OPERATOR_AUDIT_READ_FAILED_CLOSED: Firestore is not configured.');
+    }
+
+    try {
+      const records: OperatorAuditLogRecord[] = [];
+      let query: any = this.db
+        .collection(OPERATOR_AUDIT_COLLECTION)
+        .orderBy('timestampMs', 'desc')
+        .limit(500);
+
+      while (true) {
+        const snap = await query.get();
+        if (!snap || !Array.isArray(snap.docs)) {
+          throw new Error('Invalid Firestore audit page response.');
+        }
+
+        for (const doc of snap.docs) {
+          records.push(doc.data() as OperatorAuditLogRecord);
+        }
+
+        if (snap.docs.length < 500) break;
+        const lastDocument = snap.docs[snap.docs.length - 1];
+        if (!lastDocument) throw new Error('Missing Firestore audit pagination cursor.');
+        query = this.db
+          .collection(OPERATOR_AUDIT_COLLECTION)
+          .orderBy('timestampMs', 'desc')
+          .startAfter(lastDocument)
+          .limit(500);
+      }
+
+      return records;
+    } catch (err) {
+      console.error(
+        '[OperatorAudit] Complete Firestore audit-history read failed; refusing partial evidence.',
+        err,
+      );
+      throw new Error('OPERATOR_AUDIT_READ_FAILED_CLOSED: Complete Firestore audit history is unavailable.');
     }
   }
 
@@ -2791,11 +2905,25 @@ export class InProcessTestStoreAdapter implements BackingStoreAdapter {
     if (this.simulatedAuditFailure) {
       throw new Error('SIMULATED_AUDIT_LOG_PERSISTENCE_FAILURE');
     }
+    if (this.operatorAuditLogs.some(record => record.auditId === entry.auditId)) {
+      const error: any = new Error('ALREADY_EXISTS: Operator audit record already exists.');
+      error.code = 6;
+      throw error;
+    }
     this.operatorAuditLogs.unshift({ ...entry });
+  }
+
+  async getOperatorAuditLogById(auditId: string): Promise<OperatorAuditLogRecord | null> {
+    const record = this.operatorAuditLogs.find(item => item.auditId === auditId);
+    return record ? JSON.parse(JSON.stringify(record)) : null;
   }
 
   async listOperatorAuditLogs(limit: number = 100): Promise<OperatorAuditLogRecord[]> {
     return this.operatorAuditLogs.slice(0, limit).map(r => ({ ...r }));
+  }
+
+  async listAllOperatorAuditLogs(): Promise<OperatorAuditLogRecord[]> {
+    return this.operatorAuditLogs.map(r => ({ ...r }));
   }
 
   async getSafetyControlState(): Promise<
@@ -3937,8 +4065,16 @@ export class PersistentSecurityStore {
     return this.adapter.appendOperatorAuditLog(entry);
   }
 
+  async getOperatorAuditLogById(auditId: string): Promise<OperatorAuditLogRecord | null> {
+    return this.adapter.getOperatorAuditLogById(auditId);
+  }
+
   async listOperatorAuditLogs(limit: number = 100): Promise<OperatorAuditLogRecord[]> {
     return this.adapter.listOperatorAuditLogs(limit);
+  }
+
+  async listAllOperatorAuditLogs(): Promise<OperatorAuditLogRecord[]> {
+    return this.adapter.listAllOperatorAuditLogs();
   }
 
   async getSafetyControlState(): Promise<

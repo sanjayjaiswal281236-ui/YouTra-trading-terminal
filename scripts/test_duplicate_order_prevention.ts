@@ -865,7 +865,7 @@ async function runDuplicateOrderPreventionTests() {
   // -------------------------------------------------------------------------
   console.log('TEST 17: Approved Renko Strategy Restoration (redExit=1, greenCover=1, 2-Brick Stop, No 15m Cooldown)');
   // Requirement 5.1: Verify redExit=1, greenCover=1, lot1MarginPct=5, lot2MarginPct=5 across all 5 instruments,
-  // ETHUSD atrDiv=10, and US100 entryMode='first_crossover'
+  // all instruments default to atrDiv=5, and US100 entryMode='first_crossover'
   const allEpics = ['XAUUSD', 'US100', 'ETHUSD', 'BTCUSD', 'USOIL'] as const;
   for (const ep of allEpics) {
     const cfg = symbolsState[ep].config;
@@ -876,13 +876,13 @@ async function runDuplicateOrderPreventionTests() {
       throw new Error(`FAIL: ${ep} must have lot1MarginPct=0.5 and lot2MarginPct=0.5 (1% total), got ${cfg.lot1MarginPct}/${cfg.lot2MarginPct}`);
     }
   }
-  if (symbolsState.ETHUSD.config.atrDiv !== 10) {
-    throw new Error(`FAIL: ETHUSD atrDiv must be 10, got ${symbolsState.ETHUSD.config.atrDiv}`);
+  if (symbolsState.ETHUSD.config.atrDiv !== 5) {
+    throw new Error(`FAIL: ETHUSD default atrDiv must be 5, got ${symbolsState.ETHUSD.config.atrDiv}`);
   }
   if (symbolsState.US100.config.entryMode !== 'first_crossover') {
     throw new Error(`FAIL: US100 entryMode must be 'first_crossover', got ${symbolsState.US100.config.entryMode}`);
   }
-  console.log('  Verified all 5 instruments: redExit=1, greenCover=1, lot1MarginPct=0.5, lot2MarginPct=0.5 (1% total), ETHUSD.atrDiv=10, US100.entryMode=first_crossover');
+  console.log('  Verified all 5 instruments: redExit=1, greenCover=1, lot1MarginPct=0.5, lot2MarginPct=0.5 (1% total), all atrDiv=5, US100.entryMode=first_crossover');
 
   // Requirement 5.2: Reversal exit after 1 confirmed opposite brick AND 2-brick protective stop distance
   const symGold = symbolsState.XAUUSD;

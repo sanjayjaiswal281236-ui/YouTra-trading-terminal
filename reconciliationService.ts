@@ -12,6 +12,7 @@
 
 import {
   ExecutionIntentRecord,
+  OperatorAuditLogRecord,
   UNRESOLVED_INTENT_STATUSES,
   WorkerLeaseRecord,
 } from './vaultStore';
@@ -48,6 +49,7 @@ export interface LiveReconciliationInput {
   getWorkerLeaseRecord: () => Promise<WorkerLeaseRecord | null>;
   listUnresolvedExecutionIntents: () => Promise<ExecutionIntentRecord[]>;
   listRecentExecutionIntents: (limit?: number) => Promise<ExecutionIntentRecord[]>;
+  listAllOperatorAuditLogs?: () => Promise<OperatorAuditLogRecord[]>;
   knownRegistries?: Partial<KnownDealRegistries>;
   activityLookbackMs?: number;
   nowMs?: number;
@@ -153,13 +155,14 @@ export async function collectLiveBrokerAndFirestoreReconciliation(
   const activityToStr = normalizeIsoWindow(nowMs);
   const activityEndpointWithQuery = `/history/activity?from=${encodeURIComponent(activityFromStr)}&to=${encodeURIComponent(activityToStr)}&detailed=true`;
 
-  const [posRes, woRes, actRes, unresolvedIntents, recentIntents, leaseRecord] = await Promise.all([
+  const [posRes, woRes, actRes, unresolvedIntents, recentIntents, leaseRecord, auditLogs] = await Promise.all([
     input.brokerGet('/positions'),
     input.brokerGet('/workingorders'),
     input.brokerGet(activityEndpointWithQuery),
     input.listUnresolvedExecutionIntents(),
     input.listRecentExecutionIntents(200),
     input.getWorkerLeaseRecord(),
+    input.listAllOperatorAuditLogs ? input.listAllOperatorAuditLogs() : Promise.reject(new Error('Complete operator audit history is required for live reconciliation.')),
   ]);
 
   const posFetchedAtMs = nowMs;
@@ -172,6 +175,29 @@ export async function collectLiveBrokerAndFirestoreReconciliation(
   const youtraManualDealIds = new Set<string>(input.knownRegistries?.youtraManualDealIds || []);
   const confirmedAutoIntentDealIds = new Set<string>(input.knownRegistries?.confirmedAutoIntentDealIds || []);
   const confirmedAutoIntentDealReferences = new Set<string>(input.knownRegistries?.confirmedAutoIntentDealReferences || []);
+
+  const hasCapitalDirectManualAttestation = (
+    itemType: 'POSITION' | 'WORKING_ORDER',
+    dealId: string,
+    epic: string,
+    direction: 'BUY' | 'SELL',
+    size: number,
+    orderType?: 'LIMIT' | 'STOP',
+  ): boolean => auditLogs.some(record => {
+    const d = record?.details || {};
+    return record?.action === 'CAPITAL_DIRECT_MANUAL_ATTESTATION'
+      && record?.outcome === 'EXECUTED'
+      && d.operatorAttestation === true
+      && d.source === 'DIRECT_CAPITAL_TERMINAL'
+      && d.itemType === itemType
+      && String(d.accountId || '') === String(verifiedAccountId || '')
+      && String(d.dealId || '') === dealId
+      && String(d.epic || '') === epic
+      && String(d.direction || '').toUpperCase() === direction
+      && Number.isFinite(Number(d.size))
+      && Math.abs(Number(d.size) - size) < 1e-9
+      && (itemType !== 'WORKING_ORDER' || d.orderType === orderType);
+  });
 
   for (const intent of recentIntents) {
     if (intent.status === 'CONFIRMED') {
@@ -196,11 +222,13 @@ export async function collectLiveBrokerAndFirestoreReconciliation(
       const m = item?.market || {};
       const dealId = String(p?.dealId || '').trim();
       const epic = String(m?.epic || p?.epic || 'UNKNOWN').trim();
-      const direction: 'BUY' | 'SELL' = String(p?.direction || '').toUpperCase() === 'SELL' ? 'SELL' : 'BUY';
+      const rawDirection = String(p?.direction ?? '').toUpperCase();
+      const directionValid = rawDirection === 'BUY' || rawDirection === 'SELL';
+      const direction: 'BUY' | 'SELL' = directionValid ? rawDirection as 'BUY' | 'SELL' : 'BUY';
       const size = Number(p?.size);
 
-      if (!dealId || !Number.isFinite(size) || size <= 0) {
-        const msg = `INVALID_BROKER_POSITION_RECORD: Position missing valid dealId or size (dealId=${dealId || 'empty'}, epic=${epic}, size=${String(p?.size)}).`;
+      if (!dealId || !directionValid || !Number.isFinite(size) || size <= 0) {
+        const msg = `INVALID_BROKER_POSITION_RECORD: Position missing valid dealId, explicit BUY/SELL direction, or positive size (dealId=${dealId || 'empty'}, epic=${epic}, direction=${String(p?.direction)}, size=${String(p?.size)}).`;
         blockers.push(msg);
         uncertaintyFlags.push(msg);
         ambiguityItems.push({ domain: 'POSITION', refId: dealId || epic, reason: msg });
@@ -219,9 +247,12 @@ export async function collectLiveBrokerAndFirestoreReconciliation(
 
       const isKnownAuto = autoDealIds.has(dealId) || confirmedAutoIntentDealIds.has(dealId);
       const isKnownYoutraManual = youtraManualDealIds.has(dealId);
+      const isCapitalDirectManual = hasCapitalDirectManualAttestation('POSITION', dealId, epic, direction, size);
 
-      if (isKnownAuto && isKnownYoutraManual) {
-        const msg = `OWNERSHIP_COLLISION_POSITION: Deal ${dealId} (${epic}) appears in both AUTO and MANUAL registries.`;
+      if ((isKnownAuto && isKnownYoutraManual)
+        || (isKnownAuto && isCapitalDirectManual)
+        || (isKnownYoutraManual && isCapitalDirectManual)) {
+        const msg = `OWNERSHIP_COLLISION_POSITION: Deal ${dealId} (${epic}) appears in multiple ownership records.`;
         blockers.push(msg);
         uncertaintyFlags.push(msg);
         ambiguityItems.push({ domain: 'POSITION', refId: dealId, reason: msg });
@@ -257,6 +288,16 @@ export async function collectLiveBrokerAndFirestoreReconciliation(
           direction,
           size,
           origin: 'YOUTRA_MANUAL',
+          reconciled: true,
+          blocksAutonomousBootstrap: false,
+        });
+      } else if (isCapitalDirectManual) {
+        openPositions.push({
+          dealId,
+          epic,
+          direction,
+          size,
+          origin: 'CAPITAL_DIRECT_MANUAL',
           reconciled: true,
           blocksAutonomousBootstrap: false,
         });
@@ -298,12 +339,18 @@ export async function collectLiveBrokerAndFirestoreReconciliation(
       const m = item?.marketData || item?.market || {};
       const dealId = String(w?.dealId || '').trim();
       const epic = String(m?.epic || w?.epic || 'UNKNOWN').trim();
-      const direction: 'BUY' | 'SELL' = String(w?.direction || '').toUpperCase() === 'SELL' ? 'SELL' : 'BUY';
-      const orderType: 'LIMIT' | 'STOP' = String(w?.orderType || '').toUpperCase() === 'STOP' ? 'STOP' : 'LIMIT';
+      const rawDirection = String(w?.direction ?? '').toUpperCase();
+      const directionValid = rawDirection === 'BUY' || rawDirection === 'SELL';
+      const direction: 'BUY' | 'SELL' = directionValid ? rawDirection as 'BUY' | 'SELL' : 'BUY';
+      // Capital.com responses may expose the order type as `type`; accept either
+      // documented field, but never infer LIMIT when neither is valid.
+      const rawOrderType = String(w?.orderType ?? w?.type ?? '').toUpperCase();
+      const orderTypeValid = rawOrderType === 'LIMIT' || rawOrderType === 'STOP';
+      const orderType: 'LIMIT' | 'STOP' = orderTypeValid ? rawOrderType as 'LIMIT' | 'STOP' : 'LIMIT';
       const size = Number(w?.orderSize ?? w?.size);
 
-      if (!dealId || !Number.isFinite(size) || size <= 0) {
-        const msg = `INVALID_WORKING_ORDER_RECORD: Working order missing valid dealId or size (dealId=${dealId || 'empty'}, epic=${epic}).`;
+      if (!dealId || !directionValid || !orderTypeValid || !Number.isFinite(size) || size <= 0) {
+        const msg = `INVALID_WORKING_ORDER_RECORD: Working order missing valid dealId, explicit BUY/SELL direction, LIMIT/STOP order type, or positive size (dealId=${dealId || 'empty'}, epic=${epic}, direction=${String(w?.direction)}, orderType=${String(w?.orderType ?? w?.type)}, size=${String(w?.orderSize ?? w?.size)}).`;
         blockers.push(msg);
         uncertaintyFlags.push(msg);
         ambiguityItems.push({ domain: 'WORKING_ORDER', refId: dealId || epic, reason: msg });
@@ -323,8 +370,23 @@ export async function collectLiveBrokerAndFirestoreReconciliation(
 
       const isKnownAuto = autoDealIds.has(dealId) || confirmedAutoIntentDealIds.has(dealId);
       const isKnownYoutraManual = youtraManualDealIds.has(dealId);
+      const isCapitalDirectManual = hasCapitalDirectManualAttestation(
+        'WORKING_ORDER', dealId, epic, direction, size, orderType,
+      );
 
-      if (isKnownAuto) {
+      if ((isKnownAuto && isKnownYoutraManual)
+        || (isKnownAuto && isCapitalDirectManual)
+        || (isKnownYoutraManual && isCapitalDirectManual)) {
+        const msg = `OWNERSHIP_COLLISION_WORKING_ORDER: Deal ${dealId} (${epic}) appears in multiple ownership records.`;
+        blockers.push(msg);
+        uncertaintyFlags.push(msg);
+        ambiguityItems.push({ domain: 'WORKING_ORDER', refId: dealId, reason: msg });
+        unreconciledWorkingOrdersCount++;
+        workingOrders.push({
+          dealId, epic, direction, size, orderType,
+          origin: 'UNKNOWN', reconciled: false, blocksAutonomousBootstrap: true,
+        });
+      } else if (isKnownAuto) {
         const msg = `OPEN_AUTO_WORKING_ORDER_REQUIRES_REVIEW: Working autonomous order ${dealId} (${epic} ${direction} ${orderType} ${size}) must be verified before recovery.`;
         blockers.push(msg);
         ambiguityItems.push({ domain: 'WORKING_ORDER', refId: dealId, reason: msg });
@@ -347,6 +409,17 @@ export async function collectLiveBrokerAndFirestoreReconciliation(
           size,
           orderType,
           origin: 'YOUTRA_MANUAL',
+          reconciled: true,
+          blocksAutonomousBootstrap: false,
+        });
+      } else if (isCapitalDirectManual) {
+        workingOrders.push({
+          dealId,
+          epic,
+          direction,
+          size,
+          orderType,
+          origin: 'CAPITAL_DIRECT_MANUAL',
           reconciled: true,
           blocksAutonomousBootstrap: false,
         });
@@ -377,7 +450,9 @@ export async function collectLiveBrokerAndFirestoreReconciliation(
           requestedQty: Number(w.requestedSize ?? size),
           filledQty: Number(w.filledSize ?? 0),
           remainingQty: size,
-          reconciled: isKnownYoutraManual,
+          // Exactly one manual ownership source must match, with no AUTO
+          // ownership. Collisions and AUTO/manual overlaps remain unreconciled.
+          reconciled: !isKnownAuto && (isKnownYoutraManual !== isCapitalDirectManual),
           brokerConfirmed: true,
         };
         partialFillRecords.push(pf);
@@ -424,9 +499,6 @@ export async function collectLiveBrokerAndFirestoreReconciliation(
       const isOrderMutation = ['POSITION', 'WORKING_ORDER', 'EDIT_STOP_AND_LIMIT', 'SYSTEM'].includes(
         String(act?.type || '').toUpperCase()
       );
-      if (actStatus === 'ACCEPTED') {
-        confirmedEventsCount++;
-      }
       // Flag API-sourced activity events that do not match any known YOUtra intent/registry record
       if (isOrderMutation && actSource === 'API' && actDealId && !knownDealSet.has(actDealId) && !knownRefSet.has(actDealId)) {
         const msg = `UNMATCHED_API_ACTIVITY: Capital.com API activity for dealId=${actDealId} (${act?.epic || 'UNKNOWN'}, type=${act?.type || '?'}, status=${actStatus}) does not match any known Firestore intent or registry record.`;
@@ -438,13 +510,40 @@ export async function collectLiveBrokerAndFirestoreReconciliation(
     }
   }
 
-  // Check /confirms/{dealReference} for every unresolved intent that has a brokerDealReference
-  const refsToCheck = new Set<string>();
+  // Validate every persisted broker reference available to recovery. A HTTP 200
+  // response alone is NOT confirmation: require an explicit accepted/open status
+  // and a resolved broker dealId that is distinct from the deal reference.
+  const refsToExpectedDealIds = new Map<string, Set<string>>();
+  const addConfirmationReference = (reference: string | null | undefined, dealId?: string | null) => {
+    const ref = String(reference || '').trim();
+    if (!ref) return;
+    if (!refsToExpectedDealIds.has(ref)) refsToExpectedDealIds.set(ref, new Set<string>());
+    const expectedId = String(dealId || '').trim();
+    if (expectedId) refsToExpectedDealIds.get(ref)!.add(expectedId);
+  };
+
   for (const intent of unresolvedIntents) {
-    if (intent.brokerDealReference) refsToCheck.add(intent.brokerDealReference);
+    addConfirmationReference(intent.brokerDealReference, intent.brokerDealId);
   }
-  for (const ref of refsToCheck) {
+  for (const intent of recentIntents) {
+    addConfirmationReference(intent.brokerDealReference, intent.brokerDealId);
+  }
+  for (const ref of confirmedAutoIntentDealReferences) {
+    addConfirmationReference(ref);
+  }
+
+  for (const [ref, expectedIds] of refsToExpectedDealIds) {
     checkedDealReferences.push(ref);
+
+    if (expectedIds.size > 1) {
+      ambiguousOrUnmatchedEventsCount++;
+      const msg = `AMBIGUOUS_BROKER_CONFIRMATION_REFERENCE: Reference ${ref} is linked to conflicting persisted dealIds (${Array.from(expectedIds).join(', ')}).`;
+      blockers.push(msg);
+      uncertaintyFlags.push(msg);
+      ambiguityItems.push({ domain: 'CONFIRMATION', refId: ref, reason: msg });
+      continue;
+    }
+
     const confRes = await input.brokerGet(`/confirms/${encodeURIComponent(ref)}`);
     if (!confRes.ok || !confRes.data) {
       missingConfirmationsCount++;
@@ -452,9 +551,42 @@ export async function collectLiveBrokerAndFirestoreReconciliation(
       blockers.push(msg);
       uncertaintyFlags.push(msg);
       ambiguityItems.push({ domain: 'CONFIRMATION', refId: ref, reason: msg });
-    } else {
-      confirmedEventsCount++;
+      continue;
     }
+
+    const confirmation = confRes.data as {
+      dealStatus?: unknown;
+      dealId?: unknown;
+      affectedDeals?: Array<{ dealId?: unknown }>;
+    };
+    const dealStatus = String(confirmation.dealStatus || '').trim().toUpperCase();
+    const affectedDealId = Array.isArray(confirmation.affectedDeals)
+      ? String(confirmation.affectedDeals[0]?.dealId || '').trim()
+      : '';
+    const resolvedDealId = affectedDealId || String(confirmation.dealId || '').trim();
+    const expectedDealId = expectedIds.size === 1 ? Array.from(expectedIds)[0] : '';
+
+    let invalidReason = '';
+    if (dealStatus !== 'ACCEPTED' && dealStatus !== 'OPEN') {
+      invalidReason = `confirmation status is not ACCEPTED/OPEN (status=${dealStatus || 'missing'})`;
+    } else if (!resolvedDealId) {
+      invalidReason = 'confirmation contains no resolved broker dealId';
+    } else if (resolvedDealId === ref) {
+      invalidReason = 'resolved broker dealId equals the deal reference';
+    } else if (expectedDealId && resolvedDealId !== expectedDealId) {
+      invalidReason = `resolved broker dealId ${resolvedDealId} does not match persisted dealId ${expectedDealId}`;
+    }
+
+    if (invalidReason) {
+      ambiguousOrUnmatchedEventsCount++;
+      const msg = `INVALID_BROKER_CONFIRMATION: Reference ${ref}: ${invalidReason}.`;
+      blockers.push(msg);
+      uncertaintyFlags.push(msg);
+      ambiguityItems.push({ domain: 'CONFIRMATION', refId: ref, reason: msg });
+      continue;
+    }
+
+    confirmedEventsCount++;
   }
 
   // 6. Unresolved Firestore execution intents — NEVER auto-clear!

@@ -378,7 +378,7 @@
     },
     "ETHUSD": {
       "atrLen": 5,
-      "atrDiv": 10,
+      "atrDiv": 5,
       "greenBuy": 2,
       "redExit": 1,
       "redSell": 2,

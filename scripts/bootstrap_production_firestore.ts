@@ -31,7 +31,7 @@
  * 9. Zero modification of existing `terminal_vault`, `terminal_sessions`, `terminal_auth_attempts`,
  *    `terminal_execution_intents`, or `terminal_worker_lease`.
  * 10. All five instruments initialized in `WAITING_FOR_SIGNAL` and `MANUAL` (`autoMode: false`),
- *     preserving `ETHUSD` `atrDiv: 10`, `US100` `entryMode: 'first_crossover'`, and `0.5% + 0.5%` margin.
+ *     using the default `ETHUSD` `atrDiv: 5`, `US100` `entryMode: 'first_crossover'`, and `0.5% + 0.5%` margin.
  * 11. Strict separation between local in-memory mock verification (`--test`) and production execution
  *     (`--confirm-production-bootstrap` + `--reconciliation-evidence-file <path>`).
  */
@@ -187,7 +187,7 @@ export interface BootstrapProductionParams {
   operatorId: string;
   verifiedHistoricalFencingEpoch: number;
   reconciliationEvidence: PreBootstrapReconciliationEvidence;
-  canonicalConfig?: CanonicalProductionConfig;
+  canonicalConfig: CanonicalProductionConfig;
   targetDatabaseId?: string;
   nowMs?: number;
 }
@@ -281,7 +281,7 @@ export const INITIAL_SAVED_SYMBOL_CONFIGS = {
   },
   ETHUSD: {
     atrLen: 5,
-    atrDiv: 10,
+    atrDiv: 5,
     greenBuy: 2,
     redExit: 1,
     redSell: 2,
@@ -1054,6 +1054,18 @@ export async function bootstrapProductionFirestoreAtomic(
     };
   }
 
+  // Canonical production settings are mandatory. Reject missing or invalid
+  // configuration before evidence processing or any Firestore transaction.
+  const configCheck = validateCanonicalProductionConfig(params?.canonicalConfig);
+  if (configCheck.ok === false) {
+    return {
+      ok: false,
+      missingOrInvalidField: configCheck.missingOrInvalidField,
+      reason: configCheck.reason,
+    };
+  }
+  const validatedConfig = configCheck.config;
+
   // Pre-transaction strict validation of all 5 mandatory reconciliation evidence domains
   const evidenceCheck = validatePreBootstrapReconciliationEvidence(params?.reconciliationEvidence, {
     operatorId: operator,
@@ -1163,24 +1175,10 @@ export async function bootstrapProductionFirestoreAtomic(
         };
       }
 
-      let resolvedSymbolConfigs: Record<string, any> = JSON.parse(JSON.stringify(INITIAL_SAVED_SYMBOL_CONFIGS));
-      let resolvedMaxMarginAllocationUsd = 100;
-      let resolvedRiskPercent = 1;
-      let resolvedConfigSource = 'LEGACY_TEST_DEFAULT';
-      if (params.canonicalConfig !== undefined) {
-        const cfgCheck = validateCanonicalProductionConfig(params.canonicalConfig);
-        if (cfgCheck.ok === false) {
-          return {
-            ok: false,
-            missingOrInvalidField: cfgCheck.missingOrInvalidField,
-            reason: cfgCheck.reason,
-          };
-        }
-        resolvedSymbolConfigs = JSON.parse(JSON.stringify(cfgCheck.config.symbolConfigs));
-        resolvedMaxMarginAllocationUsd = cfgCheck.config.maxMarginAllocationUsd;
-        resolvedRiskPercent = cfgCheck.config.riskPercent;
-        resolvedConfigSource = cfgCheck.config.configSource;
-      }
+      const resolvedSymbolConfigs = JSON.parse(JSON.stringify(validatedConfig.symbolConfigs));
+      const resolvedMaxMarginAllocationUsd = validatedConfig.maxMarginAllocationUsd;
+      const resolvedRiskPercent = validatedConfig.riskPercent;
+      const resolvedConfigSource = validatedConfig.configSource;
 
       const initialTradingState = {
         version: 1,
@@ -1898,13 +1896,31 @@ export function buildValidTestEvidence(
   return { ...base, ...overrides };
 }
 
+export function buildValidTestCanonicalConfig(): CanonicalProductionConfig {
+  // Test fixture only. These values are deliberately distinct from production.
+  // Never use this fixture to initialize or recover production Firestore.
+  const symbolConfigs = JSON.parse(
+    JSON.stringify(INITIAL_SAVED_SYMBOL_CONFIGS)
+  ) as Record<RequiredSymbolEpic, CanonicalSymbolStrategyConfig>;
+
+  // Match the captured production strategy's ETHUSD ATR divisor.
+  symbolConfigs.ETHUSD.atrDiv = 5;
+
+  return {
+    configSource: 'TEST_FIXTURE_ONLY',
+    maxMarginAllocationUsd: 321.45,
+    riskPercent: 1.25,
+    symbolConfigs,
+  };
+}
+
 export async function runBootstrapVerificationTests(): Promise<boolean> {
   console.log('======================================================================');
   console.log('  RUNNING CONTROLLED FIRESTORE INITIALIZATION VERIFICATION TESTS      ');
   console.log('======================================================================\n');
 
   let passed = 0;
-  const total = 25;
+  const total = 27;
   const validDigest = 'sha256:2780c68f784401353f1f8d6a24f4519c672b7ed403eddcff3a8e8dc833d3b3d3';
   const validRevision = 'youtra-multi-portfolio-bot-00001-lf8';
   const targetDbId = 'ai-studio-capitalcomrenkoa-51c13232-27aa-45fd-b7c0-88b3ace1042e';
@@ -1922,6 +1938,7 @@ export async function runBootstrapVerificationTests(): Promise<boolean> {
       operatorId: 'Sanjay Jaiswal (Live)',
       verifiedHistoricalFencingEpoch: 100,
       reconciliationEvidence: buildValidTestEvidence(baseNow),
+      canonicalConfig: buildValidTestCanonicalConfig(),
       targetDatabaseId: targetDbId,
       nowMs: baseNow,
     });
@@ -1946,7 +1963,7 @@ export async function runBootstrapVerificationTests(): Promise<boolean> {
       authDoc.notes?.includes(validDigest) &&
       safetyDoc.emergencyStop === true &&
       safetyDoc.globalPaused === true &&
-      stateDoc.symbolConfigs.ETHUSD.atrDiv === 10 &&
+      stateDoc.symbolConfigs.ETHUSD.atrDiv === 5 &&
       stateDoc.symbolConfigs.US100.entryMode === 'first_crossover' &&
       leaseDoc === undefined &&
       vaultDoc?.brokerCreds?.ciphertext === 'enc-v1'
@@ -1969,6 +1986,7 @@ export async function runBootstrapVerificationTests(): Promise<boolean> {
       operatorId: 'Sanjay Jaiswal (Live)',
       verifiedHistoricalFencingEpoch: 100,
       reconciliationEvidence: buildValidTestEvidence(baseNow),
+      canonicalConfig: buildValidTestCanonicalConfig(),
       targetDatabaseId: targetDbId,
       nowMs: baseNow,
     });
@@ -1994,6 +2012,7 @@ export async function runBootstrapVerificationTests(): Promise<boolean> {
       operatorId: 'Sanjay Jaiswal (Live)',
       verifiedHistoricalFencingEpoch: 100,
       reconciliationEvidence: buildValidTestEvidence(baseNow),
+      canonicalConfig: buildValidTestCanonicalConfig(),
       targetDatabaseId: targetDbId,
       nowMs: baseNow,
     });
@@ -2019,6 +2038,7 @@ export async function runBootstrapVerificationTests(): Promise<boolean> {
       operatorId: 'Sanjay Jaiswal (Live)',
       verifiedHistoricalFencingEpoch: 100,
       reconciliationEvidence: buildValidTestEvidence(baseNow),
+      canonicalConfig: buildValidTestCanonicalConfig(),
       targetDatabaseId: targetDbId,
       nowMs: baseNow,
     });
@@ -2041,6 +2061,7 @@ export async function runBootstrapVerificationTests(): Promise<boolean> {
       operatorId: 'Sanjay Jaiswal (Live)',
       verifiedHistoricalFencingEpoch: 100,
       reconciliationEvidence: buildValidTestEvidence(baseNow),
+      canonicalConfig: buildValidTestCanonicalConfig(),
       targetDatabaseId: targetDbId,
       nowMs: baseNow,
     });
@@ -2057,6 +2078,7 @@ export async function runBootstrapVerificationTests(): Promise<boolean> {
       operatorId: 'Sanjay Jaiswal (Live)',
       verifiedHistoricalFencingEpoch: 100,
       reconciliationEvidence: buildValidTestEvidence(baseNow),
+      canonicalConfig: buildValidTestCanonicalConfig(),
       targetDatabaseId: targetDbId,
       nowMs: baseNow,
     });
@@ -2089,6 +2111,7 @@ export async function runBootstrapVerificationTests(): Promise<boolean> {
       operatorId: 'Sanjay Jaiswal (Live)',
       verifiedHistoricalFencingEpoch: 100,
       reconciliationEvidence: buildValidTestEvidence(baseNow),
+      canonicalConfig: buildValidTestCanonicalConfig(),
       targetDatabaseId: targetDbId,
       nowMs: baseNow,
     });
@@ -2130,6 +2153,7 @@ export async function runBootstrapVerificationTests(): Promise<boolean> {
       operatorId: 'Sanjay Jaiswal (Live)',
       verifiedHistoricalFencingEpoch: 100,
       reconciliationEvidence: evInFlight,
+      canonicalConfig: buildValidTestCanonicalConfig(),
       targetDatabaseId: targetDbId,
       nowMs: baseNow,
     });
@@ -2161,6 +2185,7 @@ export async function runBootstrapVerificationTests(): Promise<boolean> {
       operatorId: 'Sanjay Jaiswal (Live)',
       verifiedHistoricalFencingEpoch: 250,
       reconciliationEvidence: evEpoch,
+      canonicalConfig: buildValidTestCanonicalConfig(),
       targetDatabaseId: targetDbId,
       nowMs: baseNow,
     });
@@ -2187,6 +2212,7 @@ export async function runBootstrapVerificationTests(): Promise<boolean> {
       operatorId: 'Sanjay Jaiswal (Live)',
       verifiedHistoricalFencingEpoch: 100,
       reconciliationEvidence: undefined as any,
+      canonicalConfig: buildValidTestCanonicalConfig(),
       targetDatabaseId: targetDbId,
       nowMs: baseNow,
     });
@@ -2208,6 +2234,7 @@ export async function runBootstrapVerificationTests(): Promise<boolean> {
       operatorId: 'Sanjay Jaiswal (Live)',
       verifiedHistoricalFencingEpoch: 100,
       reconciliationEvidence: ev,
+      canonicalConfig: buildValidTestCanonicalConfig(),
       nowMs: baseNow,
     });
     const r2 = await bootstrapProductionFirestoreAtomic(mockDb as any, {
@@ -2216,6 +2243,7 @@ export async function runBootstrapVerificationTests(): Promise<boolean> {
       operatorId: 'Sanjay Jaiswal (Live)',
       verifiedHistoricalFencingEpoch: 100,
       reconciliationEvidence: ev,
+      canonicalConfig: buildValidTestCanonicalConfig(),
       nowMs: baseNow,
     });
     const r3 = await bootstrapProductionFirestoreAtomic(mockDb as any, {
@@ -2224,6 +2252,7 @@ export async function runBootstrapVerificationTests(): Promise<boolean> {
       operatorId: '',
       verifiedHistoricalFencingEpoch: 100,
       reconciliationEvidence: ev,
+      canonicalConfig: buildValidTestCanonicalConfig(),
       nowMs: baseNow,
     });
     const r4 = await bootstrapProductionFirestoreAtomic(mockDb as any, {
@@ -2232,6 +2261,7 @@ export async function runBootstrapVerificationTests(): Promise<boolean> {
       operatorId: 'Sanjay Jaiswal (Live)',
       verifiedHistoricalFencingEpoch: 0,
       reconciliationEvidence: ev,
+      canonicalConfig: buildValidTestCanonicalConfig(),
       nowMs: baseNow,
     });
     if (!r1.ok && !r2.ok && !r3.ok && !r4.ok && mockDb.store.size === 0) {
@@ -2242,7 +2272,7 @@ export async function runBootstrapVerificationTests(): Promise<boolean> {
     }
   }
 
-  // TEST 10: All 5 instruments initialized to MANUAL & WAITING_FOR_SIGNAL with ETHUSD atrDiv=10 and US100 first_crossover
+  // TEST 10: All 5 instruments initialized to MANUAL & WAITING_FOR_SIGNAL with ETHUSD atrDiv=5 and US100 first_crossover
   {
     const mockDb = new MockFirestoreDb();
     await bootstrapProductionFirestoreAtomic(mockDb as any, {
@@ -2251,6 +2281,7 @@ export async function runBootstrapVerificationTests(): Promise<boolean> {
       operatorId: 'Sanjay Jaiswal (Live)',
       verifiedHistoricalFencingEpoch: 100,
       reconciliationEvidence: buildValidTestEvidence(baseNow),
+      canonicalConfig: buildValidTestCanonicalConfig(),
       targetDatabaseId: targetDbId,
       nowMs: baseNow,
     });
@@ -2259,11 +2290,11 @@ export async function runBootstrapVerificationTests(): Promise<boolean> {
     const validEpics = ['XAUUSD', 'US100', 'ETHUSD', 'BTCUSD', 'USOIL'];
     const allWaiting = validEpics.every(ep => state.waveStates[ep]?.state === 'WAITING_FOR_SIGNAL');
     const allManual = validEpics.every(ep => state.symbolConfigs[ep]?.autoMode === false);
-    const ethAtr10 = state.symbolConfigs.ETHUSD?.atrDiv === 10 && state.symbolConfigs.ETHUSD?.atrLen === 5;
+    const ethAtr5 = state.symbolConfigs.ETHUSD?.atrDiv === 5 && state.symbolConfigs.ETHUSD?.atrLen === 5;
     const us100Mode = state.symbolConfigs.US100?.entryMode === 'first_crossover';
     const emptyAutoDeals = Object.keys(state.autoDealRegistry).length === 0;
 
-    if (allWaiting && allManual && ethAtr10 && us100Mode && emptyAutoDeals) {
+    if (allWaiting && allManual && ethAtr5 && us100Mode && emptyAutoDeals && state.riskPercent === 1.25 && state.maxMarginAllocationUsd === 321.45) {
       console.log(`  [PASS] 10/${total} All 5 instruments initialized to MANUAL & WAITING_FOR_SIGNAL with saved parameters preserved`);
       passed++;
     } else {
@@ -2280,6 +2311,7 @@ export async function runBootstrapVerificationTests(): Promise<boolean> {
       operatorId: 'Sanjay Jaiswal (Live)',
       verifiedHistoricalFencingEpoch: 100,
       reconciliationEvidence: buildValidTestEvidence(baseNow),
+      canonicalConfig: buildValidTestCanonicalConfig(),
       targetDatabaseId: targetDbId,
       nowMs: baseNow,
     });
@@ -2289,6 +2321,7 @@ export async function runBootstrapVerificationTests(): Promise<boolean> {
       operatorId: 'Sanjay Jaiswal (Live)',
       verifiedHistoricalFencingEpoch: 999,
       reconciliationEvidence: buildValidTestEvidence(baseNow + 99_000),
+      canonicalConfig: buildValidTestCanonicalConfig(),
       targetDatabaseId: targetDbId,
       nowMs: baseNow + 99_000,
     });
@@ -2319,6 +2352,7 @@ export async function runBootstrapVerificationTests(): Promise<boolean> {
       operatorId: 'Sanjay Jaiswal (Live)',
       verifiedHistoricalFencingEpoch: 100,
       reconciliationEvidence: staleEv,
+      canonicalConfig: buildValidTestCanonicalConfig(),
       targetDatabaseId: targetDbId,
       nowMs: baseNow,
     });
@@ -2331,6 +2365,7 @@ export async function runBootstrapVerificationTests(): Promise<boolean> {
       operatorId: 'Sanjay Jaiswal (Live)',
       verifiedHistoricalFencingEpoch: 100,
       reconciliationEvidence: futureEv,
+      canonicalConfig: buildValidTestCanonicalConfig(),
       targetDatabaseId: targetDbId,
       nowMs: baseNow,
     });
@@ -2361,6 +2396,7 @@ export async function runBootstrapVerificationTests(): Promise<boolean> {
       operatorId: 'Sanjay Jaiswal (Live)',
       verifiedHistoricalFencingEpoch: 100,
       reconciliationEvidence: uncertainEv,
+      canonicalConfig: buildValidTestCanonicalConfig(),
       targetDatabaseId: targetDbId,
       nowMs: baseNow,
     });
@@ -2373,6 +2409,7 @@ export async function runBootstrapVerificationTests(): Promise<boolean> {
       operatorId: 'Sanjay Jaiswal (Live)',
       verifiedHistoricalFencingEpoch: 100,
       reconciliationEvidence: atomicClaimEv,
+      canonicalConfig: buildValidTestCanonicalConfig(),
       targetDatabaseId: targetDbId,
       nowMs: baseNow,
     });
@@ -2412,6 +2449,7 @@ export async function runBootstrapVerificationTests(): Promise<boolean> {
       operatorId: 'Sanjay Jaiswal (Live)',
       verifiedHistoricalFencingEpoch: 100,
       reconciliationEvidence: unknownPosEv,
+      canonicalConfig: buildValidTestCanonicalConfig(),
       targetDatabaseId: targetDbId,
       nowMs: baseNow,
     });
@@ -2424,6 +2462,7 @@ export async function runBootstrapVerificationTests(): Promise<boolean> {
       operatorId: 'Sanjay Jaiswal (Live)',
       verifiedHistoricalFencingEpoch: 100,
       reconciliationEvidence: partialFillEv,
+      canonicalConfig: buildValidTestCanonicalConfig(),
       targetDatabaseId: targetDbId,
       nowMs: baseNow,
     });
@@ -2453,6 +2492,7 @@ export async function runBootstrapVerificationTests(): Promise<boolean> {
       operatorId: 'Sanjay Jaiswal (Live)',
       verifiedHistoricalFencingEpoch: 100,
       reconciliationEvidence: ambigActEv,
+      canonicalConfig: buildValidTestCanonicalConfig(),
       targetDatabaseId: targetDbId,
       nowMs: baseNow,
     });
@@ -2476,6 +2516,7 @@ export async function runBootstrapVerificationTests(): Promise<boolean> {
       operatorId: 'Sanjay Jaiswal (Live)',
       verifiedHistoricalFencingEpoch: 100,
       reconciliationEvidence: mismatchAcctEv,
+      canonicalConfig: buildValidTestCanonicalConfig(),
       targetDatabaseId: targetDbId,
       nowMs: baseNow,
     });
@@ -2488,6 +2529,7 @@ export async function runBootstrapVerificationTests(): Promise<boolean> {
       operatorId: 'Sanjay Jaiswal (Live)',
       verifiedHistoricalFencingEpoch: 100,
       reconciliationEvidence: badQueryEv,
+      canonicalConfig: buildValidTestCanonicalConfig(),
       targetDatabaseId: targetDbId,
       nowMs: baseNow,
     });
@@ -2527,6 +2569,7 @@ export async function runBootstrapVerificationTests(): Promise<boolean> {
       operatorId: 'Sanjay Jaiswal (Live)',
       verifiedHistoricalFencingEpoch: 100,
       reconciliationEvidence: manualPosEv,
+      canonicalConfig: buildValidTestCanonicalConfig(),
       targetDatabaseId: targetDbId,
       nowMs: baseNow,
     });
@@ -2561,6 +2604,7 @@ export async function runBootstrapVerificationTests(): Promise<boolean> {
       operatorId: 'Sanjay Jaiswal (Live)',
       verifiedHistoricalFencingEpoch: 100,
       reconciliationEvidence: ev,
+      canonicalConfig: buildValidTestCanonicalConfig(),
       targetDatabaseId: targetDbId,
       nowMs: baseNow,
     });
@@ -2594,6 +2638,7 @@ export async function runBootstrapVerificationTests(): Promise<boolean> {
       operatorId: 'Sanjay Jaiswal (Live)',
       verifiedHistoricalFencingEpoch: 100,
       reconciliationEvidence: ev,
+      canonicalConfig: buildValidTestCanonicalConfig(),
       targetDatabaseId: targetDbId,
       nowMs: baseNow,
     });
@@ -2628,6 +2673,7 @@ export async function runBootstrapVerificationTests(): Promise<boolean> {
       operatorId: 'Sanjay Jaiswal (Live)',
       verifiedHistoricalFencingEpoch: 100,
       reconciliationEvidence: ev,
+      canonicalConfig: buildValidTestCanonicalConfig(),
       targetDatabaseId: targetDbId,
       nowMs: baseNow,
     });
@@ -2661,6 +2707,7 @@ export async function runBootstrapVerificationTests(): Promise<boolean> {
       operatorId: 'Sanjay Jaiswal (Live)',
       verifiedHistoricalFencingEpoch: 100,
       reconciliationEvidence: evWorkUnder,
+      canonicalConfig: buildValidTestCanonicalConfig(),
       targetDatabaseId: targetDbId,
       nowMs: baseNow,
     });
@@ -2686,6 +2733,7 @@ export async function runBootstrapVerificationTests(): Promise<boolean> {
       operatorId: 'Sanjay Jaiswal (Live)',
       verifiedHistoricalFencingEpoch: 100,
       reconciliationEvidence: evCxlUnder,
+      canonicalConfig: buildValidTestCanonicalConfig(),
       targetDatabaseId: targetDbId,
       nowMs: baseNow,
     });
@@ -2727,6 +2775,7 @@ export async function runBootstrapVerificationTests(): Promise<boolean> {
       operatorId: 'Sanjay Jaiswal (Live)',
       verifiedHistoricalFencingEpoch: 100,
       reconciliationEvidence: evWorkOver,
+      canonicalConfig: buildValidTestCanonicalConfig(),
       targetDatabaseId: targetDbId,
       nowMs: baseNow,
     });
@@ -2752,6 +2801,7 @@ export async function runBootstrapVerificationTests(): Promise<boolean> {
       operatorId: 'Sanjay Jaiswal (Live)',
       verifiedHistoricalFencingEpoch: 100,
       reconciliationEvidence: evCxlOver,
+      canonicalConfig: buildValidTestCanonicalConfig(),
       targetDatabaseId: targetDbId,
       nowMs: baseNow,
     });
@@ -2868,6 +2918,7 @@ export async function runBootstrapVerificationTests(): Promise<boolean> {
         operatorId: 'Sanjay Jaiswal (Live)',
         verifiedHistoricalFencingEpoch: 100,
         reconciliationEvidence: ev,
+        canonicalConfig: buildValidTestCanonicalConfig(),
         targetDatabaseId: targetDbId,
         nowMs: baseNow,
       });
@@ -2920,6 +2971,7 @@ export async function runBootstrapVerificationTests(): Promise<boolean> {
       operatorId: 'Sanjay Jaiswal (Live)',
       verifiedHistoricalFencingEpoch: 100,
       reconciliationEvidence: ev,
+      canonicalConfig: buildValidTestCanonicalConfig(),
       targetDatabaseId: targetDbId,
       nowMs: baseNow,
     });
@@ -2953,6 +3005,7 @@ export async function runBootstrapVerificationTests(): Promise<boolean> {
       operatorId: 'Sanjay Jaiswal (Live)',
       verifiedHistoricalFencingEpoch: 100,
       reconciliationEvidence: evOutsideUnder,
+      canonicalConfig: buildValidTestCanonicalConfig(),
       targetDatabaseId: targetDbId,
       nowMs: baseNow,
     });
@@ -2978,6 +3031,7 @@ export async function runBootstrapVerificationTests(): Promise<boolean> {
       operatorId: 'Sanjay Jaiswal (Live)',
       verifiedHistoricalFencingEpoch: 100,
       reconciliationEvidence: evOutsideOver,
+      canonicalConfig: buildValidTestCanonicalConfig(),
       targetDatabaseId: targetDbId,
       nowMs: baseNow,
     });
@@ -2997,8 +3051,65 @@ export async function runBootstrapVerificationTests(): Promise<boolean> {
     }
   }
 
+  // TEST 26: Missing canonical config must abort before any Firestore transaction.
+  {
+    const mockDb = new MockFirestoreDb();
+    const res = await bootstrapProductionFirestoreAtomic(mockDb as any, {
+      verifiedProductionRevision: validRevision,
+      verifiedImageDigest: validDigest,
+      operatorId: 'Sanjay Jaiswal (Live)',
+      verifiedHistoricalFencingEpoch: 100,
+      reconciliationEvidence: buildValidTestEvidence(baseNow),
+      targetDatabaseId: targetDbId,
+      nowMs: baseNow,
+    } as any);
+
+    if (
+      !res.ok &&
+      res.reason?.includes('ABORT_MISSING_CANONICAL_SETTING') &&
+      mockDb.transactionAttemptCount === 0 &&
+      mockDb.store.size === 0
+    ) {
+      console.log(`  [PASS] 26/${total} Missing canonical config aborts before transaction (zero writes)`);
+      passed++;
+    } else {
+      console.error(`  [FAIL] 26/${total} Missing canonical config was not rejected safely:`, res);
+    }
+  }
+
+  // TEST 27: Invalid canonical config must abort before any Firestore transaction.
+  {
+    const mockDb = new MockFirestoreDb();
+    const invalidConfig = buildValidTestCanonicalConfig();
+    delete (invalidConfig.symbolConfigs as any).ETHUSD;
+
+    const res = await bootstrapProductionFirestoreAtomic(mockDb as any, {
+      verifiedProductionRevision: validRevision,
+      verifiedImageDigest: validDigest,
+      operatorId: 'Sanjay Jaiswal (Live)',
+      verifiedHistoricalFencingEpoch: 100,
+      reconciliationEvidence: buildValidTestEvidence(baseNow),
+      canonicalConfig: invalidConfig,
+      targetDatabaseId: targetDbId,
+      nowMs: baseNow,
+    });
+
+    if (
+      !res.ok &&
+      res.reason?.includes('Missing saved configuration for instrument ETHUSD') &&
+      mockDb.transactionAttemptCount === 0 &&
+      mockDb.store.size === 0
+    ) {
+      console.log(`  [PASS] 27/${total} Invalid canonical config aborts before transaction (zero writes)`);
+      passed++;
+    } else {
+      console.error(`  [FAIL] 27/${total} Invalid canonical config was not rejected safely:`, res);
+    }
+  }
+
   console.log(`\nSUMMARY: ${passed}/${total} CONTROLLED INITIALIZATION TESTS PASSED\n`);
-  return passed === total;
+
+return passed === total;
 }
 
 function getCliArgValue(flag: string): string {

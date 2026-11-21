@@ -1107,26 +1107,64 @@ async function recordOperatorRecoveryAudit(params: {
   outcome: 'AUTHORIZED' | 'EXECUTED' | 'IDEMPOTENT_REPLAY' | 'DENIED_UNAUTHORIZED' | 'DENIED_VALIDATION' | 'FAILED';
   reason?: string | null;
   details?: Record<string, any> | null;
+  auditId?: string;
   strict?: boolean;
-}): Promise<void> {
+}): Promise<boolean> {
+  const entry: OperatorAuditLogRecord = {
+    auditId: params.auditId || `audit-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
+    endpoint: params.endpoint,
+    action: params.action,
+    operatorId: params.operatorId || 'anonymous',
+    sessionId: params.sessionId || null,
+    outcome: params.outcome,
+    reason: params.reason || null,
+    details: params.details || null,
+    timestampMs: Date.now(),
+    timestampIso: new Date().toISOString(),
+  };
+
   try {
-    await securityStore.appendOperatorAuditLog({
-      auditId: `audit-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
-      endpoint: params.endpoint,
-      action: params.action,
-      operatorId: params.operatorId || 'anonymous',
-      sessionId: params.sessionId || null,
-      outcome: params.outcome,
-      reason: params.reason || null,
-      details: params.details || null,
-      timestampMs: Date.now(),
-      timestampIso: new Date().toISOString(),
-    });
+    await securityStore.appendOperatorAuditLog(entry);
+    return true;
   } catch (err) {
+    // A deterministic ID can only be replayed if the already-created record
+    // proves the exact same attestation. Never convert an unreadable record
+    // or a conflicting record into success.
+    if (params.auditId) {
+      const existing = await securityStore.getOperatorAuditLogById(params.auditId);
+      if (existing) {
+        const normalizeDetails = (value: Record<string, any> | null | undefined) => {
+          const details = { ...(value || {}) };
+          delete details.verifiedAtMs;
+          return JSON.stringify(
+            Object.keys(details).sort().reduce((result: Record<string, any>, key) => {
+              result[key] = details[key];
+              return result;
+            }, {})
+          );
+        };
+
+        const exactReplay =
+          existing.auditId === entry.auditId &&
+          existing.endpoint === entry.endpoint &&
+          existing.action === entry.action &&
+          existing.operatorId === entry.operatorId &&
+          existing.outcome === entry.outcome &&
+          existing.reason === entry.reason &&
+          normalizeDetails(existing.details) === normalizeDetails(entry.details);
+
+        if (exactReplay) {
+          return false;
+        }
+        throw new Error('OPERATOR_AUDIT_ID_CONFLICT: Existing deterministic audit record does not match this attestation.');
+      }
+    }
+
     console.error('[OperatorAudit] Failed to persist immutable operator audit log:', err);
     if (params.strict) {
       throw err;
     }
+    return false;
   }
 }
 
@@ -3133,6 +3171,102 @@ export async function persistDurableTradingStateForTransition(
  * Reconstructs confirmed autonomous deal ownership & active waves directly from CONFIRMED ExecutionIntentRecords
  * even if the process crashed before terminal_trading_state was flushed, without ever adopting external manual orders.
  */
+
+function validateDurableTradingStateRecord(data: any): string | null {
+  const epics: SymbolEpic[] = ['XAUUSD', 'US100', 'ETHUSD', 'BTCUSD', 'USOIL'];
+  const isObject = (v: any) => v !== null && typeof v === 'object' && !Array.isArray(v);
+  const isPositiveNumber = (v: any) => typeof v === 'number' && Number.isFinite(v) && v > 0;
+
+  if (!isObject(data)) return 'DURABLE_STATE_INVALID: record is not an object';
+  if (data.version !== 1) return 'DURABLE_STATE_INVALID: unsupported or missing version';
+  if (!isObject(data.waveStates)) return 'DURABLE_STATE_INVALID: waveStates missing or invalid';
+  if (!isObject(data.autoDealRegistry)) return 'DURABLE_STATE_INVALID: autoDealRegistry missing or invalid';
+  if (!isObject(data.consumedSignalKeys)) return 'DURABLE_STATE_INVALID: consumedSignalKeys missing or invalid';
+  if (!isObject(data.firstCrossoverWaitSignalKey)) return 'DURABLE_STATE_INVALID: firstCrossoverWaitSignalKey missing or invalid';
+  if (!isObject(data.completedWaveDir)) return 'DURABLE_STATE_INVALID: completedWaveDir missing or invalid';
+  if (!isObject(data.modeVersions)) return 'DURABLE_STATE_INVALID: modeVersions missing or invalid';
+
+  for (const epic of epics) {
+    if (!isObject(data.waveStates[epic])) {
+      return `DURABLE_STATE_INVALID: waveStates.${epic} missing or invalid`;
+    }
+    if (!(epic in data.completedWaveDir) ||
+        ![null, 'BUY', 'SELL'].includes(data.completedWaveDir[epic])) {
+      return `DURABLE_STATE_INVALID: completedWaveDir.${epic} invalid`;
+    }
+    if (!isPositiveNumber(data.modeVersions[epic])) {
+      return `DURABLE_STATE_INVALID: modeVersions.${epic} invalid`;
+    }
+    for (const field of ['consumedSignalKeys', 'firstCrossoverWaitSignalKey']) {
+      const value = data[field][epic];
+      if (value !== undefined && typeof value !== 'string') {
+        return `DURABLE_STATE_INVALID: ${field}.${epic} must be a string`;
+      }
+    }
+  }
+
+  for (const [dealId, entry] of Object.entries(data.autoDealRegistry)) {
+    const e: any = entry;
+    if (!dealId || !isObject(e) ||
+        !epics.includes(e.epic) ||
+        !['BUY', 'SELL'].includes(e.direction) ||
+        !['LEG1', 'LEG2'].includes(e.leg) ||
+        typeof e.waveId !== 'string' || !e.waveId.trim() ||
+        typeof e.createdAt !== 'string' || !Number.isFinite(Date.parse(e.createdAt))) {
+      return `DURABLE_STATE_INVALID: autoDealRegistry entry ${dealId || '(empty id)'} is malformed`;
+    }
+  }
+
+  if (data.completedWaveIds !== undefined) {
+    if (!isObject(data.completedWaveIds) ||
+        Object.values(data.completedWaveIds).some(v => typeof v !== 'number' || !Number.isFinite(v) || v < 0)) {
+      return 'DURABLE_STATE_INVALID: completedWaveIds malformed';
+    }
+  }
+
+  if (data.symbolConfigs !== undefined) {
+    if (!isObject(data.symbolConfigs)) return 'DURABLE_STATE_INVALID: symbolConfigs malformed';
+    for (const epic of epics) {
+      if (data.symbolConfigs[epic] !== undefined && !isObject(data.symbolConfigs[epic])) {
+        return `DURABLE_STATE_INVALID: symbolConfigs.${epic} malformed`;
+      }
+    }
+  }
+
+  if (data.intentLinks !== undefined && !isObject(data.intentLinks)) {
+    return 'DURABLE_STATE_INVALID: intentLinks malformed';
+  }
+
+  if (data.maxMarginAllocationUsd !== undefined && !isPositiveNumber(data.maxMarginAllocationUsd)) {
+    return 'DURABLE_STATE_INVALID: maxMarginAllocationUsd malformed';
+  }
+  if (data.riskPercent !== undefined && !isPositiveNumber(data.riskPercent)) {
+    return 'DURABLE_STATE_INVALID: riskPercent malformed';
+  }
+
+  if (typeof data.workerId !== 'string' || !data.workerId.trim() ||
+      typeof data.revision !== 'string' || !data.revision.trim() ||
+      typeof data.fencingToken !== 'number' || !Number.isSafeInteger(data.fencingToken) || data.fencingToken < 0 ||
+      typeof data.updatedAtMs !== 'number' || !Number.isFinite(data.updatedAtMs) || data.updatedAtMs <= 0 ||
+      typeof data.updatedAt !== 'string' || !Number.isFinite(Date.parse(data.updatedAt))) {
+    return 'DURABLE_STATE_INVALID: worker, fencing, revision or timestamp metadata malformed';
+  }
+
+  if (data.reconciliationMetadata !== undefined) {
+    const m = data.reconciliationMetadata;
+    if (!isObject(m) ||
+        (m.lastReconciledAt !== null &&
+          (typeof m.lastReconciledAt !== 'string' || !Number.isFinite(Date.parse(m.lastReconciledAt)))) ||
+        typeof m.workerId !== 'string' || !m.workerId.trim() ||
+        typeof m.fencingToken !== 'number' || !Number.isSafeInteger(m.fencingToken) || m.fencingToken < 0 ||
+        !['WORKER', 'OPERATOR_RECOVERY'].includes(m.source)) {
+      return 'DURABLE_STATE_INVALID: reconciliationMetadata malformed';
+    }
+  }
+
+  return null;
+}
+
 export async function restoreDurableTradingStateBeforeExecution(): Promise<{
   ok: boolean;
   restored: boolean;
@@ -3150,6 +3284,21 @@ export async function restoreDurableTradingStateBeforeExecution(): Promise<{
       recoveredConfirmedIntents: 0,
       reason: durableTradingStateHydrationError,
     };
+  }
+
+  if (stateRes.exists) {
+    const validationError = validateDurableTradingStateRecord(stateRes.data);
+    if (validationError) {
+      durableTradingStateHydrated = false;
+      durableTradingStateHydrationError = validationError;
+      addLog('ERROR', 'Durable-State', 'ALL', `[HYDRATION_FAIL_CLOSED] ${validationError}`);
+      return {
+        ok: false,
+        restored: false,
+        recoveredConfirmedIntents: 0,
+        reason: validationError,
+      };
+    }
   }
 
   if (!stateRes.exists) {
@@ -20460,6 +20609,308 @@ export function setReconciliationBrokerGetForTest(fn: ReadOnlyBrokerGetFn | null
 }
 
 /**
+ * Operator-attested direct Capital.com terminal ownership.
+ * Verifies a fixed set of five broker items using fresh LIVE GET snapshots.
+ * Writes immutable audit evidence only. Never submits, modifies, or cancels orders.
+ */
+app.post('/api/admin/recovery/attest-direct-manual', requireOperatorRecoveryAuth, async (req: Request, res: Response) => {
+  const authSession = (req as any).authSession as AuthSessionRecord | undefined;
+  const operatorId = String(
+    req.body?.operatorId || req.headers['x-operator-id'] || authSession?.deviceId || ''
+  ).trim();
+
+  const expectedItems: Record<string, 'POSITION' | 'WORKING_ORDER'> = {
+    '00000000-7548-8a33-02c5-e63e000154c4': 'POSITION',
+    '00000000-7548-69a7-02c5-e63e000154c4': 'POSITION',
+    '00000000-7547-2ab2-02c5-e63e000154c4': 'POSITION',
+    '00000000-7548-9afd-02c5-e63e000154c4': 'POSITION',
+    '00000000-7548-bca0-02c5-e63e000154c4': 'WORKING_ORDER',
+  };
+
+  const requestedIds = Array.isArray(req.body?.dealIds)
+    ? req.body.dealIds.map((v: unknown) => String(v || '').trim())
+    : [];
+
+  if (!operatorId || req.body?.confirmDirectManual !== true
+      || requestedIds.length !== 5
+      || new Set(requestedIds).size !== 5
+      || requestedIds.some((id: string) => !expectedItems[id])
+      || Object.keys(expectedItems).some(id => !requestedIds.includes(id))) {
+    await recordOperatorRecoveryAudit({
+      endpoint: '/api/admin/recovery/attest-direct-manual',
+      action: 'CAPITAL_DIRECT_MANUAL_ATTESTATION',
+      operatorId: operatorId || 'unknown',
+      sessionId: authSession?.sessionId || null,
+      outcome: 'DENIED_VALIDATION',
+      reason: 'Explicit confirmation and the exact five approved deal IDs are required.',
+      strict: true,
+    });
+    return res.status(400).json({
+      ok: false,
+      errorCode: 'INVALID_ATTESTATION_REQUEST',
+      reason: 'The request must explicitly confirm direct manual ownership and include exactly the five specified deal IDs.',
+    });
+  }
+
+  try {
+    const readiness = await securityStore.isProductionStorageReady(false);
+    if (!readiness.firestore.available) {
+      throw new Error('Firestore is unavailable; attestation cannot be durably audited.');
+    }
+
+    let acct = portfolios[0];
+    if (!acct || !acct.apiKey || !acct.identifier || !acct.password) {
+      await hydrateBrokerCredsFromVault();
+      acct = portfolios[0];
+    }
+    if (!acct || !acct.apiKey || !acct.identifier || !acct.password) {
+      return res.status(503).json({
+        ok: false,
+        errorCode: 'BROKER_CREDENTIALS_UNAVAILABLE',
+      });
+    }
+
+    // Validate the explicit account identity before establishing a broker session
+    // or issuing any Capital.com requests. Never infer the requested account.
+    const expectedAccountId = String(req.body?.expectedAccountId || '').trim();
+    const authenticatedAccountId = String(acct.accountId || '').trim();
+
+    if (
+      !expectedAccountId ||
+      !authenticatedAccountId ||
+      expectedAccountId !== authenticatedAccountId ||
+      !verifiedLiveCapitalAccountIds.has(expectedAccountId)
+    ) {
+      throw new Error('Requested account must exactly match the authenticated, pre-verified LIVE Capital.com account.');
+    }
+
+    const sessionOk = await ensureCapitalSession(acct, false);
+    if (!sessionOk) {
+      return res.status(503).json({
+        ok: false,
+        errorCode: 'BROKER_SESSION_UNAVAILABLE',
+        reason: lastAuthError || 'Could not authenticate the LIVE broker session.',
+      });
+    }
+
+    const get = async (endpoint: string) => {
+      const result = await manualCapitalFetch(
+        acct,
+        endpoint,
+        { method: 'GET' },
+        { origin: 'MANUAL' }
+      );
+      return {
+        ok: Boolean(result.ok),
+        status: Number(result.status || (result.ok ? 200 : 500)),
+        data: result.data,
+      };
+    };
+
+    const [accountsRes, positionsRes, ordersRes] = await Promise.all([
+      get('/accounts'),
+      get('/positions'),
+      get('/workingorders'),
+    ]);
+
+    if (!accountsRes.ok || !Array.isArray(accountsRes.data?.accounts)
+        || !positionsRes.ok || !Array.isArray(positionsRes.data?.positions)
+        || !ordersRes.ok || !Array.isArray(ordersRes.data?.workingOrders)) {
+      throw new Error('Fresh LIVE account, positions, and working-orders GET snapshots are all required.');
+    }
+
+    const matchedAccounts = accountsRes.data.accounts.filter(
+      (a: any) => String(a?.accountId || '') === expectedAccountId
+    );
+
+    if (!expectedAccountId || matchedAccounts.length !== 1) {
+      throw new Error('The expected Capital.com account was not uniquely verified.');
+    }
+
+    const account = matchedAccounts[0];
+    const accountType = String(account.accountType || '').trim().toUpperCase();
+    if (accountType !== 'CFD') {
+      throw new Error(`Unrecognized or non-LIVE Capital.com account type rejected: ${accountType || 'EMPTY'}.`);
+    }
+
+    const brokerItems: Array<{
+      itemType: 'POSITION' | 'WORKING_ORDER';
+      dealId: string;
+      epic: string;
+      direction: 'BUY' | 'SELL';
+      size: number;
+      orderType?: 'LIMIT' | 'STOP';
+    }> = [];
+
+    for (const item of positionsRes.data.positions) {
+      const position = item?.position || item;
+      const market = item?.market || {};
+      const direction = String(position?.direction || '').trim().toUpperCase();
+      if (direction !== 'BUY' && direction !== 'SELL') {
+        throw new Error(`Position ${String(position?.dealId || 'UNKNOWN')} has an invalid direction.`);
+      }
+      brokerItems.push({
+        itemType: 'POSITION',
+        dealId: String(position?.dealId || '').trim(),
+        epic: String(market?.epic || position?.epic || '').trim(),
+        direction,
+        size: Number(position?.size),
+      });
+    }
+
+    for (const item of ordersRes.data.workingOrders) {
+      const order = item?.workingOrderData || item;
+      const market = item?.marketData || item?.market || {};
+      const direction = String(order?.direction || '').trim().toUpperCase();
+      const orderType = String(order?.orderType || '').trim().toUpperCase();
+      if (direction !== 'BUY' && direction !== 'SELL') {
+        throw new Error(`Working order ${String(order?.dealId || 'UNKNOWN')} has an invalid direction.`);
+      }
+      if (orderType !== 'LIMIT' && orderType !== 'STOP') {
+        throw new Error(`Working order ${String(order?.dealId || 'UNKNOWN')} has an invalid order type.`);
+      }
+      brokerItems.push({
+        itemType: 'WORKING_ORDER',
+        dealId: String(order?.dealId || '').trim(),
+        epic: String(market?.epic || order?.epic || '').trim(),
+        direction,
+        size: Number(order?.orderSize ?? order?.size),
+        orderType,
+      });
+    }
+
+    const existingAuditLogs = await securityStore.listAllOperatorAuditLogs();
+    const attestationsToWrite: Array<{
+      itemType: 'POSITION' | 'WORKING_ORDER';
+      dealId: string;
+      epic: string;
+      direction: 'BUY' | 'SELL';
+      size: number;
+      orderType?: 'LIMIT' | 'STOP';
+    }> = [];
+    const alreadyAttestedDealIds = new Set<string>();
+
+    for (const dealId of requestedIds) {
+      const expectedType = expectedItems[dealId];
+      const matches = brokerItems.filter(item => item.dealId === dealId);
+
+      if (matches.length !== 1 || matches[0].itemType !== expectedType) {
+        throw new Error(`Deal ${dealId} was not found exactly once in its expected LIVE broker collection.`);
+      }
+
+      const item = matches[0];
+      if (!item.epic || !Number.isFinite(item.size) || item.size <= 0) {
+        throw new Error(`Deal ${dealId} has invalid broker instrument or size data.`);
+      }
+
+      if (Object.prototype.hasOwnProperty.call(autoDealRegistry, dealId)
+          || Object.prototype.hasOwnProperty.call(observedManualDealIds, dealId)) {
+        throw new Error(`Deal ${dealId} already exists in a YOUtra ownership registry; refusing an ownership collision.`);
+      }
+
+      const historicalRecords = existingAuditLogs.filter(record =>
+        String(record?.details?.dealId || '') === dealId &&
+        record?.action === 'CAPITAL_DIRECT_MANUAL_ATTESTATION'
+      );
+
+      const exactHistoricalAttestations = historicalRecords.filter(record => {
+        const d = record?.details || {};
+        return record?.outcome === 'EXECUTED'
+          && d.operatorAttestation === true
+          && d.source === 'DIRECT_CAPITAL_TERMINAL'
+          && String(d.accountId || '') === expectedAccountId
+          && d.itemType === item.itemType
+          && String(d.epic || '') === item.epic
+          && String(d.direction || '').toUpperCase() === item.direction
+          && Number.isFinite(Number(d.size))
+          && Math.abs(Number(d.size) - item.size) < 1e-9
+          && (item.itemType !== 'WORKING_ORDER' || d.orderType === item.orderType);
+      });
+
+      if (historicalRecords.some(record => !exactHistoricalAttestations.includes(record))) {
+        throw new Error(`Deal ${dealId} has conflicting or malformed historical ownership evidence.`);
+      }
+
+      if (exactHistoricalAttestations.length > 1) {
+        throw new Error(`Deal ${dealId} has duplicate historical ownership attestations; manual review is required.`);
+      }
+
+      if (exactHistoricalAttestations.length === 1) {
+        alreadyAttestedDealIds.add(dealId);
+      }
+
+      attestationsToWrite.push(item);
+    }
+
+    // Persist only missing attestations. A retry after a partial audit-write failure
+    // must not create duplicate ownership records for items already durably attested.
+    const missingAttestations = attestationsToWrite.filter(
+      item => !alreadyAttestedDealIds.has(item.dealId)
+    );
+
+    let newlyWrittenAttestationCount = 0;
+    for (const item of missingAttestations) {
+      const stableAuditId = `manual-attestation-${crypto
+        .createHash('sha256')
+        .update(`${expectedAccountId}:${item.dealId}`)
+        .digest('hex')}`;
+
+      const created = await recordOperatorRecoveryAudit({
+        auditId: stableAuditId,
+        endpoint: '/api/admin/recovery/attest-direct-manual',
+        action: 'CAPITAL_DIRECT_MANUAL_ATTESTATION',
+        operatorId,
+        sessionId: authSession?.sessionId || null,
+        outcome: 'EXECUTED',
+        reason: 'Operator explicitly attested that this item was placed directly in the Capital.com terminal; broker fields verified from fresh LIVE GET snapshots.',
+        details: {
+          operatorAttestation: true,
+          source: 'DIRECT_CAPITAL_TERMINAL',
+          accountId: expectedAccountId,
+          itemType: item.itemType,
+          dealId: item.dealId,
+          epic: item.epic,
+          direction: item.direction,
+          size: item.size,
+          ...(item.itemType === 'WORKING_ORDER' ? { orderType: item.orderType } : {}),
+          verifiedAtMs: Date.now(),
+        },
+        strict: true,
+      });
+
+      if (created) newlyWrittenAttestationCount++;
+    }
+
+    return res.json({
+      ok: true,
+      attestedCount: attestationsToWrite.length,
+      newlyWrittenAttestationCount,
+      accountId: expectedAccountId,
+      accountEnvironment: 'LIVE',
+      brokerActionsPerformed: 0,
+      auditPersistence: 'STRICT',
+      message: 'Five broker items were verified and operator-attested. No broker orders were changed.',
+    });
+  } catch (err: any) {
+    await recordOperatorRecoveryAudit({
+      endpoint: '/api/admin/recovery/attest-direct-manual',
+      action: 'CAPITAL_DIRECT_MANUAL_ATTESTATION_ATTEMPT',
+      operatorId,
+      sessionId: authSession?.sessionId || null,
+      outcome: 'FAILED',
+      reason: err?.message || String(err),
+      strict: true,
+    }).catch(auditErr => console.error('[RecoveryAttestation] Failure audit could not be persisted:', auditErr));
+
+    return res.status(409).json({
+      ok: false,
+      errorCode: 'ATTESTATION_NOT_COMPLETED',
+      reason: err?.message || 'The broker snapshot or durable audit verification failed.',
+    });
+  }
+});
+
+/**
  * Strictly READ-ONLY Capital.com LIVE + Firestore reconciliation endpoint for authorized operators.
  * Uses the existing encrypted credential vault & authenticated Capital.com LIVE session.
  * Never submits, modifies, or cancels broker orders; never clears unresolved intents; never guesses origin.
@@ -20474,10 +20925,25 @@ app.post('/api/admin/recovery/live-reconcile', requireOperatorRecoveryAuth, asyn
   }
 
   const readiness = await securityStore.isProductionStorageReady(false);
+  if (!readiness.ready || !readiness.firestore.available) {
+    return res.status(503).json({
+      ok: false,
+      errorCode: 'PRODUCTION_STORAGE_NOT_READY',
+      reason: 'Firestore or the required encryption key is unavailable. Reconciliation is refused.',
+    });
+  }
   const firestoreDbId = readiness.firestore.databaseId || 'unknown';
   const expectedAccountId = String(
-    req.body?.expectedAccountId || portfolios[0]?.accountId || '199818912450303172'
+    req.body?.expectedAccountId || portfolios[0]?.accountId || ''
   ).trim();
+
+  if (!expectedAccountId) {
+    return res.status(400).json({
+      ok: false,
+      errorCode: 'MISSING_EXPECTED_LIVE_ACCOUNT_ID',
+      reason: 'An explicitly configured or supplied LIVE account ID is required.',
+    });
+  }
   const activityLookbackMs =
     typeof req.body?.activityLookbackMs === 'number' && req.body.activityLookbackMs > 0
       ? req.body.activityLookbackMs
@@ -20523,7 +20989,9 @@ app.post('/api/admin/recovery/live-reconcile', requireOperatorRecoveryAuth, asyn
     };
   }
 
-  const report = await collectLiveBrokerAndFirestoreReconciliation({
+  let report: Awaited<ReturnType<typeof collectLiveBrokerAndFirestoreReconciliation>>;
+  try {
+    report = await collectLiveBrokerAndFirestoreReconciliation({
     operatorId,
     expectedAccountId,
     firestoreDatabaseId: firestoreDbId,
@@ -20531,12 +20999,21 @@ app.post('/api/admin/recovery/live-reconcile', requireOperatorRecoveryAuth, asyn
     getWorkerLeaseRecord: () => securityStore.getWorkerLeaseRecord(),
     listUnresolvedExecutionIntents: () => securityStore.listUnresolvedExecutionIntents(),
     listRecentExecutionIntents: limit => securityStore.listRecentExecutionIntents(limit ?? 200),
+    listAllOperatorAuditLogs: () => securityStore.listAllOperatorAuditLogs(),
     knownRegistries: {
       autoDealIds: new Set(Object.keys(autoDealRegistry)),
       youtraManualDealIds: new Set(Object.keys(observedManualDealIds)),
     },
     activityLookbackMs,
-  });
+    });
+  } catch (err) {
+    console.error('[LiveReconciliation] Evidence collection failed closed.', err);
+    return res.status(503).json({
+      ok: false,
+      errorCode: 'RECONCILIATION_EVIDENCE_UNAVAILABLE',
+      reason: 'A required broker or Firestore evidence read failed. No clean reconciliation can be claimed.',
+    });
+  }
 
   await recordOperatorRecoveryAudit({
     endpoint: '/api/admin/recovery/live-reconcile',
@@ -20662,15 +21139,25 @@ export async function startServer() {
   // Hydrate durable safety control state from Firestore (never overwrite persisted emergencyStop=true with false)
   await hydrateSafetyControlState();
 
-  // Hydrate authoritative symbol configs & trading state from Firestore when present even if trading worker is disabled,
-  // so UI and manual trading reflect persisted user settings rather than stale defaults.
+  // Always attempt authoritative durable-state hydration, including missing-document
+  // and Firestore-read-failure paths. Never permit execution while hydration is uncertain.
   try {
-    const existingDurableState = await securityStore.getDurableTradingState();
-    if (existingDurableState.ok && existingDurableState.exists) {
-      await restoreDurableTradingStateBeforeExecution();
+    const hydrationResult = await restoreDurableTradingStateBeforeExecution();
+    if (!hydrationResult.ok) {
+      console.error(
+        `[STARTUP] Durable trading state hydration failed closed: ${
+          hydrationResult.reason || 'UNKNOWN_DURABLE_STATE_HYDRATION_FAILURE'
+        }`
+      );
     }
   } catch (err: any) {
-    console.warn('[STARTUP] Read-only durable trading state pre-hydration skipped:', err?.message || err);
+    durableTradingStateHydrated = false;
+    durableTradingStateHydrationError =
+      `DURABLE_STATE_HYDRATION_EXCEPTION: ${err?.message || String(err)}`;
+    console.error(
+      '[STARTUP] Durable trading state hydration threw an exception; execution remains blocked:',
+      durableTradingStateHydrationError
+    );
   }
 
   // Hydrate encrypted broker credentials and Renko checkpoints from Firestore vault on server boot

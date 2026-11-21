@@ -744,10 +744,17 @@ async function runRemediationSuite() {
     // R9: Strategy configuration preservation across restart
     // =========================================================================
     console.log('[R9] Testing exact preservation of all 5 instrument strategy configurations across restart...');
-    fs.writeFileSync(tempStateFile, prodStateBefore, 'utf8');
+    const r9CustomState = JSON.parse(prodStateBefore);
+    // Isolated fixture: simulate a deliberate user-selected ETHUSD divisor of 10.
+    // Production live_station_state.json remains unchanged at the default value of 5.
+    r9CustomState.symbolConfigs.ETHUSD.atrDiv = 10;
+    if (r9CustomState.renkoCheckpoints?.ETHUSD?.CAPITAL) {
+      r9CustomState.renkoCheckpoints.ETHUSD.CAPITAL.atrDiv = 10;
+    }
+    fs.writeFileSync(tempStateFile, JSON.stringify(r9CustomState), 'utf8');
     reloadPersistentStateForTest();
 
-    assert(symbolsState.ETHUSD.config.atrDiv === 10, `R9: ETHUSD atrDiv === 10 preserved (got ${symbolsState.ETHUSD.config.atrDiv})`);
+    assert(symbolsState.ETHUSD.config.atrDiv === 10, `R9: deliberately selected ETHUSD atrDiv === 10 survives restart (got ${symbolsState.ETHUSD.config.atrDiv})`);
     assert(symbolsState.XAUUSD.config.atrDiv === 5, 'R9: XAUUSD atrDiv === 5 preserved');
     assert(symbolsState.US100.config.atrDiv === 5, 'R9: US100 atrDiv === 5 preserved');
     assert(symbolsState.BTCUSD.config.atrDiv === 5, 'R9: BTCUSD atrDiv === 5 preserved');

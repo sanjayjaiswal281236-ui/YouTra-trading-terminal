@@ -1177,7 +1177,7 @@ async function runSafetyRemediationSuite() {
       assert(cfg.lot1MarginPct === 0.5 && cfg.lot2MarginPct === 0.5, `${ep} must keep 0.5% + 0.5% (1% total) margin`);
       assert(cfg.autoMode === false, `${ep} must remain MANUAL`);
     }
-    assert(symbolsState.ETHUSD.config.atrDiv === 10, 'ETHUSD must keep atrDiv=10');
+    assert(symbolsState.ETHUSD.config.atrDiv === 5, 'ETHUSD default atrDiv must be 5');
     assert(symbolsState.US100.config.entryMode === 'first_crossover', 'US100 must keep entryMode=first_crossover');
     console.log('✓ PASS: Approved Renko strategy parameters and MANUAL safety locks verified\n');
     passed++;
@@ -1913,7 +1913,7 @@ async function runSafetyRemediationSuite() {
       assert(sc.redExit === 1 && sc.greenCover === 1, `${ep} must have redExit=1 and greenCover=1`);
       assert(sc.lot1MarginPct === 0.5 && sc.lot2MarginPct === 0.5, `${ep} must have 0.5% + 0.5% (1% total) margin`);
     }
-    assert(liveState.symbolConfigs.ETHUSD.atrDiv === 10, 'ETHUSD in live_station_state.json must have atrDiv=10');
+    assert(liveState.symbolConfigs.ETHUSD.atrDiv === 5, 'ETHUSD default in live_station_state.json must be 5');
     assert(liveState.symbolConfigs.US100.entryMode === 'first_crossover', 'US100 in live_station_state.json must have entryMode=first_crossover');
     console.log('✓ PASS: live_station_state.json preserves MANUAL / AUTO-paused safety locks & approved strategy settings\n');
     passed++;
