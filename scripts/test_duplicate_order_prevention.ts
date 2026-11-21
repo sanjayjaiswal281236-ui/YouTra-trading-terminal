@@ -968,14 +968,14 @@ async function runDuplicateOrderPreventionTests() {
   passedTests++;
 
   // -------------------------------------------------------------------------
-  // TEST 18: Mandatory Stop-Loss & Open Size Cap on Manual Orders
+  // TEST 18: Optional Stop-Loss Validation & Open Size Cap on Manual Orders
   // -------------------------------------------------------------------------
-  console.log('TEST 18: Mandatory Stop-Loss & Open Size Cap on Manual Orders');
+  console.log('TEST 18: Optional Stop-Loss Validation & Open Size Cap on Manual Orders');
   const symEth = symbolsState.ETHUSD;
   symEth.bid = 2500;
   symEth.ask = 2501;
 
-  // 1. Missing stop loss rejected
+  // 1. Optional stop loss (undefined) accepted on manual orders
   const resNoSl = validateNewManualOrder({
     sym: symEth,
     direction: 'BUY',
@@ -983,25 +983,25 @@ async function runDuplicateOrderPreventionTests() {
     size: 0.1,
     stopLoss: undefined,
   });
-  if (resNoSl.valid || resNoSl.category !== 'STOP_VALIDATION_FAILED') {
+  if (!resNoSl.valid) {
     throw new Error(
-      `FAIL: Manual order without stopLoss should be rejected with STOP_VALIDATION_FAILED, got ${resNoSl.category}`
+      `FAIL: Manual order without stopLoss should be allowed, got ${resNoSl.category}: ${resNoSl.reason}`
     );
   }
-  console.log('  Missing stop loss rejection:', resNoSl.reason);
+  console.log('  Optional stop loss allowed cleanly.');
 
-  // 2. Stop loss <= 0 rejected
-  const resZeroSl = validateNewManualOrder({
+  // 2. Invalid/wrong-side stop loss rejected
+  const resBadSl = validateNewManualOrder({
     sym: symEth,
     direction: 'BUY',
     orderType: 'MARKET',
     size: 0.1,
-    stopLoss: 0,
+    stopLoss: 2550,
   });
-  if (resZeroSl.valid || resZeroSl.category !== 'STOP_VALIDATION_FAILED') {
-    throw new Error('FAIL: Manual order with stopLoss=0 should be rejected');
+  if (resBadSl.valid || resBadSl.category !== 'STOP_VALIDATION_FAILED') {
+    throw new Error('FAIL: Manual BUY order with SL above entry should be rejected with STOP_VALIDATION_FAILED');
   }
-  console.log('  Zero stop loss rejection:', resZeroSl.reason);
+  console.log('  Wrong-side stop loss rejection:', resBadSl.reason);
 
   // 3. Open Size Cap Guard: Exceeding max deal size rejected
   const resOversize = validateNewManualOrder({

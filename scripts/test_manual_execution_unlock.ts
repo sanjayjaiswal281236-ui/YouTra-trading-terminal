@@ -549,10 +549,10 @@ async function runManualExecutionUnlockSuite() {
     console.log('  [PASS] 5/10 DEMO/unverified accounts rejected before order placement; preview PERMISSION_DENIED fallback works cleanly.');
     passed++;
 
-    // 6. Criterion 6: Validation rejections (missing SL, bad price, insufficient margin, autonomous modification block)
+    // 6. Criterion 6: Validation checks (optional SL allowed on manual orders, wrong-side SL rejected, bad price, insufficient margin, autonomous modification block)
     installMockLiveBroker('LIVE');
     resetMarketFixtures();
-    const missingSlRes = await httpJson(baseUrl, 'POST', '/api/bot/manual-order', {
+    const optionalSlRes = await httpJson(baseUrl, 'POST', '/api/bot/manual-order', {
       headers: authHeaders,
       body: {
         epic: 'XAUUSD',
@@ -561,10 +561,25 @@ async function runManualExecutionUnlockSuite() {
         size: 0.05,
         limitPrice: 2980.0,
         confirmed: true,
-        idempotencyKey: 'crit6-missing-sl',
+        idempotencyKey: 'crit6-optional-sl',
       },
     });
-    assert(missingSlRes.status === 400 && missingSlRes.data.category === 'STOP_VALIDATION_FAILED', 'Missing SL rejected');
+    assert(optionalSlRes.status === 200 && optionalSlRes.data.success === true, `Optional SL on manual order accepted (got ${optionalSlRes.status}: ${JSON.stringify(optionalSlRes.data)})`);
+
+    const wrongSideSlRes = await httpJson(baseUrl, 'POST', '/api/bot/manual-order', {
+      headers: authHeaders,
+      body: {
+        epic: 'XAUUSD',
+        direction: 'BUY',
+        orderType: 'LIMIT',
+        size: 0.05,
+        limitPrice: 2980.0,
+        stopLoss: 2990.0,
+        confirmed: true,
+        idempotencyKey: 'crit6-wrong-side-sl',
+      },
+    });
+    assert(wrongSideSlRes.status === 400 && wrongSideSlRes.data.category === 'STOP_VALIDATION_FAILED', 'Wrong-side SL rejected');
 
     const badLimitRes = await httpJson(baseUrl, 'POST', '/api/bot/manual-order', {
       headers: authHeaders,

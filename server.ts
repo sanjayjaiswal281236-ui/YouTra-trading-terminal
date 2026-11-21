@@ -2487,6 +2487,191 @@ let observedManualDealIds: Record<
 let manualExternalPositions: ExternalManualPosition[] = [];
 let externalMarketSpecsCache: Record<string, { lotSize: number; marginFactorPct: number; instrumentName: string; fetchedAt: number }> = {};
 
+// Live Capital.com account leverage preferences (synced from GET /accounts/preferences)
+interface CapitalLeveragePreferenceEntry {
+  current: number;
+  available: number[];
+}
+
+interface CapitalAccountPreferencesCache {
+  accountId: string;
+  hedgingMode: boolean | null;
+  leverages: Record<string, CapitalLeveragePreferenceEntry>;
+  fetchedAtMs: number;
+  lastLoggedSignature: string;
+}
+
+let capitalAccountPreferencesCache: CapitalAccountPreferencesCache = {
+  accountId: '',
+  hedgingMode: null,
+  leverages: {},
+  fetchedAtMs: 0,
+  lastLoggedSignature: '',
+};
+
+export function setCapitalAccountLeveragesForTest(
+  leverages: Record<string, number | { current: number; available?: number[] }>,
+  accountId = '199818912450303172'
+): void {
+  const normalized: Record<string, CapitalLeveragePreferenceEntry> = {};
+  for (const [k, v] of Object.entries(leverages || {})) {
+    const key = k.toUpperCase();
+    if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+      normalized[key] = { current: v, available: [v] };
+    } else if (v && typeof v === 'object' && Number(v.current) > 0) {
+      normalized[key] = {
+        current: Number(v.current),
+        available: Array.isArray(v.available) ? v.available.map(Number).filter(n => Number.isFinite(n) && n > 0) : [],
+      };
+    }
+  }
+  capitalAccountPreferencesCache = {
+    accountId,
+    hedgingMode: null,
+    leverages: normalized,
+    fetchedAtMs: Date.now(),
+    lastLoggedSignature: '',
+  };
+}
+
+function normalizeCapitalAssetClass(instType?: string, category?: string): string {
+  const raw = String(instType || category || '').trim().toUpperCase();
+  if (!raw) return '';
+  if (raw.includes('CRYPTO')) return 'CRYPTOCURRENCIES';
+  if (raw.includes('COMMODIT') || raw === 'METALS' || raw === 'ENERGY') return 'COMMODITIES';
+  if (raw.includes('INDIC') || raw === 'INDEX') return 'INDICES';
+  if (raw.includes('CURRENC') || raw === 'FX' || raw === 'FOREX') return 'CURRENCIES';
+  if (raw.includes('SHARE') || raw.includes('STOCK') || raw.includes('EQUIT')) return 'SHARES';
+  return raw;
+}
+
+export function resolveCapitalMarginFactorPct(
+  inst: { marginFactor?: number; marginFactorUnit?: string; type?: string } | null | undefined,
+  category?: string,
+  fallbackPct = 0
+): {
+  marginFactor: number;
+  marginFactorUnit: string;
+  marginFactorPct: number;
+  effectiveLeverage: number;
+  source: 'ACCOUNT_PREFERENCES' | 'MARKET_SPEC' | 'FALLBACK';
+} {
+  const rawFactor = Number(inst?.marginFactor || 0);
+  const marginFactorUnit = inst?.marginFactorUnit || 'PERCENTAGE';
+  const marketPct =
+    rawFactor > 0
+      ? marginFactorUnit === 'PERCENTAGE'
+        ? rawFactor
+        : rawFactor * 100
+      : 0;
+
+  const assetClass = normalizeCapitalAssetClass(inst?.type, category);
+  const prefEntry = assetClass ? capitalAccountPreferencesCache.leverages[assetClass] : undefined;
+  const prefLev = prefEntry && Number.isFinite(prefEntry.current) && prefEntry.current > 0 ? prefEntry.current : 0;
+  const prefPct = prefLev > 0 ? Number((100 / prefLev).toFixed(4)) : 0;
+
+  let resolvedPct = 0;
+  let source: 'ACCOUNT_PREFERENCES' | 'MARKET_SPEC' | 'FALLBACK' = 'FALLBACK';
+
+  if (prefPct > 0) {
+    if (assetClass === 'CRYPTOCURRENCIES' || marketPct <= 0) {
+      // Capital.com /markets often reports retail 50% (2:1) default for crypto even when the account's live preference is higher (e.g. 20:1 = 5%).
+      resolvedPct = prefPct;
+      source = 'ACCOUNT_PREFERENCES';
+    } else if (prefPct >= marketPct) {
+      // Respect more conservative account-level leverage chosen on Capital.com
+      resolvedPct = prefPct;
+      source = 'ACCOUNT_PREFERENCES';
+    } else if (assetClass === 'COMMODITIES' && prefLev <= 20 && marketPct <= 20) {
+      // Preserve instrument sub-tier margin inside 20:1 commodities (e.g. USOIL 10% vs Gold 5%)
+      resolvedPct = marketPct;
+      source = 'MARKET_SPEC';
+    } else {
+      // Non-EU / high-leverage account where /accounts/preferences reflects the real active account leverage
+      resolvedPct = prefPct;
+      source = 'ACCOUNT_PREFERENCES';
+    }
+  } else if (marketPct > 0) {
+    resolvedPct = marketPct;
+    source = 'MARKET_SPEC';
+  } else if (fallbackPct > 0) {
+    resolvedPct = fallbackPct;
+    source = 'FALLBACK';
+  }
+
+  const effectiveLeverage = resolvedPct > 0 ? Number((100 / resolvedPct).toFixed(2)) : 0;
+  return {
+    marginFactor: resolvedPct > 0 ? resolvedPct : rawFactor,
+    marginFactorUnit: 'PERCENTAGE',
+    marginFactorPct: resolvedPct,
+    effectiveLeverage,
+    source,
+  };
+}
+
+async function syncCapitalAccountPreferences(
+  acct: LivePortfolio,
+  fetchFn: (
+    acct: LivePortfolio,
+    endpoint: string,
+    init?: RequestInit
+  ) => Promise<CapitalFetchResult>,
+  force = false
+): Promise<boolean> {
+  const acctId = String(acct.accountId || '');
+  const now = Date.now();
+  if (
+    !force &&
+    capitalAccountPreferencesCache.accountId === acctId &&
+    Object.keys(capitalAccountPreferencesCache.leverages).length > 0 &&
+    now - capitalAccountPreferencesCache.fetchedAtMs < 30_000
+  ) {
+    return true;
+  }
+
+  try {
+    const prefRes = await fetchFn(acct, '/accounts/preferences', { method: 'GET' });
+    if (!prefRes.ok || !prefRes.data) return false;
+    const rawLev = prefRes.data.leverages || {};
+    const parsed: Record<string, CapitalLeveragePreferenceEntry> = {};
+    for (const [k, v] of Object.entries(rawLev)) {
+      const key = String(k).toUpperCase();
+      if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+        parsed[key] = { current: v, available: [v] };
+      } else if (v && typeof v === 'object') {
+        const cur = Number((v as any).current);
+        const avail = Array.isArray((v as any).available)
+          ? (v as any).available.map(Number).filter((n: number) => Number.isFinite(n) && n > 0)
+          : [];
+        if (Number.isFinite(cur) && cur > 0) {
+          parsed[key] = { current: cur, available: avail };
+        }
+      }
+    }
+
+    const sig = Object.entries(parsed)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([k, v]) => `${k}=${v.current}:1(${Number((100 / v.current).toFixed(2))}%)`)
+      .join(', ');
+
+    capitalAccountPreferencesCache = {
+      accountId: acctId,
+      hedgingMode: typeof prefRes.data.hedgingMode === 'boolean' ? prefRes.data.hedgingMode : null,
+      leverages: parsed,
+      fetchedAtMs: now,
+      lastLoggedSignature: capitalAccountPreferencesCache.lastLoggedSignature,
+    };
+
+    if (sig && sig !== capitalAccountPreferencesCache.lastLoggedSignature) {
+      capitalAccountPreferencesCache.lastLoggedSignature = sig;
+      addLog('INFO', acct.name || 'Capital.com', 'PORTFOLIO', `[CAPITAL ACCOUNT LEVERAGE SYNC] ${sig}`);
+    }
+    return Object.keys(parsed).length > 0;
+  } catch {
+    return false;
+  }
+}
+
 // UTC Daily Loss Tracker with processed deposit/withdrawal adjustments
 interface DailyRiskTracker {
   utcDate: string;
@@ -3240,15 +3425,11 @@ export function registerCustomInstrumentInMemory(
     const inst = liveMarketDetail.instrument || {};
     const rules = liveMarketDetail.dealingRules || {};
     const lotSize = Number(inst.lotSize || 1);
-    const marginFactor = Number(inst.marginFactor || 0);
-    const marginFactorUnit = inst.marginFactorUnit || 'PERCENTAGE';
-    const marginFactorPct =
-      marginFactor > 0
-        ? marginFactorUnit === 'PERCENTAGE'
-          ? marginFactor
-          : marginFactor * 100
-        : 0;
-    const effectiveLeverage = marginFactorPct > 0 ? Number((100 / marginFactorPct).toFixed(2)) : 0;
+    const resolvedMargin = resolveCapitalMarginFactorPct(inst, normalizedMeta.category, 0);
+    const marginFactor = resolvedMargin.marginFactor;
+    const marginFactorUnit = resolvedMargin.marginFactorUnit;
+    const marginFactorPct = resolvedMargin.marginFactorPct;
+    const effectiveLeverage = resolvedMargin.effectiveLeverage;
     const minDistRule = rules.minStopOrProfitDistance;
     const minStopOrProfitDistancePct =
       minDistRule?.unit === 'PERCENTAGE' ? Number(minDistRule.value || 0) : 0;
@@ -12305,6 +12486,9 @@ export async function syncCapitalBrokerState(): Promise<boolean> {
   if (!ok || !acct.cst || !acct.securityToken) return false;
 
   try {
+    // 0. Sync live Capital.com account leverage preferences (GET /accounts/preferences) before computing marginFactorPct
+    await syncCapitalAccountPreferences(acct, (a, ep, init) => capitalFetch(a, ep, init));
+
     // 1. Fetch live Capital.com Bid/Offer quotes + real dealingRules + marginFactor for all active instruments
     const mktRes = await capitalFetch(acct, getActiveBrokerEpicsQuery(), { method: 'GET' });
     if (mktRes.ok && mktRes.data) {
@@ -12330,15 +12514,15 @@ export async function syncCapitalBrokerState(): Promise<boolean> {
         const inst = m.instrument || {};
         const rules = m.dealingRules || {};
         const lotSize = Number(inst.lotSize || 1);
-        const marginFactor = Number(inst.marginFactor || 0);
-        const marginFactorUnit = inst.marginFactorUnit || 'PERCENTAGE';
-        const marginFactorPct =
-          marginFactor > 0
-            ? marginFactorUnit === 'PERCENTAGE'
-              ? marginFactor
-              : marginFactor * 100
-            : instrumentBrokerSpecs[appEpic]?.marginFactorPct || 0;
-        const effectiveLeverage = marginFactorPct > 0 ? Number((100 / marginFactorPct).toFixed(2)) : 0;
+        const resolvedMargin = resolveCapitalMarginFactorPct(
+          inst,
+          sym.category,
+          instrumentBrokerSpecs[appEpic]?.marginFactorPct || 0
+        );
+        const marginFactor = resolvedMargin.marginFactor;
+        const marginFactorUnit = resolvedMargin.marginFactorUnit;
+        const marginFactorPct = resolvedMargin.marginFactorPct;
+        const effectiveLeverage = resolvedMargin.effectiveLeverage;
 
         const minDealSize = Number(rules.minDealSize?.value ?? sym.minDealSize);
         const minSizeIncrement = Number(rules.minSizeIncrement?.value ?? sym.dealSizeIncrement);
@@ -12486,11 +12670,10 @@ export async function syncCapitalBrokerState(): Promise<boolean> {
           for (const md of extRes.data.marketDetails) {
             const bEp = md?.instrument?.epic;
             if (!bEp) continue;
-            const mf = Number(md?.instrument?.marginFactor || 0);
-            const mfu = md?.instrument?.marginFactorUnit || 'PERCENTAGE';
+            const resolvedExt = resolveCapitalMarginFactorPct(md?.instrument, undefined, 0);
             externalMarketSpecsCache[bEp] = {
               lotSize: Number(md?.instrument?.lotSize || 1),
-              marginFactorPct: mf > 0 ? (mfu === 'PERCENTAGE' ? mf : mf * 100) : 0,
+              marginFactorPct: resolvedExt.marginFactorPct,
               instrumentName: String(md?.instrument?.name || bEp),
               fetchedAt: Date.now(),
             };
@@ -13350,7 +13533,9 @@ export async function readOnlyCapitalFetch(
   const hasTraversal = normalizedEndpoint.includes('..');
   const isPostSession = method === 'POST' && normalizedEndpoint === '/session';
   const isPutSession = method === 'PUT' && normalizedEndpoint === '/session';
-  const isGetAccounts = method === 'GET' && normalizedEndpoint === '/accounts';
+  const isGetAccounts =
+    method === 'GET' &&
+    (normalizedEndpoint === '/accounts' || normalizedEndpoint === '/accounts/preferences');
   const isGetMarkets =
     !hasTraversal &&
     method === 'GET' &&
@@ -13837,6 +14022,9 @@ export class ReadOnlyCapitalMarketDataService {
         return false;
       }
 
+      // 0. Sync live Capital.com account leverage preferences (GET /accounts/preferences) before resolving marginFactorPct
+      await syncCapitalAccountPreferences(acct, (a, ep, init) => readOnlyCapitalFetch(a, ep, init));
+
       // 1. Fetch live Capital.com Bid/Offer quotes + dealingRules for all active instruments
       const mktRes = await readOnlyCapitalFetch(
         acct,
@@ -13873,15 +14061,15 @@ export class ReadOnlyCapitalMarketDataService {
           const inst = m.instrument || {};
           const rules = m.dealingRules || {};
           const lotSize = Number(inst.lotSize || 1);
-          const marginFactor = Number(inst.marginFactor || 0);
-          const marginFactorUnit = inst.marginFactorUnit || 'PERCENTAGE';
-          const marginFactorPct =
-            marginFactor > 0
-              ? marginFactorUnit === 'PERCENTAGE'
-                ? marginFactor
-                : marginFactor * 100
-              : instrumentBrokerSpecs[appEpic]?.marginFactorPct || 0;
-          const effectiveLeverage = marginFactorPct > 0 ? Number((100 / marginFactorPct).toFixed(2)) : 0;
+          const resolvedMargin = resolveCapitalMarginFactorPct(
+            inst,
+            sym.category,
+            instrumentBrokerSpecs[appEpic]?.marginFactorPct || 0
+          );
+          const marginFactor = resolvedMargin.marginFactor;
+          const marginFactorUnit = resolvedMargin.marginFactorUnit;
+          const marginFactorPct = resolvedMargin.marginFactorPct;
+          const effectiveLeverage = resolvedMargin.effectiveLeverage;
 
           const minDealSize = Number(rules.minDealSize?.value ?? sym.minDealSize);
           const minSizeIncrement = Number(rules.minSizeIncrement?.value ?? sym.dealSizeIncrement);
@@ -14085,7 +14273,9 @@ export async function manualCapitalFetch(
   // Strict allowlist for manual service endpoints
   const isPostSession = method === 'POST' && normalizedEndpoint === '/session';
   const isPutSession = method === 'PUT' && normalizedEndpoint === '/session';
-  const isGetAccounts = method === 'GET' && normalizedEndpoint === '/accounts';
+  const isGetAccounts =
+    method === 'GET' &&
+    (normalizedEndpoint === '/accounts' || normalizedEndpoint === '/accounts/preferences');
   const isGetMarkets =
     !normalizedEndpoint.includes('..') &&
     method === 'GET' &&
@@ -15932,30 +16122,7 @@ export function validateNewManualOrder(params: {
     }
   }
 
-  // 4. Mandatory Stop Loss Check: Every new-position request must include stop-loss in the same request
-  if (stopLoss === undefined || stopLoss === null || Number(stopLoss) <= 0) {
-    return {
-      valid: false,
-      category: 'STOP_VALIDATION_FAILED',
-      reason: 'A protective stop-loss must be included in every new-position request. Unprotected orders are rejected.',
-      requiredMarginUsd: 0,
-      availableMarginUsd: availMargin,
-      minDist,
-    };
-  }
-  const slPx = Number(stopLoss);
-  if (!Number.isFinite(slPx) || slPx <= 0) {
-    return {
-      valid: false,
-      category: 'STOP_VALIDATION_FAILED',
-      reason: `Invalid Stop Loss price ($${stopLoss}).`,
-      requiredMarginUsd: 0,
-      availableMarginUsd: availMargin,
-      minDist,
-    };
-  }
-
-  // 5. Open Size Cap Guard: Read existing positions and refuse if open size > configured maximum
+  // 4. Open Size Cap Guard: Read existing positions and refuse if open size > configured maximum
   const currentOpenSize = positions
     .filter(p => p.epic === sym.epic && (p.orderStatus === 'FILLED' || p.orderStatus === 'WORKING'))
     .reduce((sum, p) => sum + (Number(p.size) || 0), 0);
@@ -15970,57 +16137,73 @@ export function validateNewManualOrder(params: {
       minDist,
     };
   }
-  if (!isPriceAlignedToTick(slPx, sym.tick)) {
-    return {
-      valid: false,
-      category: 'STOP_VALIDATION_FAILED',
-      reason: `Stop Loss $${slPx} does not match tick precision $${sym.tick} for ${sym.epic}.`,
-      requiredMarginUsd: 0,
-      availableMarginUsd: availMargin,
-      minDist,
-    };
-  }
-  if (direction === 'BUY') {
-    if (slPx >= refPx || refPx - slPx < minDist - 1e-7) {
+
+  // 5. Optional Stop Loss Check for manual chart orders: user adds SL manually via + SL button when desired.
+  // When provided, strictly validate finite positive price, tick alignment, direction side, and broker minDist.
+  if (stopLoss !== undefined && stopLoss !== null && Number(stopLoss) !== 0) {
+    const slPx = Number(stopLoss);
+    if (!Number.isFinite(slPx) || slPx <= 0) {
       return {
         valid: false,
         category: 'STOP_VALIDATION_FAILED',
-        reason: `BUY Stop Loss $${slPx} must be below ${orderType === 'LIMIT' ? 'Limit Entry' : 'Entry'} $${refPx} (min distance $${rnd(minDist, sym.tick)}).`,
+        reason: `Invalid Stop Loss price ($${stopLoss}).`,
         requiredMarginUsd: 0,
         availableMarginUsd: availMargin,
         minDist,
       };
     }
-    if (orderType === 'MARKET' && (slPx >= sym.bid || sym.bid - slPx < minDist - 1e-7)) {
+    if (!isPriceAlignedToTick(slPx, sym.tick)) {
       return {
         valid: false,
         category: 'STOP_VALIDATION_FAILED',
-        reason: `BUY Stop Loss $${slPx} must be below current Bid $${sym.bid} (min distance $${rnd(minDist, sym.tick)}).`,
+        reason: `Stop Loss $${slPx} does not match tick precision $${sym.tick} for ${sym.epic}.`,
         requiredMarginUsd: 0,
         availableMarginUsd: availMargin,
         minDist,
       };
     }
-  } else {
-    if (slPx <= refPx || slPx - refPx < minDist - 1e-7) {
-      return {
-        valid: false,
-        category: 'STOP_VALIDATION_FAILED',
-        reason: `SELL Stop Loss $${slPx} must be above ${orderType === 'LIMIT' ? 'Limit Entry' : 'Entry'} $${refPx} (min distance $${rnd(minDist, sym.tick)}).`,
-        requiredMarginUsd: 0,
-        availableMarginUsd: availMargin,
-        minDist,
-      };
-    }
-    if (orderType === 'MARKET' && (slPx <= sym.ask || slPx - sym.ask < minDist - 1e-7)) {
-      return {
-        valid: false,
-        category: 'STOP_VALIDATION_FAILED',
-        reason: `SELL Stop Loss $${slPx} must be above current Ask $${sym.ask} (min distance $${rnd(minDist, sym.tick)}).`,
-        requiredMarginUsd: 0,
-        availableMarginUsd: availMargin,
-        minDist,
-      };
+    if (direction === 'BUY') {
+      if (slPx >= refPx || refPx - slPx < minDist - 1e-7) {
+        return {
+          valid: false,
+          category: 'STOP_VALIDATION_FAILED',
+          reason: `BUY Stop Loss $${slPx} must be below ${orderType === 'LIMIT' ? 'Limit Entry' : 'Entry'} $${refPx} (min distance $${rnd(minDist, sym.tick)}).`,
+          requiredMarginUsd: 0,
+          availableMarginUsd: availMargin,
+          minDist,
+        };
+      }
+      if (orderType === 'MARKET' && (slPx >= sym.bid || sym.bid - slPx < minDist - 1e-7)) {
+        return {
+          valid: false,
+          category: 'STOP_VALIDATION_FAILED',
+          reason: `BUY Stop Loss $${slPx} must be below current Bid $${sym.bid} (min distance $${rnd(minDist, sym.tick)}).`,
+          requiredMarginUsd: 0,
+          availableMarginUsd: availMargin,
+          minDist,
+        };
+      }
+    } else {
+      if (slPx <= refPx || slPx - refPx < minDist - 1e-7) {
+        return {
+          valid: false,
+          category: 'STOP_VALIDATION_FAILED',
+          reason: `SELL Stop Loss $${slPx} must be above ${orderType === 'LIMIT' ? 'Limit Entry' : 'Entry'} $${refPx} (min distance $${rnd(minDist, sym.tick)}).`,
+          requiredMarginUsd: 0,
+          availableMarginUsd: availMargin,
+          minDist,
+        };
+      }
+      if (orderType === 'MARKET' && (slPx <= sym.ask || slPx - sym.ask < minDist - 1e-7)) {
+        return {
+          valid: false,
+          category: 'STOP_VALIDATION_FAILED',
+          reason: `SELL Stop Loss $${slPx} must be above current Ask $${sym.ask} (min distance $${rnd(minDist, sym.tick)}).`,
+          requiredMarginUsd: 0,
+          availableMarginUsd: availMargin,
+          minDist,
+        };
+      }
     }
   }
 
