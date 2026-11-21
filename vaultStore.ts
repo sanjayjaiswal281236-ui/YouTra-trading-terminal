@@ -1430,8 +1430,10 @@ export class RealFirestoreAdapter implements BackingStoreAdapter {
           };
         }
 
+        const isManualOperatorIntent =
+          params.leg === 'MANUAL' && params.workerId === 'manual-execution-service';
         const minEpochToken = authData.activeFencingEpoch || 0;
-        if (params.fencingToken < minEpochToken) {
+        if (!isManualOperatorIntent && params.fencingToken < minEpochToken) {
           return {
             claimed: false,
             intent: null as any,
