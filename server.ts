@@ -29,6 +29,7 @@ import {
   type DurableTradingStateRecord,
   type DurableAutoDealEntry,
   type DurableIntentLinkRecord,
+  type CustomInstrumentMetadata,
   type OperatorAuditLogRecord,
 } from './vaultStore';
 import {
@@ -1416,7 +1417,10 @@ app.post('/api/auth/revoke', async (req: Request, res: Response) => {
   res.json({ success: true, revokedCount });
 });
 
-export type SymbolEpic = 'XAUUSD' | 'US100' | 'ETHUSD' | 'BTCUSD' | 'USOIL';
+export const CORE_EPICS = ['XAUUSD', 'US100', 'ETHUSD', 'BTCUSD', 'USOIL'] as const;
+export type CoreSymbolEpic = (typeof CORE_EPICS)[number];
+export type SymbolEpic = string;
+export const MAX_TOTAL_INSTRUMENTS = 15;
 
 export type WaveLifecycleState =
   | 'WAITING_FOR_SIGNAL'
@@ -1590,9 +1594,11 @@ export interface ExecutionDiagnostics {
 
 interface SymbolMarket {
   epic: SymbolEpic;
+  brokerEpic?: string;
+  isCustom?: boolean;
   shortTag: string;
   name: string;
-  category: 'Commodities' | 'Indices' | 'Crypto';
+  category: 'Commodities' | 'Indices' | 'Crypto' | 'Forex' | 'Shares' | 'Other';
   yahooTicker: string;
   bid: number;
   ask: number;
@@ -2368,7 +2374,7 @@ export function clearManualRegistriesForTest(): void {
   for (const k of Object.keys(observedManualDealIds)) {
     delete observedManualDealIds[k];
   }
-  for (const ep of ['XAUUSD', 'US100', 'ETHUSD', 'BTCUSD', 'USOIL'] as SymbolEpic[]) {
+  for (const ep of getActiveEpics()) {
     lastManualOrderActivityByEpic[ep] = 0;
   }
 }
@@ -3021,6 +3027,370 @@ let completedWaveDir: Record<SymbolEpic, 1 | -1 | null> = {
   USOIL: null,
 };
 
+const BROKER_EPIC_MAP: Record<SymbolEpic, string> = {
+  XAUUSD: 'GOLD',
+  US100: 'US100',
+  ETHUSD: 'ETHUSD',
+  BTCUSD: 'BTCUSD',
+  USOIL: 'OIL_CRUDE',
+};
+
+const REVERSE_BROKER_EPIC_MAP: Record<string, SymbolEpic> = {
+  GOLD: 'XAUUSD',
+  XAUUSD: 'XAUUSD',
+  US100: 'US100',
+  ETHUSD: 'ETHUSD',
+  BTCUSD: 'BTCUSD',
+  OIL_CRUDE: 'USOIL',
+  USOIL: 'USOIL',
+};
+
+const candleCache: Record<
+  SymbolEpic,
+  Array<{ timestamp: number; open: number; high: number; low: number; close: number; confirmed?: boolean }>
+> = {
+  XAUUSD: [],
+  US100: [],
+  ETHUSD: [],
+  BTCUSD: [],
+  USOIL: [],
+};
+
+const candleCacheSource: Record<SymbolEpic, 'NONE' | 'CACHED_SEED' | 'CAPITAL' | 'YAHOO'> = {
+  XAUUSD: 'NONE',
+  US100: 'NONE',
+  ETHUSD: 'NONE',
+  BTCUSD: 'NONE',
+  USOIL: 'NONE',
+};
+
+const lastCapitalCandleFetchTs: Record<SymbolEpic, number> = {
+  XAUUSD: 0,
+  US100: 0,
+  ETHUSD: 0,
+  BTCUSD: 0,
+  USOIL: 0,
+};
+
+export const customInstrumentsRegistry: Record<string, CustomInstrumentMetadata> = {};
+
+const CUSTOM_EPIC_REGEX = /^[A-Z0-9._-]{2,32}$/;
+
+export function isCoreEpic(epic: string): boolean {
+  return (CORE_EPICS as readonly string[]).includes(epic);
+}
+
+export function getActiveEpics(): SymbolEpic[] {
+  const core: SymbolEpic[] = [...CORE_EPICS].filter(ep => Boolean(symbolsState[ep]));
+  const custom = Object.keys(symbolsState)
+    .filter(ep => !isCoreEpic(ep))
+    .sort((a, b) => a.localeCompare(b));
+  return [...core, ...custom];
+}
+
+export function getActiveBrokerEpicsQuery(): string {
+  const epics = getActiveEpics().map(ep => encodeURIComponent(BROKER_EPIC_MAP[ep] || ep));
+  return `/markets?epics=${epics.join(',')}`;
+}
+
+export function mapCapitalInstrumentTypeToCategory(
+  instrumentType?: string
+): SymbolMarket['category'] {
+  const t = String(instrumentType || '').toUpperCase();
+  if (t.includes('COMMODIT')) return 'Commodities';
+  if (t.includes('INDIC')) return 'Indices';
+  if (t.includes('CRYPTO')) return 'Crypto';
+  if (t.includes('CURRENC') || t.includes('FOREX')) return 'Forex';
+  if (t.includes('SHARE') || t.includes('EQUIT') || t.includes('ETF')) return 'Shares';
+  return 'Other';
+}
+
+export function inferTickFromCapitalMarketDetail(m: any): number {
+  const stepVal = Number(m?.dealingRules?.minStepDistance?.value);
+  if (Number.isFinite(stepVal) && stepVal > 0 && stepVal <= 10) {
+    return stepVal;
+  }
+  const dp = Number(m?.snapshot?.decimalPlacesFactor);
+  if (Number.isInteger(dp) && dp >= 0 && dp <= 6) {
+    return Number((10 ** -dp).toFixed(dp));
+  }
+  const bid = Number(m?.snapshot?.bid || m?.snapshot?.offer || 0);
+  if (bid > 0) {
+    if (bid < 5) return 0.0001;
+    if (bid < 100) return 0.001;
+    if (bid < 5000) return 0.01;
+    return 0.1;
+  }
+  return 0.01;
+}
+
+export function validateCustomInstrumentMetadata(entry: any): string | null {
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+    return 'custom instrument metadata must be an object';
+  }
+  const epic = typeof entry.epic === 'string' ? entry.epic.trim().toUpperCase() : '';
+  const brokerEpic = typeof entry.brokerEpic === 'string' ? entry.brokerEpic.trim().toUpperCase() : '';
+  if (!epic || !CUSTOM_EPIC_REGEX.test(epic) || epic.includes('..') || isCoreEpic(epic)) {
+    return `invalid custom epic "${entry.epic}"`;
+  }
+  if (!brokerEpic || !CUSTOM_EPIC_REGEX.test(brokerEpic) || brokerEpic.includes('..')) {
+    return `invalid custom brokerEpic "${entry.brokerEpic}"`;
+  }
+  if (typeof entry.name !== 'string' || !entry.name.trim()) {
+    return `missing name for custom epic ${epic}`;
+  }
+  if (typeof entry.tick !== 'number' || !Number.isFinite(entry.tick) || entry.tick <= 0) {
+    return `invalid tick for custom epic ${epic}`;
+  }
+  if (typeof entry.minDealSize !== 'number' || !Number.isFinite(entry.minDealSize) || entry.minDealSize <= 0) {
+    return `invalid minDealSize for custom epic ${epic}`;
+  }
+  if (
+    typeof entry.dealSizeIncrement !== 'number' ||
+    !Number.isFinite(entry.dealSizeIncrement) ||
+    entry.dealSizeIncrement <= 0
+  ) {
+    return `invalid dealSizeIncrement for custom epic ${epic}`;
+  }
+  if (typeof entry.maxDealSize !== 'number' || !Number.isFinite(entry.maxDealSize) || entry.maxDealSize <= 0) {
+    return `invalid maxDealSize for custom epic ${epic}`;
+  }
+  return null;
+}
+
+export function registerCustomInstrumentInMemory(
+  meta: CustomInstrumentMetadata,
+  initialConfig?: Partial<SymbolStrategyConfig>,
+  liveMarketDetail?: any
+): SymbolMarket {
+  const epic = meta.epic.trim().toUpperCase();
+  const brokerEpic = meta.brokerEpic.trim().toUpperCase();
+  const validCategories: SymbolMarket['category'][] = [
+    'Commodities',
+    'Indices',
+    'Crypto',
+    'Forex',
+    'Shares',
+    'Other',
+  ];
+  const category: SymbolMarket['category'] = validCategories.includes(meta.category)
+    ? meta.category
+    : 'Other';
+  const normalizedMeta: CustomInstrumentMetadata = {
+    epic,
+    brokerEpic,
+    name: meta.name.trim().slice(0, 80),
+    shortTag: (meta.shortTag || epic.replace(/[^A-Z0-9]/g, '').slice(0, 4) || 'MKT').toUpperCase().slice(0, 5),
+    category,
+    tick: meta.tick > 0 ? meta.tick : 0.01,
+    minDealSize: meta.minDealSize > 0 ? meta.minDealSize : 0.01,
+    dealSizeIncrement: meta.dealSizeIncrement > 0 ? meta.dealSizeIncrement : 0.01,
+    maxDealSize: meta.maxDealSize > 0 ? meta.maxDealSize : 10000,
+    unitDescription: meta.unitDescription || `Capital.com ${brokerEpic} (Min ${meta.minDealSize})`,
+    addedAt: meta.addedAt || new Date().toISOString(),
+    addedBy: meta.addedBy,
+  };
+
+  customInstrumentsRegistry[epic] = normalizedMeta;
+  BROKER_EPIC_MAP[epic] = brokerEpic;
+  REVERSE_BROKER_EPIC_MAP[brokerEpic] = epic;
+  REVERSE_BROKER_EPIC_MAP[epic] = epic;
+
+  if (!waveStates[epic]) waveStates[epic] = createInitialWaveState();
+  if (!modeVersions[epic]) modeVersions[epic] = 1;
+  if (!(epic in stagedChartTickets)) stagedChartTickets[epic] = null;
+  if (!(epic in lastManualOrderActivityByEpic)) lastManualOrderActivityByEpic[epic] = 0;
+  if (!(epic in lastEvaluatedConfirmedBrickIdx)) lastEvaluatedConfirmedBrickIdx[epic] = 0;
+  if (!renkoCheckpoints[epic]) renkoCheckpoints[epic] = {};
+  if (!(epic in lastEvaluatedRenkoSource)) lastEvaluatedRenkoSource[epic] = 'NONE';
+  if (!prevRunSnapshot[epic]) prevRunSnapshot[epic] = { trend: 1, greenRun: 0, redRun: 0 };
+  if (!(epic in consumedSignalKeys)) consumedSignalKeys[epic] = null;
+  if (!(epic in firstCrossoverWaitSignalKey)) firstCrossoverWaitSignalKey[epic] = null;
+  if (!(epic in lastRejectedSignalAttempt)) lastRejectedSignalAttempt[epic] = null;
+  if (!instrumentBrokerSpecs[epic]) {
+    instrumentBrokerSpecs[epic] = createInitialBrokerSpecs(
+      brokerEpic,
+      normalizedMeta.minDealSize,
+      normalizedMeta.dealSizeIncrement,
+      normalizedMeta.maxDealSize
+    );
+  }
+  if (!(epic in capitalQuoteTimestamps)) capitalQuoteTimestamps[epic] = 0;
+  if (!instrumentDiagnostics[epic]) instrumentDiagnostics[epic] = createInitialDiagnostics(epic);
+  if (!(epic in frozenPackages)) frozenPackages[epic] = null;
+  if (!(epic in completedWaveDir)) completedWaveDir[epic] = null;
+  if (!candleCache[epic]) candleCache[epic] = [];
+  if (!(epic in candleCacheSource)) candleCacheSource[epic] = 'NONE';
+  if (!(epic in lastCapitalCandleFetchTs)) lastCapitalCandleFetchTs[epic] = 0;
+
+  const portfolioRiskPct = Number(portfolios[0]?.riskPercent) > 0 ? Number(portfolios[0].riskPercent) : 1.0;
+  const defaultPerLegPct = Number((portfolioRiskPct / 2).toFixed(4));
+
+  const bid = Number(liveMarketDetail?.snapshot?.bid) || 0;
+  const ask = Number(liveMarketDetail?.snapshot?.offer) || 0;
+  const cmp = bid > 0 && ask > 0 ? rnd((bid + ask) / 2, normalizedMeta.tick) : 0;
+  const spread = bid > 0 && ask > 0 ? rnd(Math.max(normalizedMeta.tick, ask - bid), normalizedMeta.tick) : normalizedMeta.tick;
+  const change24h =
+    liveMarketDetail?.snapshot?.percentageChange != null
+      ? Number(Number(liveMarketDetail.snapshot.percentageChange).toFixed(2))
+      : 0;
+
+  if (liveMarketDetail) {
+    const nowIso = new Date().toISOString();
+    const inst = liveMarketDetail.instrument || {};
+    const rules = liveMarketDetail.dealingRules || {};
+    const lotSize = Number(inst.lotSize || 1);
+    const marginFactor = Number(inst.marginFactor || 0);
+    const marginFactorUnit = inst.marginFactorUnit || 'PERCENTAGE';
+    const marginFactorPct =
+      marginFactor > 0
+        ? marginFactorUnit === 'PERCENTAGE'
+          ? marginFactor
+          : marginFactor * 100
+        : 0;
+    const effectiveLeverage = marginFactorPct > 0 ? Number((100 / marginFactorPct).toFixed(2)) : 0;
+    const minDistRule = rules.minStopOrProfitDistance;
+    const minStopOrProfitDistancePct =
+      minDistRule?.unit === 'PERCENTAGE' ? Number(minDistRule.value || 0) : 0;
+    const minStopOrProfitDistancePts =
+      minDistRule?.unit !== 'PERCENTAGE' ? Number(minDistRule?.value || 0) : 0;
+    if (bid > 0 && ask > 0) {
+      capitalQuoteTimestamps[epic] = Date.now();
+    }
+    instrumentBrokerSpecs[epic] = {
+      brokerEpic,
+      currency: inst.currency || 'USD',
+      lotSize,
+      marginFactor,
+      marginFactorUnit,
+      marginFactorPct,
+      effectiveLeverage,
+      minDealSize: normalizedMeta.minDealSize,
+      minSizeIncrement: normalizedMeta.dealSizeIncrement,
+      maxDealSize: normalizedMeta.maxDealSize,
+      minStopOrProfitDistancePct,
+      minStopOrProfitDistancePts,
+      marketStatus: liveMarketDetail.snapshot?.marketStatus || 'UNKNOWN',
+      lastQuoteAt: bid > 0 && ask > 0 ? nowIso : null,
+      lastSpecsSyncAt: nowIso,
+    };
+  }
+
+  symbolsState[epic] = {
+    epic,
+    brokerEpic,
+    isCustom: true,
+    shortTag: normalizedMeta.shortTag,
+    name: normalizedMeta.name,
+    category: normalizedMeta.category,
+    yahooTicker: '',
+    bid,
+    ask,
+    cmp,
+    change24h,
+    tick: normalizedMeta.tick,
+    spread,
+    atr23h: 0,
+    brickSize: 0,
+    high23h: 0,
+    low23h: 0,
+    prevDayHigh: 0,
+    prevDayLow: 0,
+    lastClose: cmp,
+    trend: 1,
+    greenRun: 0,
+    redRun: 0,
+    totalBricks: 0,
+    waveCount: 1,
+    bricksHistory: [],
+    buy1Stop: 0,
+    buy2Limit: 0,
+    longTp: 0,
+    longRevExit: 0,
+    sell1Stop: 0,
+    sell2Limit: 0,
+    shortTp: 0,
+    shortRevExit: 0,
+    activeSide: null,
+    activeLots: 0,
+    activeMarginPct: Number((defaultPerLegPct * 2).toFixed(2)),
+    statusBanner: `Syncing Capital.com ${epic} market feed...`,
+    minDealSize: normalizedMeta.minDealSize,
+    dealSizeIncrement: normalizedMeta.dealSizeIncrement,
+    maxDealSize: normalizedMeta.maxDealSize,
+    unitDescription: normalizedMeta.unitDescription,
+    brokerSpecs: { ...instrumentBrokerSpecs[epic] },
+    diagnostics: instrumentDiagnostics[epic],
+    dataSource: 'NONE',
+    dataSourceLabel: 'Syncing Market Feed...',
+    config: {
+      atrLen: 5,
+      atrDiv: 5,
+      greenBuy: 2,
+      redSell: 2,
+      stAtrLen: 1,
+      stFactor: 2.1,
+      entryMode: 'while_holds',
+      useSupertrend: true,
+      exitOnSupertrendFlip: false,
+      autoMode: false, // Always start custom instruments safely in MANUAL mode
+      lot1MarginPct: defaultPerLegPct,
+      lot2MarginPct: defaultPerLegPct,
+      lot1Size: 0,
+      lot2Size: 0,
+      ...(initialConfig || {}),
+      redExit: 1,
+      greenCover: 1,
+      useHighLow: false,
+    },
+  };
+
+  if (portfolios[0]) {
+    portfolios[0].symbols = getActiveEpics();
+  }
+  return symbolsState[epic];
+}
+
+export function unregisterCustomInstrumentFromMemory(epicRaw: string): boolean {
+  const epic = String(epicRaw || '').trim().toUpperCase();
+  if (!epic || isCoreEpic(epic) || !symbolsState[epic]) {
+    return false;
+  }
+  const brokerEpic = BROKER_EPIC_MAP[epic] || customInstrumentsRegistry[epic]?.brokerEpic || epic;
+  delete customInstrumentsRegistry[epic];
+  delete symbolsState[epic];
+  delete BROKER_EPIC_MAP[epic];
+  if (REVERSE_BROKER_EPIC_MAP[brokerEpic] === epic) delete REVERSE_BROKER_EPIC_MAP[brokerEpic];
+  if (REVERSE_BROKER_EPIC_MAP[epic] === epic) delete REVERSE_BROKER_EPIC_MAP[epic];
+  delete waveStates[epic];
+  delete modeVersions[epic];
+  delete stagedChartTickets[epic];
+  delete lastManualOrderActivityByEpic[epic];
+  delete lastEvaluatedConfirmedBrickIdx[epic];
+  delete renkoCheckpoints[epic];
+  delete lastEvaluatedRenkoSource[epic];
+  delete prevRunSnapshot[epic];
+  delete consumedSignalKeys[epic];
+  delete firstCrossoverWaitSignalKey[epic];
+  delete lastRejectedSignalAttempt[epic];
+  delete instrumentBrokerSpecs[epic];
+  delete capitalQuoteTimestamps[epic];
+  delete instrumentDiagnostics[epic];
+  delete frozenPackages[epic];
+  delete completedWaveDir[epic];
+  delete candleCache[epic];
+  delete candleCacheSource[epic];
+  delete lastCapitalCandleFetchTs[epic];
+
+  if (selectedEpicState === epic) {
+    selectedEpicState = 'XAUUSD';
+  }
+  if (portfolios[0]) {
+    portfolios[0].symbols = getActiveEpics();
+  }
+  return true;
+}
+
 let durableTradingStateHydrated = false;
 let durableTradingStateHydrationError: string | null = null;
 let durableIntentLinks: Record<string, DurableIntentLinkRecord> = {};
@@ -3054,7 +3424,7 @@ export function buildDurableTradingStateRecord(
   workerIdOverride?: string,
   fencingTokenOverride?: number
 ): DurableTradingStateRecord {
-  const validEpics: SymbolEpic[] = ['XAUUSD', 'US100', 'ETHUSD', 'BTCUSD', 'USOIL'];
+  const validEpics: SymbolEpic[] = getActiveEpics();
   const serializedCompleted: Record<string, 'BUY' | 'SELL' | null> = {};
   const serializedConsumed: Record<string, string> = {};
   const serializedFirstCross: Record<string, string> = {};
@@ -3066,9 +3436,16 @@ export function buildDurableTradingStateRecord(
     serializedCompleted[ep] = completedWaveDir[ep] === 1 ? 'BUY' : completedWaveDir[ep] === -1 ? 'SELL' : null;
     if (consumedSignalKeys[ep]) serializedConsumed[ep] = consumedSignalKeys[ep]!;
     if (firstCrossoverWaitSignalKey[ep]) serializedFirstCross[ep] = firstCrossoverWaitSignalKey[ep]!;
-    serializedWaveStates[ep] = JSON.parse(JSON.stringify(waveStates[ep]));
+    serializedWaveStates[ep] = JSON.parse(JSON.stringify(waveStates[ep] || createInitialWaveState()));
     serializedModeVersions[ep] = Number(modeVersions[ep]) || 1;
     serializedSymbolConfigs[ep] = JSON.parse(JSON.stringify(symbolsState[ep].config));
+  }
+
+  const serializedCustomInstruments: Record<string, CustomInstrumentMetadata> = {};
+  for (const [ep, meta] of Object.entries(customInstrumentsRegistry)) {
+    if (!isCoreEpic(ep) && symbolsState[ep]) {
+      serializedCustomInstruments[ep] = { ...meta };
+    }
   }
 
   const serializedAutoRegistry: Record<string, any> = {};
@@ -3095,6 +3472,7 @@ export function buildDurableTradingStateRecord(
     completedWaveDir: serializedCompleted,
     completedWaveIds: { ...completedWaveIds },
     symbolConfigs: serializedSymbolConfigs,
+    customInstruments: serializedCustomInstruments,
     maxMarginAllocationUsd: getConfiguredMaxMarginAllocationUsd(),
     riskPercent: Number(portfolios[0]?.riskPercent) > 0 ? Number(portfolios[0].riskPercent) : 1.0,
     modeVersions: serializedModeVersions,
@@ -3171,8 +3549,8 @@ export async function persistDurableTradingStateForTransition(
  * even if the process crashed before terminal_trading_state was flushed, without ever adopting external manual orders.
  */
 
-function validateDurableTradingStateRecord(data: any): string | null {
-  const epics: SymbolEpic[] = ['XAUUSD', 'US100', 'ETHUSD', 'BTCUSD', 'USOIL'];
+export function validateDurableTradingStateRecord(data: any): string | null {
+  const coreEpics: SymbolEpic[] = [...CORE_EPICS];
   const isObject = (v: any) => v !== null && typeof v === 'object' && !Array.isArray(v);
   const isPositiveNumber = (v: any) => typeof v === 'number' && Number.isFinite(v) && v > 0;
 
@@ -3185,7 +3563,30 @@ function validateDurableTradingStateRecord(data: any): string | null {
   if (!isObject(data.completedWaveDir)) return 'DURABLE_STATE_INVALID: completedWaveDir missing or invalid';
   if (!isObject(data.modeVersions)) return 'DURABLE_STATE_INVALID: modeVersions missing or invalid';
 
-  for (const epic of epics) {
+  const customEpicList: SymbolEpic[] = [];
+  if (data.customInstruments !== undefined) {
+    if (!isObject(data.customInstruments)) {
+      return 'DURABLE_STATE_INVALID: customInstruments malformed';
+    }
+    const entries = Object.entries(data.customInstruments);
+    if (coreEpics.length + entries.length > MAX_TOTAL_INSTRUMENTS) {
+      return 'DURABLE_STATE_INVALID: customInstruments exceeds maximum instrument limit';
+    }
+    for (const [key, meta] of entries) {
+      const metaErr = validateCustomInstrumentMetadata(meta);
+      if (metaErr) {
+        return `DURABLE_STATE_INVALID: customInstruments.${key} ${metaErr}`;
+      }
+      const normKey = key.trim().toUpperCase();
+      if (normKey !== (meta as any).epic.trim().toUpperCase()) {
+        return `DURABLE_STATE_INVALID: customInstruments.${key} key mismatch`;
+      }
+      customEpicList.push(normKey);
+    }
+  }
+  const allowedEpics: SymbolEpic[] = [...coreEpics, ...customEpicList];
+
+  for (const epic of coreEpics) {
     if (!isObject(data.waveStates[epic])) {
       return `DURABLE_STATE_INVALID: waveStates.${epic} missing or invalid`;
     }
@@ -3207,7 +3608,7 @@ function validateDurableTradingStateRecord(data: any): string | null {
   for (const [dealId, entry] of Object.entries(data.autoDealRegistry)) {
     const e: any = entry;
     if (!dealId || !isObject(e) ||
-        !epics.includes(e.epic) ||
+        !allowedEpics.includes(e.epic) ||
         !['BUY', 'SELL'].includes(e.direction) ||
         !['LEG1', 'LEG2'].includes(e.leg) ||
         typeof e.waveId !== 'string' || !e.waveId.trim() ||
@@ -3225,7 +3626,7 @@ function validateDurableTradingStateRecord(data: any): string | null {
 
   if (data.symbolConfigs !== undefined) {
     if (!isObject(data.symbolConfigs)) return 'DURABLE_STATE_INVALID: symbolConfigs malformed';
-    for (const epic of epics) {
+    for (const epic of allowedEpics) {
       if (data.symbolConfigs[epic] !== undefined && !isObject(data.symbolConfigs[epic])) {
         return `DURABLE_STATE_INVALID: symbolConfigs.${epic} malformed`;
       }
@@ -3272,7 +3673,6 @@ export async function restoreDurableTradingStateBeforeExecution(): Promise<{
   recoveredConfirmedIntents: number;
   reason?: string;
 }> {
-  const validEpics: SymbolEpic[] = ['XAUUSD', 'US100', 'ETHUSD', 'BTCUSD', 'USOIL'];
   const stateRes = await securityStore.getDurableTradingState();
   if (!stateRes.ok) {
     durableTradingStateHydrated = false;
@@ -3325,6 +3725,21 @@ export async function restoreDurableTradingStateBeforeExecution(): Promise<{
   if (stateRes.exists && stateRes.data) {
     const data = stateRes.data;
     stateUpdatedAtMs = Number(data.updatedAtMs || 0);
+    // Synchronize custom instruments from authoritative Firestore document
+    const incomingCustom =
+      data.customInstruments && typeof data.customInstruments === 'object' ? data.customInstruments : {};
+    for (const existingCustomEpic of Object.keys(customInstrumentsRegistry)) {
+      if (!(existingCustomEpic in incomingCustom)) {
+        unregisterCustomInstrumentFromMemory(existingCustomEpic);
+      }
+    }
+    for (const meta of Object.values(incomingCustom)) {
+      if (meta && !validateCustomInstrumentMetadata(meta)) {
+        registerCustomInstrumentInMemory(meta);
+      }
+    }
+
+    const validEpics: SymbolEpic[] = getActiveEpics();
     if (data.completedWaveIds && typeof data.completedWaveIds === 'object') {
       completedWaveIds = { ...completedWaveIds, ...data.completedWaveIds };
     }
@@ -3335,6 +3750,7 @@ export async function restoreDurableTradingStateBeforeExecution(): Promise<{
       if (typeof data.riskPercent === 'number' && data.riskPercent > 0) {
         portfolios[0].riskPercent = Number(data.riskPercent);
       }
+      portfolios[0].symbols = validEpics;
     }
     for (const ep of validEpics) {
       if (data.waveStates && data.waveStates[ep]) {
@@ -3410,9 +3826,10 @@ export async function restoreDurableTradingStateBeforeExecution(): Promise<{
 
     const rebuiltAutoRegistry: typeof autoDealRegistry = {};
     if (data.autoDealRegistry && typeof data.autoDealRegistry === 'object') {
+      const restoredActiveEpics = getActiveEpics();
       for (const [dealId, rawEntry] of Object.entries(data.autoDealRegistry as Record<string, any>)) {
         if (!dealId || !rawEntry) continue;
-        const epicVal = (rawEntry.epic && validEpics.includes(rawEntry.epic) ? rawEntry.epic : 'XAUUSD') as SymbolEpic;
+        const epicVal = (rawEntry.epic && restoredActiveEpics.includes(rawEntry.epic) ? rawEntry.epic : 'XAUUSD') as SymbolEpic;
         rebuiltAutoRegistry[dealId] = {
           epic: epicVal,
           waveId: String(rawEntry.waveId || waveStates[epicVal]?.waveId || ''),
@@ -3450,9 +3867,10 @@ export async function restoreDurableTradingStateBeforeExecution(): Promise<{
       )
       .sort((a, b) => (a.createdAtMs || 0) - (b.createdAtMs || 0));
 
+    const activeEpicsNow = getActiveEpics();
     for (const intent of orderedCreateIntents) {
       const ep = intent.epic as SymbolEpic;
-      if (!validEpics.includes(ep) || !intent.brokerDealId) continue;
+      if (!activeEpicsNow.includes(ep) || !intent.brokerDealId) continue;
 
       if (intent.waveId && completedWaveIds[intent.waveId]) {
         continue;
@@ -3652,6 +4070,7 @@ export function savePersistentStateLocalOnly() {
       manualExternalPositions,
       dailyRiskTracker,
       symbolConfigs,
+      customInstruments: customInstrumentsRegistry,
       renkoCheckpoints,
       logs: logs.slice(0, 120),
       legacyUnverifiedLogsArchive,
@@ -3723,7 +4142,6 @@ export function isLegacyOrSimulatedExecutionLogEntry(entry: any): {
 }
 
 function loadPersistentState() {
-  const validEpics: SymbolEpic[] = ['XAUUSD', 'US100', 'ETHUSD', 'BTCUSD', 'USOIL'];
   if (!fs.existsSync(stateFilePath)) {
     // Missing local state file -> fail safe: halt new exposure until explicit release / durable hydration
     emergencyStop = true;
@@ -3739,6 +4157,15 @@ function loadPersistentState() {
     if (!raw || typeof raw !== 'object') {
       throw new Error('Parsed persistent state is not an object');
     }
+
+    if (raw.customInstruments && typeof raw.customInstruments === 'object') {
+      for (const meta of Object.values(raw.customInstruments as Record<string, any>)) {
+        if (meta && !validateCustomInstrumentMetadata(meta)) {
+          registerCustomInstrumentInMemory(meta as CustomInstrumentMetadata);
+        }
+      }
+    }
+    const validEpics: SymbolEpic[] = getActiveEpics();
 
     if (typeof raw.globalPaused === 'boolean') {
       globalPaused = raw.globalPaused;
@@ -4122,7 +4549,7 @@ export async function hydrateSafetyControlState(): Promise<{
 async function persistRenkoCheckpointsToVault(): Promise<void> {
   try {
     const compact: Record<string, any> = {};
-    for (const ep of ['XAUUSD', 'US100', 'ETHUSD', 'BTCUSD', 'USOIL'] as SymbolEpic[]) {
+    for (const ep of getActiveEpics()) {
       const epMap = renkoCheckpoints[ep];
       if (!epMap) continue;
       compact[ep] = {};
@@ -4152,7 +4579,7 @@ async function hydrateBrokerCredsFromVault(): Promise<void> {
     if (readiness.firestore.available) {
       const vRes = await securityStore.readVault();
       if (vRes.ok && vRes.data.renkoCheckpoints && typeof vRes.data.renkoCheckpoints === 'object') {
-        const validEpics: SymbolEpic[] = ['XAUUSD', 'US100', 'ETHUSD', 'BTCUSD', 'USOIL'];
+        const validEpics: SymbolEpic[] = getActiveEpics();
         let mergedAny = false;
         for (const ep of validEpics) {
           const vaultEpMap = vRes.data.renkoCheckpoints[ep];
@@ -4204,24 +4631,6 @@ async function hydrateBrokerCredsFromVault(): Promise<void> {
     console.warn('Firestore vault hydration paused (fail-closed):', err);
   }
 }
-
-const BROKER_EPIC_MAP: Record<SymbolEpic, string> = {
-  XAUUSD: 'GOLD',
-  US100: 'US100',
-  ETHUSD: 'ETHUSD',
-  BTCUSD: 'BTCUSD',
-  USOIL: 'OIL_CRUDE',
-};
-
-const REVERSE_BROKER_EPIC_MAP: Record<string, SymbolEpic> = {
-  GOLD: 'XAUUSD',
-  XAUUSD: 'XAUUSD',
-  US100: 'US100',
-  ETHUSD: 'ETHUSD',
-  BTCUSD: 'BTCUSD',
-  OIL_CRUDE: 'USOIL',
-  USOIL: 'USOIL',
-};
 
 /**
  * Mandatory Backend Execution Authorization Gateway (Requirement 6 + Portfolio Risk Guardrails)
@@ -4933,7 +5342,7 @@ export function setConfiguredMaxMarginAllocationUsd(
       const validPct = Number(allocationPct.toFixed(4));
       portfolios[0].riskPercent = validPct;
       const perLegPct = Number((validPct / 2).toFixed(4));
-      for (const ep of ['XAUUSD', 'US100', 'ETHUSD', 'BTCUSD', 'USOIL'] as SymbolEpic[]) {
+      for (const ep of getActiveEpics()) {
         if (symbolsState[ep]?.config) {
           symbolsState[ep].config.lot1MarginPct = perLegPct;
           symbolsState[ep].config.lot2MarginPct = perLegPct;
@@ -4941,7 +5350,7 @@ export function setConfiguredMaxMarginAllocationUsd(
       }
     }
   }
-  for (const ep of ['XAUUSD', 'US100', 'ETHUSD', 'BTCUSD', 'USOIL'] as SymbolEpic[]) {
+  for (const ep of getActiveEpics()) {
     const s = symbolsState[ep];
     if (s) {
       s.config.lot1Size = calcLotSizeFromMarginPct(s, s.config.lot1MarginPct);
@@ -5792,7 +6201,7 @@ export function isValidAutonomousIntentId(intentId: string | undefined | null): 
   if (!trimmed.startsWith('intent-') || trimmed.startsWith('intent-man-')) {
     return false;
   }
-  return /^intent-(XAUUSD|US100|ETHUSD|BTCUSD|USOIL)-[A-Za-z0-9_-]+-(LEG1|LEG2)$/.test(trimmed);
+  return /^intent-[A-Z0-9._-]{2,32}-[A-Za-z0-9_-]+-(LEG1|LEG2)$/.test(trimmed);
 }
 
 export interface ReconcileDiffResult {
@@ -6585,7 +6994,7 @@ export async function resolveExecutionIntentByOperator(params: {
     updatedIntent.intendedOrderType === 'LIMIT' ||
     updatedIntent.intendedOrderType === 'MARKET';
 
-  const validEpics: SymbolEpic[] = ['XAUUSD', 'US100', 'ETHUSD', 'BTCUSD', 'USOIL'];
+  const validEpics: SymbolEpic[] = getActiveEpics();
   const ep = updatedIntent.epic as SymbolEpic;
   if (validEpics.includes(ep)) {
     const ws = waveStates[ep];
@@ -11634,40 +12043,13 @@ export async function recomputeRenkoForSymbol(
   prevRunSnapshot[sym.epic] = { trend: finalTrend, greenRun, redRun };
 }
 
-const candleCache: Record<
-  SymbolEpic,
-  Array<{ timestamp: number; open: number; high: number; low: number; close: number; confirmed?: boolean }>
-> = {
-  XAUUSD: [],
-  US100: [],
-  ETHUSD: [],
-  BTCUSD: [],
-  USOIL: [],
-};
-
-const candleCacheSource: Record<SymbolEpic, 'NONE' | 'CACHED_SEED' | 'CAPITAL' | 'YAHOO'> = {
-  XAUUSD: 'NONE',
-  US100: 'NONE',
-  ETHUSD: 'NONE',
-  BTCUSD: 'NONE',
-  USOIL: 'NONE',
-};
-
-const lastCapitalCandleFetchTs: Record<SymbolEpic, number> = {
-  XAUUSD: 0,
-  US100: 0,
-  ETHUSD: 0,
-  BTCUSD: 0,
-  USOIL: 0,
-};
-
 function seedInitialCandlesFromDataset() {
   try {
     const datasetPath = path.join(process.cwd(), 'backtest_cache.json');
     if (!fs.existsSync(datasetPath)) return;
     const raw = JSON.parse(fs.readFileSync(datasetPath, 'utf-8'));
     if (!raw?.candles) return;
-    const epics: SymbolEpic[] = ['XAUUSD', 'US100', 'ETHUSD', 'BTCUSD', 'USOIL'];
+    const epics: SymbolEpic[] = [...CORE_EPICS];
     for (const ep of epics) {
       if (candleCache[ep].length === 0 && Array.isArray(raw.candles[ep]) && raw.candles[ep].length > 0) {
         candleCache[ep] = raw.candles[ep];
@@ -11693,9 +12075,9 @@ function seedInitialCandlesFromDataset() {
  * acquiring a worker lease, activating deployment authority, or evaluating autonomous orders.
  */
 export async function initializeSafeReadOnlyRenkoChartHistory(): Promise<void> {
-  const epics: SymbolEpic[] = ['XAUUSD', 'US100', 'ETHUSD', 'BTCUSD', 'USOIL'];
+  const epics: SymbolEpic[] = getActiveEpics();
   for (const ep of epics) {
-    if (candleCache[ep].length > 0) {
+    if ((candleCache[ep]?.length || 0) > 0) {
       await recomputeRenkoForSymbol(
         symbolsState[ep],
         candleCache[ep],
@@ -11923,8 +12305,8 @@ export async function syncCapitalBrokerState(): Promise<boolean> {
   if (!ok || !acct.cst || !acct.securityToken) return false;
 
   try {
-    // 1. Fetch live Capital.com Bid/Offer quotes + real dealingRules + marginFactor for the 5 authorized instruments
-    const mktRes = await capitalFetch(acct, '/markets?epics=GOLD,US100,OIL_CRUDE,BTCUSD,ETHUSD', { method: 'GET' });
+    // 1. Fetch live Capital.com Bid/Offer quotes + real dealingRules + marginFactor for all active instruments
+    const mktRes = await capitalFetch(acct, getActiveBrokerEpicsQuery(), { method: 'GET' });
     if (mktRes.ok && mktRes.data) {
       const nowIso = new Date().toISOString();
       const nowMs = Date.now();
@@ -11993,7 +12375,7 @@ export async function syncCapitalBrokerState(): Promise<boolean> {
     }
 
     // 2. Sync native Capital.com 15m candles (confirmed historical bars + forming current bar)
-    const allEpics: SymbolEpic[] = ['XAUUSD', 'US100', 'ETHUSD', 'BTCUSD', 'USOIL'];
+    const allEpics: SymbolEpic[] = getActiveEpics();
     await Promise.all(allEpics.map(ep => syncCapitalCandlesForSymbol(acct, ep)));
 
     // 3. Fetch live Capital.com Account Balance (deposit), Equity (balance), & Available Margin + UTC Daily Loss Limit Check
@@ -12640,7 +13022,7 @@ async function syncAllLiveMarkets() {
 
     const brokerSynced = await syncCapitalBrokerState();
     if (!brokerSynced) {
-      const epics: SymbolEpic[] = ['XAUUSD', 'US100', 'ETHUSD', 'BTCUSD', 'USOIL'];
+      const epics: SymbolEpic[] = getActiveEpics().filter(ep => Boolean(symbolsState[ep]?.yahooTicker));
       await Promise.all(epics.map(e => fetchLiveMarketDataForSymbol(e)));
     }
   } finally {
@@ -12855,8 +13237,8 @@ export function startTradingWorkerBackgroundLoops(): void {
       );
       return;
     }
-    for (const ep of ['XAUUSD', 'US100', 'ETHUSD', 'BTCUSD', 'USOIL'] as SymbolEpic[]) {
-      if (candleCache[ep].length > 0) {
+    for (const ep of getActiveEpics()) {
+      if ((candleCache[ep]?.length || 0) > 0) {
         await recomputeRenkoForSymbol(symbolsState[ep], candleCache[ep], symbolsState[ep].cmp);
       }
     }
@@ -12965,11 +13347,18 @@ export async function readOnlyCapitalFetch(
   const normalizedEndpoint = String(endpoint || '').trim();
 
   // Enforce strict Section 3 allowlist at the transport boundary before any network I/O
+  const hasTraversal = normalizedEndpoint.includes('..');
   const isPostSession = method === 'POST' && normalizedEndpoint === '/session';
   const isPutSession = method === 'PUT' && normalizedEndpoint === '/session';
   const isGetAccounts = method === 'GET' && normalizedEndpoint === '/accounts';
-  const isGetMarkets = method === 'GET' && /^\/markets(\?.*)?$/.test(normalizedEndpoint);
-  const isGetPrices = method === 'GET' && /^\/prices\/[A-Za-z0-9_.-]+(\?.*)?$/.test(normalizedEndpoint);
+  const isGetMarkets =
+    !hasTraversal &&
+    method === 'GET' &&
+    /^\/markets(\/[A-Za-z0-9_.-]{1,64})?(\?.*)?$/.test(normalizedEndpoint);
+  const isGetPrices =
+    !hasTraversal &&
+    method === 'GET' &&
+    /^\/prices\/[A-Za-z0-9_.-]{1,64}(\?.*)?$/.test(normalizedEndpoint);
 
   if (!isPostSession && !isPutSession && !isGetAccounts && !isGetMarkets && !isGetPrices) {
     readOnlyTransportBlockedCount++;
@@ -13448,10 +13837,10 @@ export class ReadOnlyCapitalMarketDataService {
         return false;
       }
 
-      // 1. Fetch live Capital.com Bid/Offer quotes + dealingRules for GOLD, US100, OIL_CRUDE, BTCUSD, ETHUSD
+      // 1. Fetch live Capital.com Bid/Offer quotes + dealingRules for all active instruments
       const mktRes = await readOnlyCapitalFetch(
         acct,
-        '/markets?epics=GOLD,US100,OIL_CRUDE,BTCUSD,ETHUSD',
+        getActiveBrokerEpicsQuery(),
         { method: 'GET' }
       );
       if (mktRes.status === 429) {
@@ -13529,7 +13918,7 @@ export class ReadOnlyCapitalMarketDataService {
       }
 
       // 2. Sync incremental 15m candles (respects 30s cadence after initial load)
-      const allEpics: SymbolEpic[] = ['XAUUSD', 'US100', 'ETHUSD', 'BTCUSD', 'USOIL'];
+      const allEpics: SymbolEpic[] = getActiveEpics();
       for (const ep of allEpics) {
         await this.syncCandlesReadOnly(acct, ep);
       }
@@ -13697,7 +14086,10 @@ export async function manualCapitalFetch(
   const isPostSession = method === 'POST' && normalizedEndpoint === '/session';
   const isPutSession = method === 'PUT' && normalizedEndpoint === '/session';
   const isGetAccounts = method === 'GET' && normalizedEndpoint === '/accounts';
-  const isGetMarkets = method === 'GET' && /^\/markets(\?.*)?$/.test(normalizedEndpoint);
+  const isGetMarkets =
+    !normalizedEndpoint.includes('..') &&
+    method === 'GET' &&
+    /^\/markets(\/[A-Za-z0-9_.-]{1,64})?(\?.*)?$/.test(normalizedEndpoint);
   const isGetPositions = method === 'GET' && /^\/positions(\?.*)?$/.test(normalizedEndpoint);
   const isGetWorkingOrders = method === 'GET' && /^\/workingorders(\?.*)?$/.test(normalizedEndpoint);
   const isGetConfirm = method === 'GET' && /^\/confirms\/[A-Za-z0-9_.-]+(\?.*)?$/.test(normalizedEndpoint);
@@ -14770,7 +15162,7 @@ export class ManualCapitalExecutionService {
         manualExternalPositions = syncedExternalManual;
 
         // Reconcile any active user-initiated strategy waves (Leg 1 fill -> Leg 2 placement, TP/SL closures)
-        for (const ep of ['XAUUSD', 'US100', 'ETHUSD', 'BTCUSD', 'USOIL'] as SymbolEpic[]) {
+        for (const ep of getActiveEpics()) {
           const ws = waveStates[ep];
           if (ws?.waveId && (ws.initiationMode === 'MANUAL' || ws.initiationMode === 'CHART')) {
             await reconcileWaveStateAndEvaluateConfirmedBricks(symbolsState[ep], false, false);
@@ -14995,6 +15387,392 @@ app.post('/api/bot/symbol-config', async (req: Request, res: Response) => {
     waveState: waveStates[epic],
     modeVersion: modeVersions[epic],
     positions,
+  });
+});
+
+// ============================================================================
+// DYNAMIC CAPITAL.COM INSTRUMENT SEARCH, ADD & SAFE REMOVAL
+// ============================================================================
+
+app.get('/api/markets/search', async (req: Request, res: Response) => {
+  const rawQuery = String(req.query.q ?? '').trim();
+  if (!rawQuery || rawQuery.length > 40 || !/^[A-Za-z0-9 ._\-/]+$/.test(rawQuery)) {
+    return res.status(400).json({
+      ok: false,
+      error: 'Enter 1–40 letters, numbers, or symbol characters (e.g. US30, SILVER, EURUSD).',
+      markets: [],
+    });
+  }
+
+  const acct = portfolios[0];
+  if (!acct || !acct.apiKey || !acct.identifier || !acct.password) {
+    return res.json({
+      ok: false,
+      brokerDisconnected: true,
+      error: 'Capital.com LIVE credentials are not active on this preview instance. Connect Capital.com LIVE to search real broker markets.',
+      markets: [],
+    });
+  }
+
+  try {
+    const sessionOk = await readOnlyCapitalMarketDataService.ensureReadOnlySession(acct, false);
+    if (!sessionOk || !acct.cst || !acct.securityToken) {
+      return res.status(503).json({
+        ok: false,
+        brokerDisconnected: true,
+        error: 'Unable to authenticate with Capital.com LIVE right now. Please try again in a moment.',
+        markets: [],
+      });
+    }
+
+    const searchRes = await readOnlyCapitalFetch(
+      acct,
+      `/markets?searchTerm=${encodeURIComponent(rawQuery)}`,
+      { method: 'GET' }
+    );
+    if (!searchRes.ok || !searchRes.data) {
+      return res.status(searchRes.status === 429 ? 429 : 502).json({
+        ok: false,
+        error:
+          searchRes.status === 429
+            ? 'Capital.com rate limit reached. Wait a few seconds and search again.'
+            : searchRes.error || 'Capital.com market search failed.',
+        markets: [],
+      });
+    }
+
+    const rawList = Array.isArray(searchRes.data.markets) ? searchRes.data.markets : [];
+    const mapped = rawList
+      .filter((m: any) => typeof m?.epic === 'string' && CUSTOM_EPIC_REGEX.test(m.epic.trim().toUpperCase()))
+      .slice(0, 30)
+      .map((m: any) => {
+        const brokerEpic = String(m.epic).trim().toUpperCase();
+        const existingAppEpic = REVERSE_BROKER_EPIC_MAP[brokerEpic] || (symbolsState[brokerEpic] ? brokerEpic : null);
+        return {
+          brokerEpic,
+          name: String(m.instrumentName || brokerEpic).trim(),
+          instrumentType: String(m.instrumentType || 'OTHER'),
+          category: mapCapitalInstrumentTypeToCategory(m.instrumentType),
+          currency: String(m.currency || 'USD'),
+          bid: Number.isFinite(Number(m.bid)) ? Number(m.bid) : null,
+          offer: Number.isFinite(Number(m.offer)) ? Number(m.offer) : null,
+          percentageChange: Number.isFinite(Number(m.percentageChange)) ? Number(m.percentageChange) : null,
+          marketStatus: String(m.marketStatus || 'UNKNOWN'),
+          alreadyAdded: Boolean(existingAppEpic && symbolsState[existingAppEpic]),
+          existingAppEpic: existingAppEpic && symbolsState[existingAppEpic] ? existingAppEpic : null,
+          isCore: Boolean(existingAppEpic && isCoreEpic(existingAppEpic)),
+        };
+      });
+
+    return res.json({
+      ok: true,
+      query: rawQuery,
+      activeCount: getActiveEpics().length,
+      maxInstruments: MAX_TOTAL_INSTRUMENTS,
+      markets: mapped,
+    });
+  } catch (err: any) {
+    return res.status(502).json({
+      ok: false,
+      error: err?.message || 'Unexpected error searching Capital.com markets.',
+      markets: [],
+    });
+  }
+});
+
+app.post('/api/instruments/add', async (req: Request, res: Response) => {
+  const operatorId = (req as any).authSession?.deviceId || 'authenticated-operator';
+  const sessionId = (req as any).authSession?.sessionId || null;
+  const rawBrokerEpic = String(req.body?.brokerEpic ?? '').trim().toUpperCase();
+
+  if (!rawBrokerEpic || !CUSTOM_EPIC_REGEX.test(rawBrokerEpic) || rawBrokerEpic.includes('..')) {
+    return res.status(400).json({
+      ok: false,
+      error: 'Invalid Capital.com symbol code. Use 2–32 letters, numbers, dots, underscores, or hyphens.',
+    });
+  }
+
+  const existingMapped = REVERSE_BROKER_EPIC_MAP[rawBrokerEpic] || (symbolsState[rawBrokerEpic] ? rawBrokerEpic : null);
+  if (existingMapped && symbolsState[existingMapped]) {
+    return res.status(409).json({
+      ok: false,
+      error: `${rawBrokerEpic} is already added to your terminal as ${existingMapped}.`,
+      epic: existingMapped,
+    });
+  }
+
+  if (getActiveEpics().length >= MAX_TOTAL_INSTRUMENTS) {
+    return res.status(400).json({
+      ok: false,
+      error: `Maximum of ${MAX_TOTAL_INSTRUMENTS} instruments reached. Remove an unused custom instrument first.`,
+    });
+  }
+
+  const acct = portfolios[0];
+  if (!acct || !acct.apiKey || !acct.identifier || !acct.password) {
+    return res.status(503).json({
+      ok: false,
+      error: 'Capital.com LIVE must be connected to verify broker trading rules before adding an instrument.',
+    });
+  }
+
+  try {
+    const sessionOk = await readOnlyCapitalMarketDataService.ensureReadOnlySession(acct, false);
+    if (!sessionOk || !acct.cst || !acct.securityToken) {
+      return res.status(503).json({
+        ok: false,
+        error: 'Unable to connect to Capital.com LIVE to verify instrument rules.',
+      });
+    }
+
+    const detailRes = await readOnlyCapitalFetch(
+      acct,
+      `/markets/${encodeURIComponent(rawBrokerEpic)}`,
+      { method: 'GET' }
+    );
+    if (!detailRes.ok || !detailRes.data?.instrument?.epic) {
+      await recordManualOperatorAudit({
+        endpoint: '/api/instruments/add',
+        action: 'ADD_CUSTOM_INSTRUMENT',
+        operatorId,
+        sessionId,
+        outcome: 'DENIED_VALIDATION',
+        reason: `Capital.com did not return valid market specifications for ${rawBrokerEpic}`,
+        details: { brokerEpic: rawBrokerEpic, status: detailRes.status },
+      });
+      return res.status(404).json({
+        ok: false,
+        error: `Capital.com could not find tradeable market "${rawBrokerEpic}". Check the symbol code and try again.`,
+      });
+    }
+
+    const detail = detailRes.data;
+    const verifiedBrokerEpic = String(detail.instrument.epic).trim().toUpperCase();
+    const appEpic = verifiedBrokerEpic;
+    if (isCoreEpic(appEpic) || symbolsState[appEpic] || REVERSE_BROKER_EPIC_MAP[verifiedBrokerEpic]) {
+      const mapped = REVERSE_BROKER_EPIC_MAP[verifiedBrokerEpic] || appEpic;
+      return res.status(409).json({
+        ok: false,
+        error: `${verifiedBrokerEpic} is already active in your terminal as ${mapped}.`,
+        epic: mapped,
+      });
+    }
+
+    const rules = detail.dealingRules || {};
+    const minDealSize = Number(rules.minDealSize?.value);
+    const dealSizeIncrement = Number(rules.minSizeIncrement?.value);
+    const maxDealSize = Number(rules.maxDealSize?.value);
+    if (
+      !Number.isFinite(minDealSize) ||
+      minDealSize <= 0 ||
+      !Number.isFinite(dealSizeIncrement) ||
+      dealSizeIncrement <= 0
+    ) {
+      return res.status(422).json({
+        ok: false,
+        error: `Capital.com did not return valid lot size rules for ${verifiedBrokerEpic}.`,
+      });
+    }
+
+    const tick = inferTickFromCapitalMarketDetail(detail);
+    const instrumentName = String(detail.instrument.name || verifiedBrokerEpic).trim();
+    const category = mapCapitalInstrumentTypeToCategory(detail.instrument.type);
+    const shortTag = verifiedBrokerEpic.replace(/[^A-Z0-9]/g, '').slice(0, 4) || 'MKT';
+    const meta: CustomInstrumentMetadata = {
+      epic: appEpic,
+      brokerEpic: verifiedBrokerEpic,
+      name: instrumentName,
+      shortTag,
+      category,
+      tick,
+      minDealSize,
+      dealSizeIncrement,
+      maxDealSize: Number.isFinite(maxDealSize) && maxDealSize > 0 ? maxDealSize : 10000,
+      unitDescription: `Capital.com ${verifiedBrokerEpic} (Min ${minDealSize}, Step ${dealSizeIncrement})`,
+      addedAt: new Date().toISOString(),
+      addedBy: operatorId,
+    };
+
+    const sym = registerCustomInstrumentInMemory(meta, { autoMode: false }, detail);
+
+    // Immediately pull 15m Capital.com candles and build initial Renko bricks (read-only chart build, MANUAL mode)
+    try {
+      await readOnlyCapitalMarketDataService.syncCandlesReadOnly(acct, appEpic);
+      if ((candleCache[appEpic]?.length || 0) > 0) {
+        await recomputeRenkoForSymbol(sym, candleCache[appEpic], sym.cmp, false, {
+          chartOnlyReadOnly: true,
+        });
+      }
+    } catch (syncErr) {
+      console.warn(`[CustomInstrument] Initial candle sync deferred for ${appEpic}:`, syncErr);
+    }
+
+    // Persist durably to Firestore + local backup
+    let persistedToFirestore = false;
+    if (isLeaderWorker && leaderFencingToken > 0 && !isShuttingDown) {
+      const pRes = await persistDurableTradingStateForTransition(appEpic, 'CUSTOM_INSTRUMENT_ADDED');
+      persistedToFirestore = pRes.ok;
+    } else {
+      const existingState = await securityStore.getDurableTradingState().catch(() => ({ ok: false, exists: false } as any));
+      if (existingState?.ok && existingState.exists) {
+        const pRes = await persistDurableTradingState({
+          allowOperatorRecoveryWithoutLease: true,
+          source: 'OPERATOR_RECOVERY',
+        }).catch(() => ({ ok: false }));
+        persistedToFirestore = Boolean(pRes.ok);
+      }
+      savePersistentStateLocalOnly();
+    }
+
+    selectedEpicState = appEpic;
+
+    await recordManualOperatorAudit({
+      endpoint: '/api/instruments/add',
+      action: 'ADD_CUSTOM_INSTRUMENT',
+      operatorId,
+      sessionId,
+      outcome: 'EXECUTED',
+      reason: `Added ${appEpic} (${instrumentName}) in MANUAL mode with live Capital.com specs.`,
+      details: {
+        epic: appEpic,
+        brokerEpic: verifiedBrokerEpic,
+        category,
+        tick,
+        minDealSize,
+        dealSizeIncrement,
+        persistedToFirestore,
+      },
+    });
+
+    addLog(
+      'SUCCESS',
+      'Instruments',
+      appEpic,
+      `Added custom instrument ${appEpic} (${instrumentName}) from Capital.com in MANUAL mode (min ${minDealSize}, step ${dealSizeIncrement}).`
+    );
+
+    return res.json({
+      ok: true,
+      epic: appEpic,
+      brokerEpic: verifiedBrokerEpic,
+      symbol: symbolsState[appEpic],
+      persistedToFirestore,
+    });
+  } catch (err: any) {
+    return res.status(502).json({
+      ok: false,
+      error: err?.message || `Failed to add ${rawBrokerEpic} from Capital.com.`,
+    });
+  }
+});
+
+app.post('/api/instruments/remove', async (req: Request, res: Response) => {
+  const operatorId = (req as any).authSession?.deviceId || 'authenticated-operator';
+  const sessionId = (req as any).authSession?.sessionId || null;
+  const epic = String(req.body?.epic ?? '').trim().toUpperCase();
+
+  if (!epic || !CUSTOM_EPIC_REGEX.test(epic)) {
+    return res.status(400).json({ ok: false, error: 'Invalid instrument code.' });
+  }
+  if (isCoreEpic(epic)) {
+    return res.status(400).json({
+      ok: false,
+      error: `${epic} is one of the 5 core instruments and cannot be removed.`,
+    });
+  }
+  const sym = symbolsState[epic];
+  if (!sym) {
+    return res.status(404).json({ ok: false, error: `Instrument ${epic} is not in your terminal.` });
+  }
+
+  // Fail-closed safety checks before removal
+  if (sym.config.autoMode) {
+    return res.status(409).json({
+      ok: false,
+      error: `Switch ${epic} to MANUAL mode before removing it.`,
+    });
+  }
+
+  const brokerEpic = BROKER_EPIC_MAP[epic] || epic;
+  const hasOpenOrWorking =
+    positions.some(p => p.epic === epic) ||
+    manualExternalPositions.some(p => String(p.brokerEpic || '').toUpperCase() === brokerEpic);
+  if (hasOpenOrWorking) {
+    return res.status(409).json({
+      ok: false,
+      error: `Cannot remove ${epic} while it has an open position or working order. Close or cancel it first.`,
+    });
+  }
+
+  const ws = waveStates[epic];
+  const waveIdleStates = new Set(['WAITING_FOR_SIGNAL', 'WAVE_COMPLETED', 'WAITING_FOR_NEXT_SIGNAL']);
+  if (
+    ws &&
+    (!waveIdleStates.has(ws.state) ||
+      Boolean(ws.leg1PositionId || ws.leg2PositionId || ws.leg1OrderId || ws.leg2OrderId))
+  ) {
+    return res.status(409).json({
+      ok: false,
+      error: `Cannot remove ${epic} while a strategy wave is active (${ws.state}).`,
+    });
+  }
+
+  try {
+    const unresolved = await securityStore.listUnresolvedExecutionIntents();
+    if (unresolved.some(i => String(i.epic || '').toUpperCase() === epic)) {
+      return res.status(409).json({
+        ok: false,
+        error: `Cannot remove ${epic} while an execution order is still reconciling.`,
+      });
+    }
+  } catch {
+    const allowPreview = await shouldAllowPreviewInMemoryFallback();
+    if (!allowPreview) {
+      return res.status(503).json({
+        ok: false,
+        error: 'Unable to verify unresolved orders right now. Removal blocked for safety.',
+      });
+    }
+  }
+
+  const removed = unregisterCustomInstrumentFromMemory(epic);
+  if (!removed) {
+    return res.status(400).json({ ok: false, error: `Unable to remove ${epic}.` });
+  }
+
+  let persistedToFirestore = false;
+  if (isLeaderWorker && leaderFencingToken > 0 && !isShuttingDown) {
+    const pRes = await persistDurableTradingStateForTransition('ALL', `CUSTOM_INSTRUMENT_REMOVED_${epic}`);
+    persistedToFirestore = pRes.ok;
+  } else {
+    const existingState = await securityStore.getDurableTradingState().catch(() => ({ ok: false, exists: false } as any));
+    if (existingState?.ok && existingState.exists) {
+      const pRes = await persistDurableTradingState({
+        allowOperatorRecoveryWithoutLease: true,
+        source: 'OPERATOR_RECOVERY',
+      }).catch(() => ({ ok: false }));
+      persistedToFirestore = Boolean(pRes.ok);
+    }
+    savePersistentStateLocalOnly();
+  }
+
+  await recordManualOperatorAudit({
+    endpoint: '/api/instruments/remove',
+    action: 'REMOVE_CUSTOM_INSTRUMENT',
+    operatorId,
+    sessionId,
+    outcome: 'EXECUTED',
+    reason: `Removed custom instrument ${epic} after verifying flat positions and idle wave.`,
+    details: { epic, brokerEpic, persistedToFirestore },
+  });
+
+  addLog('INFO', 'Instruments', epic, `Removed custom instrument ${epic} from terminal.`);
+
+  return res.json({
+    ok: true,
+    removedEpic: epic,
+    selectedEpic: selectedEpicState,
+    persistedToFirestore,
   });
 });
 
@@ -17422,7 +18200,7 @@ app.post('/api/bot/portfolios', async (req: Request, res: Response) => {
     riskPercent: resolvedRiskPct,
     maxMarginAllocationUsd: resolvedMaxCap,
     leverage: Number(newAcct.leverage ?? existing?.leverage) || 20,
-    symbols: ['XAUUSD', 'US100', 'ETHUSD', 'BTCUSD', 'USOIL'],
+    symbols: getActiveEpics(),
     circuitBreaker: false,
   };
 
@@ -17486,7 +18264,7 @@ async function authenticateCapitalLive(params: {
       riskPercent: 1.0,
       maxMarginAllocationUsd: 100,
       leverage: 20,
-      symbols: ['XAUUSD', 'US100', 'ETHUSD', 'BTCUSD', 'USOIL'],
+      symbols: getActiveEpics(),
       circuitBreaker: false,
     }),
     identifier: identifier.trim(),

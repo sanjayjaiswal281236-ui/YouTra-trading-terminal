@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
+  CORE_EPICS,
   SymbolMarket,
   PortfolioAccount,
   Position,
@@ -29,6 +30,7 @@ import {
   ChevronUp,
   RotateCcw,
   Activity,
+  Plus,
 } from 'lucide-react';
 import { LeftChartToolbar } from './chart/LeftChartToolbar';
 import { ZoomControlsDock } from './chart/ZoomControlsDock';
@@ -37,6 +39,7 @@ import { ScriptsDrawer } from './chart/ScriptsDrawer';
 import { IndicatorsPanel } from './chart/IndicatorsPanel';
 import { SupertrendOverlay } from './chart/SupertrendOverlay';
 import { HilegaMilegaPane } from './chart/HilegaMilegaPane';
+import { AddInstrumentModal } from './chart/AddInstrumentModal';
 import {
   ChartIndicatorsState,
   DEFAULT_CHART_INDICATORS_STATE,
@@ -435,9 +438,17 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
   const [show23hHigh, setShow23hHigh] = useState<boolean>(true);
   const [show23hLow, setShow23hLow] = useState<boolean>(true);
 
+  const [showAddInstrumentModal, setShowAddInstrumentModal] = useState<boolean>(false);
   const chartCanvasRef = useRef<HTMLDivElement | null>(null);
 
-  const orderedEpics: SymbolEpic[] = ['XAUUSD', 'US100', 'ETHUSD', 'BTCUSD', 'USOIL'];
+  const orderedEpics: SymbolEpic[] = useMemo(() => {
+    const coreSet = new Set<string>(CORE_EPICS);
+    const corePresent = (CORE_EPICS as readonly string[]).filter(ep => Boolean(symbols[ep]));
+    const customPresent = Object.keys(symbols)
+      .filter(ep => !coreSet.has(ep))
+      .sort((a, b) => a.localeCompare(b));
+    return [...corePresent, ...customPresent];
+  }, [symbols]);
   const currentIndex = Math.max(0, orderedEpics.indexOf(selectedEpic));
 
   // Persist chart drawings per instrument cleanly in localStorage
@@ -3027,6 +3038,15 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                 </button>
               );
             })}
+            <button
+              type="button"
+              onClick={() => setShowAddInstrumentModal(true)}
+              title="Search and add Capital.com instruments (e.g. US30, SILVER, EURUSD)"
+              className="h-7 px-2 rounded-md font-mono text-[11px] font-bold transition flex items-center gap-1 shrink-0 border border-dashed border-slate-700 bg-[#050811] text-emerald-400 hover:text-emerald-300 hover:border-emerald-500/70 hover:bg-emerald-500/10 whitespace-nowrap"
+            >
+              <Plus className="w-3 h-3" />
+              <span>Add</span>
+            </button>
           </div>
 
           {/* Center: Data-Source Status + Current Price + Renko Direction + Brick Size + ATR Config + Wave/Signal Status */}
@@ -5490,6 +5510,24 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
           </div>
         </div>
       )}
+
+      <AddInstrumentModal
+        open={showAddInstrumentModal}
+        onClose={() => setShowAddInstrumentModal(false)}
+        symbols={symbols}
+        positions={positions}
+        onSelectEpic={onSelectEpic}
+        onInstrumentAdded={newEpic => {
+          onRefresh();
+          onSelectEpic(newEpic);
+        }}
+        onInstrumentRemoved={(removedEpic, nextSelected) => {
+          onRefresh();
+          if (selectedEpic === removedEpic) {
+            onSelectEpic(nextSelected || 'XAUUSD');
+          }
+        }}
+      />
     </div>
   );
 };

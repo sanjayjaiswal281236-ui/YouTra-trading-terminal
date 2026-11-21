@@ -784,10 +784,20 @@ export const PositionsOrdersHistory: React.FC<PositionsOrdersHistoryProps> = ({
                   </tr>
                 </thead>
                 <tbody className={`divide-y ${borderClass}`}>
-                  {(['XAUUSD', 'US100', 'USOIL', 'BTCUSD', 'ETHUSD'] as SymbolEpic[]).map(ep => {
-                    const sym = symbols[ep];
-                    const d = sym?.diagnostics;
-                    if (!sym || !d) return null;
+                  {Object.keys(symbols)
+                    .sort((a, b) => {
+                      const order = ['XAUUSD', 'US100', 'USOIL', 'BTCUSD', 'ETHUSD'];
+                      const ia = order.indexOf(a);
+                      const ib = order.indexOf(b);
+                      if (ia !== -1 && ib !== -1) return ia - ib;
+                      if (ia !== -1) return -1;
+                      if (ib !== -1) return 1;
+                      return a.localeCompare(b);
+                    })
+                    .map(ep => {
+                      const sym = symbols[ep];
+                      const d = sym?.diagnostics;
+                      if (!sym || !d) return null;
                     return (
                       <tr key={ep} className="hover:bg-slate-800/30 align-top">
                         <td className="py-3 px-3">

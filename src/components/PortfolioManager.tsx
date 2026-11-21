@@ -418,7 +418,13 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
               <div>
                 <label className="block text-slate-400 mb-1.5">Enabled Live Instruments</label>
                 <div className="flex flex-wrap gap-2">
-                  {ALL_EPICS.map(sym => {
+                  {Array.from(
+                    new Set<SymbolEpic>([
+                      ...ALL_EPICS,
+                      ...(portfolios[0]?.symbols || []),
+                      ...(editingAccount.symbols || []),
+                    ])
+                  ).map(sym => {
                     const active = editingAccount.symbols?.includes(sym);
                     return (
                       <button

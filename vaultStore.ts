@@ -241,6 +241,21 @@ export interface DurableIntentLinkRecord {
   updatedAtMs: number;
 }
 
+export interface CustomInstrumentMetadata {
+  epic: string;
+  brokerEpic: string;
+  name: string;
+  shortTag: string;
+  category: 'Commodities' | 'Indices' | 'Crypto' | 'Forex' | 'Shares' | 'Other';
+  tick: number;
+  minDealSize: number;
+  dealSizeIncrement: number;
+  maxDealSize: number;
+  unitDescription: string;
+  addedAt: string;
+  addedBy?: string;
+}
+
 export interface DurableTradingStateRecord {
   version: number;
   waveStates: Record<string, any>;
@@ -250,6 +265,7 @@ export interface DurableTradingStateRecord {
   completedWaveDir: Record<string, 'BUY' | 'SELL' | null>;
   completedWaveIds?: Record<string, number>;
   symbolConfigs?: Record<string, any>;
+  customInstruments?: Record<string, CustomInstrumentMetadata>;
   maxMarginAllocationUsd?: number;
   riskPercent?: number;
   modeVersions: Record<string, number>;

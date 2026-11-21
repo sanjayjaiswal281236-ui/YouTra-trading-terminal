@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  CORE_EPICS,
   PortfolioAccount,
   Position,
   SymbolMarket,
@@ -273,7 +274,13 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
     }
   };
 
-  const displayedEpics = ALL_SIX_EPICS;
+  const coreSet = new Set<string>(CORE_EPICS);
+  const displayedEpics: SymbolEpic[] = [
+    ...(CORE_EPICS as readonly string[]).filter(ep => Boolean(symbols[ep])),
+    ...Object.keys(symbols)
+      .filter(ep => !coreSet.has(ep))
+      .sort((a, b) => a.localeCompare(b)),
+  ];
 
   return (
     <div className="space-y-6">

@@ -1,4 +1,6 @@
-export type SymbolEpic = 'XAUUSD' | 'US100' | 'ETHUSD' | 'BTCUSD' | 'USOIL';
+export const CORE_EPICS = ['XAUUSD', 'US100', 'ETHUSD', 'BTCUSD', 'USOIL'] as const;
+export type CoreSymbolEpic = (typeof CORE_EPICS)[number];
+export type SymbolEpic = string;
 
 export type WaveLifecycleState =
   | 'WAITING_FOR_SIGNAL'
@@ -187,9 +189,11 @@ export interface ExecutionDiagnostics {
 
 export interface SymbolMarket {
   epic: SymbolEpic;
+  brokerEpic?: string;
+  isCustom?: boolean;
   shortTag: string;
   name: string;
-  category: 'Commodities' | 'Indices' | 'Crypto';
+  category: 'Commodities' | 'Indices' | 'Crypto' | 'Forex' | 'Shares' | 'Other';
   bid: number;
   ask: number;
   cmp: number;
