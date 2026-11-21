@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   SymbolMarket,
   PortfolioAccount,
@@ -28,11 +28,21 @@ import {
   ChevronDown,
   ChevronUp,
   RotateCcw,
+  Activity,
 } from 'lucide-react';
 import { LeftChartToolbar } from './chart/LeftChartToolbar';
 import { ZoomControlsDock } from './chart/ZoomControlsDock';
 import { ChartDrawingsOverlay } from './chart/ChartDrawingsOverlay';
 import { ScriptsDrawer } from './chart/ScriptsDrawer';
+import { IndicatorsPanel } from './chart/IndicatorsPanel';
+import { SupertrendOverlay } from './chart/SupertrendOverlay';
+import { HilegaMilegaPane } from './chart/HilegaMilegaPane';
+import {
+  ChartIndicatorsState,
+  DEFAULT_CHART_INDICATORS_STATE,
+  computeHilegaMilega,
+  computeSupertrend,
+} from '../utils/chartIndicators';
 import {
   ChartAnchorPoint,
   ChartDrawing,
@@ -167,6 +177,41 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
   const [showHud, setShowHud] = useState<boolean>(false);
   const [showTunerDrawer, setShowTunerDrawer] = useState<boolean>(false);
   const [showScriptsDrawer, setShowScriptsDrawer] = useState<boolean>(false);
+  const [showIndicatorsMenu, setShowIndicatorsMenu] = useState<boolean>(false);
+  const [indicatorsState, setIndicatorsState] = useState<ChartIndicatorsState>(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        const raw = localStorage.getItem('youtra_chart_indicators_v1');
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          return {
+            hilegaMilega: {
+              ...DEFAULT_CHART_INDICATORS_STATE.hilegaMilega,
+              ...(parsed?.hilegaMilega || {}),
+            },
+            supertrend: {
+              ...DEFAULT_CHART_INDICATORS_STATE.supertrend,
+              ...(parsed?.supertrend || {}),
+            },
+          };
+        }
+      } catch {
+        // Ignore malformed saved indicator preferences
+      }
+    }
+    return DEFAULT_CHART_INDICATORS_STATE;
+  });
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        localStorage.setItem('youtra_chart_indicators_v1', JSON.stringify(indicatorsState));
+      } catch {
+        // Ignore storage quota errors
+      }
+    }
+  }, [indicatorsState]);
+  const activeIndicatorsCount =
+    (indicatorsState.hilegaMilega.enabled ? 1 : 0) + (indicatorsState.supertrend.enabled ? 1 : 0);
   const [showRightPanelDesktop, setShowRightPanelDesktop] = useState<boolean>(true);
   const [showMobileRightDrawer, setShowMobileRightDrawer] = useState<boolean>(false);
   const [showStrategyTunerSection, setShowStrategyTunerSection] = useState<boolean>(true);
@@ -635,6 +680,37 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
   const sliceEnd = totalBricksCount - activePan;
   const sliceStart = Math.max(0, sliceEnd - clampedVisible);
   const visibleBricks = allBricks.slice(sliceStart, sliceEnd);
+
+  // Purely visual chart indicators computed on full confirmed brick history before viewport slicing
+  const hilegaMilegaMap = useMemo(() => {
+    if (!indicatorsState.hilegaMilega.enabled) return new Map();
+    return computeHilegaMilega(
+      allBricks,
+      indicatorsState.hilegaMilega.rsiLength,
+      indicatorsState.hilegaMilega.strengthWmaLength,
+      indicatorsState.hilegaMilega.priceEmaLength
+    );
+  }, [
+    allBricks,
+    indicatorsState.hilegaMilega.enabled,
+    indicatorsState.hilegaMilega.rsiLength,
+    indicatorsState.hilegaMilega.strengthWmaLength,
+    indicatorsState.hilegaMilega.priceEmaLength,
+  ]);
+
+  const supertrendMap = useMemo(() => {
+    if (!indicatorsState.supertrend.enabled) return new Map();
+    return computeSupertrend(
+      allBricks,
+      indicatorsState.supertrend.atrLength,
+      indicatorsState.supertrend.factor
+    );
+  }, [
+    allBricks,
+    indicatorsState.supertrend.enabled,
+    indicatorsState.supertrend.atrLength,
+    indicatorsState.supertrend.factor,
+  ]);
 
   const isBullTrend = activeSymbol.trend === 1;
   const hasActivePos = activeSymbol.activeSide !== null || Boolean(activeSymbol.isFrozenSignal);
@@ -2923,7 +2999,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
         } transition-all duration-150`}
       >
         {/* CHART TOOLBAR: Instrument Selector · Data-Source · CMP · Renko Direction · Brick Size · ATR Config · Wave/Signal Status · Chart & Panel Controls */}
-        <div className="bg-[#070b14] border-b border-slate-800/90 px-2 py-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 shrink-0">
+        <div className="relative bg-[#070b14] border-b border-slate-800/90 px-2 py-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 shrink-0">
           {/* Left: 5 Instrument Tabs */}
           <div className="flex items-center gap-1 overflow-x-auto no-scrollbar max-w-full">
             {orderedEpics.map(epic => {
@@ -3035,8 +3111,22 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
             </span>
           </div>
 
-          {/* Right: Go to Latest, Scripts, Panel Toggle & Fullscreen (No duplicate upper MANUAL or Lot Size / Deploy controls) */}
+          {/* Right: Indicators, Go to Latest, Scripts, Panel Toggle & Fullscreen */}
           <div className="flex flex-wrap items-center gap-1 ml-auto">
+            <button
+              type="button"
+              onClick={() => setShowIndicatorsMenu(prev => !prev)}
+              title="Toggle chart indicators (Hilega-Milega, Supertrend)"
+              className={`h-7 px-2 rounded-md font-mono text-[10.5px] font-bold flex items-center gap-1 border transition whitespace-nowrap shrink-0 ${
+                showIndicatorsMenu || activeIndicatorsCount > 0
+                  ? 'bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border-emerald-500/50'
+                  : 'bg-[#050811] hover:bg-slate-800 text-slate-300 border-slate-800'
+              }`}
+            >
+              <Activity className="w-3.5 h-3.5 text-emerald-400" />
+              <span>Indicators{activeIndicatorsCount > 0 ? ` (${activeIndicatorsCount})` : ''}</span>
+            </button>
+
             <button
               type="button"
               onClick={() => updateActiveViewport(cur => ({ ...cur, panOffsetFromRight: 0 }))}
@@ -3126,6 +3216,13 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
               )}
             </button>
           </div>
+
+          <IndicatorsPanel
+            open={showIndicatorsMenu}
+            onClose={() => setShowIndicatorsMenu(false)}
+            state={indicatorsState}
+            onChange={setIndicatorsState}
+          />
         </div>
 
         {/* OPTIONAL CONTEXTUAL BANNERS (Rendered only when active/triggered) */}
@@ -4318,6 +4415,21 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                   )}
                 </div>
 
+                {/* Supertrend Visual Chart Overlay (when toggled ON in Indicators menu) */}
+                {indicatorsState.supertrend.enabled && (
+                  <SupertrendOverlay
+                    visibleBricks={visibleBricks}
+                    supertrendMap={supertrendMap}
+                    brickIndexToPlotXPct={brickIndexToPlotXPct}
+                    priceToYPercent={priceToYPercent}
+                    atrLength={indicatorsState.supertrend.atrLength}
+                    factor={indicatorsState.supertrend.factor}
+                    fmtPrice={fmtPrice}
+                    tick={activeSymbol.tick}
+                    hoveredBrickIdx={hoveredBrickIdx}
+                  />
+                )}
+
                 {/* User Drawings & Measurement Layer */}
                 <ChartDrawingsOverlay
                   drawings={activeDrawings}
@@ -4605,6 +4717,25 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                   );
                 })}
               </div>
+
+              {/* Hilega-Milega Synchronized Bottom Oscillator Pane (1:1 brick-aligned) */}
+              {indicatorsState.hilegaMilega.enabled && (
+                <HilegaMilegaPane
+                  visibleBricks={visibleBricks}
+                  dataMap={hilegaMilegaMap}
+                  config={indicatorsState.hilegaMilega}
+                  brickIndexToPlotXPct={brickIndexToPlotXPct}
+                  hoveredBrickIdx={hoveredBrickIdx}
+                  crosshairXPct={crosshairPos ? crosshairPos.xPct : null}
+                  onOpenSettings={() => setShowIndicatorsMenu(true)}
+                  onClose={() =>
+                    setIndicatorsState(prev => ({
+                      ...prev,
+                      hilegaMilega: { ...prev.hilegaMilega, enabled: false },
+                    }))
+                  }
+                />
+              )}
 
               {/* Dedicated Crisp Bottom X-Axis Brick & Timestamp Ruler (Zero Edge Clipping) */}
               <div className="h-6 shrink-0 flex bg-[#060a14]/98 border-t border-slate-800/90 select-none pointer-events-none">
