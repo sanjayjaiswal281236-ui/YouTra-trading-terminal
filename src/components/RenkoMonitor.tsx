@@ -61,6 +61,9 @@ interface RenkoMonitorProps {
   selectedEpic: SymbolEpic;
   globalPaused?: boolean;
   emergencyStop?: boolean;
+  workerEnabled?: boolean;
+  workerLeaseIsLeader?: boolean;
+  workerLeaseDenialReason?: string | null;
   authStatus?: 'CONNECTED' | 'REFRESHING' | 'EXPIRED' | 'DISCONNECTED';
   onToggleGlobalPause?: (paused: boolean) => Promise<void>;
   onResumeEmergency?: () => Promise<void> | void;
@@ -152,6 +155,10 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
   selectedEpic,
   globalPaused = false,
   emergencyStop = false,
+  workerEnabled = false,
+  workerLeaseIsLeader = false,
+  workerLeaseDenialReason = null,
+  onToggleGlobalPause,
   onResumeEmergency,
   onSelectEpic,
   onRefresh,
@@ -3160,22 +3167,42 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
         </div>
 
         {/* OPTIONAL CONTEXTUAL BANNERS (Rendered only when active/triggered) */}
-        {isAuto &&
-          activeSymbol.diagnostics &&
+        {!emergencyStop &&
           (globalPaused ||
-            activeSymbol.diagnostics.rejectionCategory !== 'NONE' ||
-            activeSymbol.diagnostics.orderValidationResult === 'INVALID') && (
+            (isAuto &&
+              (!workerEnabled ||
+                !workerLeaseIsLeader ||
+                (activeSymbol.diagnostics &&
+                  (activeSymbol.diagnostics.rejectionCategory !== 'NONE' ||
+                    activeSymbol.diagnostics.orderValidationResult === 'INVALID'))))) && (
             <div className="bg-amber-950/30 border-b border-amber-500/35 px-3 py-1 font-mono text-[11px] text-amber-200 flex items-center justify-between gap-2 shrink-0">
               <span className="truncate">
                 <strong className="text-amber-300">Execution Status ({activeSymbol.epic}):</strong>{' '}
-                {activeSymbol.diagnostics.blockingCondition}
+                {globalPaused
+                  ? 'Global execution pause active (AUTO entries paused · Manual & Chart orders remain enabled)'
+                  : !workerEnabled
+                  ? 'AUTO disabled (ENABLE_TRADING_WORKER is off)'
+                  : !workerLeaseIsLeader
+                  ? `AUTO waiting for worker lease${workerLeaseDenialReason ? ` (${workerLeaseDenialReason})` : ''}`
+                  : activeSymbol.diagnostics?.blockingCondition || 'AUTO standby'}
               </span>
-              {activeSymbol.brokerSpecs && (
-                <span className="text-slate-400 shrink-0 tabular-nums hidden sm:inline">
-                  Req: ${activeSymbol.diagnostics.totalRequiredMargin.toFixed(2)} / Avail: $
-                  {activeSymbol.diagnostics.availableMargin.toFixed(2)} ({activeSymbol.brokerSpecs.effectiveLeverage}x)
-                </span>
-              )}
+              <div className="flex items-center gap-2 shrink-0">
+                {activeSymbol.brokerSpecs && activeSymbol.diagnostics && (
+                  <span className="text-slate-400 shrink-0 tabular-nums hidden sm:inline">
+                    Req: ${activeSymbol.diagnostics.totalRequiredMargin.toFixed(2)} / Avail: $
+                    {activeSymbol.diagnostics.availableMargin.toFixed(2)} ({activeSymbol.brokerSpecs.effectiveLeverage}x)
+                  </span>
+                )}
+                {globalPaused && onToggleGlobalPause && (
+                  <button
+                    type="button"
+                    onClick={() => onToggleGlobalPause(false)}
+                    className="px-2.5 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-[10px] transition shrink-0 shadow-sm"
+                  >
+                    Resume Auto Engine
+                  </button>
+                )}
+              </div>
             </div>
           )}
 
@@ -5058,6 +5085,30 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                             : `Deploy Qualified Short (${totalMarginPct}%)`}
                         </span>
                       </button>
+                    ) : isAuto && globalPaused && onToggleGlobalPause ? (
+                      <button
+                        type="button"
+                        onClick={() => onToggleGlobalPause(false)}
+                        className="w-full py-2 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 shadow transition"
+                      >
+                        <CheckCircle2 className="w-4 h-4 shrink-0" />
+                        <span>Resume Global Auto Engine</span>
+                      </button>
+                    ) : isAuto && (!workerEnabled || !workerLeaseIsLeader) ? (
+                      <div
+                        title={workerLeaseDenialReason || 'Waiting for distributed worker lease'}
+                        className="w-full py-1.5 px-2.5 rounded-lg border border-amber-500/45 bg-amber-950/20 text-amber-300 text-[11px] font-bold flex items-center justify-center gap-1.5"
+                      >
+                        <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                        <span className="truncate">
+                          {!workerEnabled ? 'AUTO Disabled · Worker Off' : 'AUTO Standby · No Worker Lease'}
+                        </span>
+                      </div>
+                    ) : isAuto ? (
+                      <div className="w-full py-1.5 px-2.5 rounded-lg border border-cyan-500/40 bg-cyan-950/20 text-cyan-300 text-[11px] font-bold flex items-center justify-center gap-1.5">
+                        <CheckCircle2 className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                        <span className="truncate">AUTO Armed · Monitoring Renko Bricks</span>
+                      </div>
                     ) : (
                       <div className="w-full py-1.5 px-2.5 rounded-lg border border-slate-800/90 bg-[#0d131f]/80 text-slate-200 text-[11px] font-bold flex items-center justify-center gap-1.5">
                         <Lock className="w-3.5 h-3.5 text-slate-300 shrink-0" />

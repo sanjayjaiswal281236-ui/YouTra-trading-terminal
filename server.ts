@@ -71,6 +71,7 @@ export let isLeaderWorker = false;
 export let leaderFencingToken = 0;
 export let leaderLeaseExpiresAtMs = 0;
 export let currentKnownLeader = 'initializing';
+export let lastWorkerLeaseDenialReason: string | null = null;
 export let inFlightMutatingRequests = 0;
 export let pendingFailedTelemetryDecrements = 0;
 export let lastTelemetryDecrementError: string | null = null;
@@ -720,6 +721,7 @@ app.get('/api/setup/status', async (req: Request, res: Response) => {
       expiresAtMs: leaderLeaseExpiresAtMs,
       currentLeader: currentKnownLeader,
       timeRemainingMs: Math.max(0, leaderLeaseExpiresAtMs - Date.now()),
+      lastDeniedReason: lastWorkerLeaseDenialReason,
     },
   });
 });
@@ -1929,18 +1931,23 @@ export async function maintainWorkerLease(): Promise<boolean> {
     isLeaderWorker = false;
     leaderFencingToken = 0;
     leaderLeaseExpiresAtMs = 0;
+    lastWorkerLeaseDenialReason = 'TRADING_WORKER_DISABLED (ENABLE_TRADING_WORKER is not "true")';
     return false;
   }
   if (!activeTestBrokerAdapter && (await isProductionExecutionEnvironment()) && !durableTradingStateHydrated) {
     isLeaderWorker = false;
     leaderFencingToken = 0;
     leaderLeaseExpiresAtMs = 0;
-    addLog(
-      'WARN',
-      'Leader-Election',
-      'ALL',
-      `[LEASE_BLOCKED_UNHYDRATED] Worker ${WORKER_ID} refused lease acquisition because authoritative durable trading state is not hydrated (${durableTradingStateHydrationError || 'UNHYDRATED'}).`
-    );
+    const unhydratedReason = `LEASE_BLOCKED_UNHYDRATED (${durableTradingStateHydrationError || 'pending'})`;
+    if (lastWorkerLeaseDenialReason !== unhydratedReason) {
+      lastWorkerLeaseDenialReason = unhydratedReason;
+      addLog(
+        'WARN',
+        'Leader-Election',
+        'ALL',
+        `[LEASE_BLOCKED_UNHYDRATED] Worker ${WORKER_ID} refused lease acquisition because authoritative durable trading state is not hydrated (${durableTradingStateHydrationError || 'UNHYDRATED'}).`
+      );
+    }
     return false;
   }
   try {
@@ -1954,6 +1961,7 @@ export async function maintainWorkerLease(): Promise<boolean> {
     );
     currentKnownLeader = res.isLeader ? WORKER_ID : (res.currentLeader || 'other');
     if (res.isLeader) {
+      lastWorkerLeaseDenialReason = null;
       if (!isLeaderWorker) {
         isLeaderWorker = true;
         leaderFencingToken = res.fencingToken;
@@ -1974,12 +1982,23 @@ export async function maintainWorkerLease(): Promise<boolean> {
       isLeaderWorker = false;
       leaderFencingToken = 0;
       leaderLeaseExpiresAtMs = 0;
+      const denyReason = res.reason || `LEASE_DENIED (currentLeader=${res.currentLeader || 'unknown'})`;
+      const reasonChanged = lastWorkerLeaseDenialReason !== denyReason;
+      lastWorkerLeaseDenialReason = denyReason;
       if (wasLeader) {
         addLog(
           'WARN',
           'Leader-Election',
           'ALL',
-          `[LEADER_DEMOTED] Worker ${WORKER_ID} lost singleton lease to ${res.currentLeader}. Halting execution immediately.`
+          `[LEADER_DEMOTED] Worker ${WORKER_ID} lost singleton lease (${denyReason}). Halting execution immediately.`
+        );
+      } else if (reasonChanged) {
+        console.warn(`[WorkerLease] Standby (${WORKER_ID}): ${denyReason}`);
+        addLog(
+          'WARN',
+          'Leader-Election',
+          'ALL',
+          `[LEASE_STANDBY] Worker ${WORKER_ID} did not acquire leader lease: ${denyReason}`
         );
       }
       return false;
@@ -1989,10 +2008,13 @@ export async function maintainWorkerLease(): Promise<boolean> {
     isLeaderWorker = false;
     leaderFencingToken = 0;
     leaderLeaseExpiresAtMs = 0;
+    const errReason = `LEASE_VERIFICATION_FAILED (${err?.message || err})`;
+    const reasonChanged = lastWorkerLeaseDenialReason !== errReason;
+    lastWorkerLeaseDenialReason = errReason;
     console.error('[WorkerLease] Lease verification failed; worker demoted:', err?.message || err);
-    if (wasLeader) {
+    if (wasLeader || reasonChanged) {
       addLog('ERROR', 'Leader-Election', 'ALL',
-        '[LEASE_VERIFICATION_FAILED] Leadership cleared. Autonomous execution is blocked until the lease is verified again.');
+        `[LEASE_VERIFICATION_FAILED] Leadership cleared (${err?.message || err}). Autonomous execution is blocked until the lease is verified again.`);
     }
     return false;
   }
@@ -9564,6 +9586,7 @@ export async function submitAutonomousLeg1Order(
 
     // Atomic Claim of Deterministic Execution Intent for Broker Idempotency
     const deterministicIntentId = `intent-${sym.epic}-${ws.waveId}-LEG1`;
+    const intentWorkerId = isUserInitiated ? 'manual-execution-service' : WORKER_ID;
     const claimRes = await securityStore.claimExecutionIntent(
       {
         intentId: deterministicIntentId,
@@ -9585,23 +9608,39 @@ export async function submitAutonomousLeg1Order(
         plannedRiskUsd: sizing.plannedRiskUsd,
         leg2PlannedQty: sizing.qty2,
         fencingToken: leaderFencingToken,
-        workerId: WORKER_ID,
+        workerId: intentWorkerId,
         revision: process.env.K_REVISION || 'local',
       },
       Date.now()
     );
 
     if (!claimRes.claimed) {
+      const claimReason = claimRes.reason || 'Idempotency intent claim blocked';
       addLog(
         'WARN',
         'Idempotency',
         sym.epic,
-        `[IDEMPOTENCY_CLAIM_BLOCKED] Could not claim Leg 1 intent ${deterministicIntentId}: ${claimRes.reason} (Status: ${claimRes.existingStatus}). Duplicate order suppressed.`
+        `[IDEMPOTENCY_CLAIM_BLOCKED] Could not claim Leg 1 intent ${deterministicIntentId}: ${claimReason} (Status: ${claimRes.existingStatus}). Duplicate order suppressed.`
       );
       if (claimRes.existingStatus === 'UNKNOWN_RECONCILIATION_REQUIRED') {
         diag.lastBrokerOrderResult = 'RECONCILIATION_REQUIRED';
         diag.rejectionCategory = 'NETWORK_TIMEOUT';
-        diag.rejectionReason = claimRes.reason || 'Broker reconciliation required before retry';
+        diag.rejectionReason = claimReason;
+      } else {
+        diag.lastBrokerOrderResult = 'CLAIM_BLOCKED';
+        diag.rejectionCategory = 'BROKER_REJECTED';
+        diag.rejectionReason = claimReason;
+      }
+      if (claimRes.existingStatus !== 'CONFIRMED') {
+        recordRejectedSignalAttempt(
+          sym.epic,
+          signalKey,
+          sym.totalBricks,
+          claimRes.existingStatus === 'UNKNOWN_RECONCILIATION_REQUIRED' ? 'NETWORK_TIMEOUT' : 'BROKER_REJECTED',
+          claimReason
+        );
+        resetWaveToIdleAfterRejection(sym.epic, sym);
+        savePersistentState();
       }
       return false;
     }
@@ -9639,7 +9678,7 @@ export async function submitAutonomousLeg1Order(
       await securityStore.updateExecutionIntentStatus(deterministicIntentId, 'CONFIRMED', {
         brokerDealId: res.dealId,
         fencingToken: leaderFencingToken,
-        workerId: WORKER_ID,
+        workerId: intentWorkerId,
       });
 
       ws.plannedRiskUsd = sizing.plannedRiskUsd;
@@ -9802,7 +9841,7 @@ export async function submitAutonomousLeg1Order(
         await securityStore.updateExecutionIntentStatus(deterministicIntentId, 'UNKNOWN_RECONCILIATION_REQUIRED', {
           reconciliationNotes: reason,
           fencingToken: leaderFencingToken,
-          workerId: WORKER_ID,
+          workerId: intentWorkerId,
         });
         diag.lastBrokerOrderResult = 'RECONCILIATION_REQUIRED';
         diag.rejectionCategory = 'NETWORK_TIMEOUT';
@@ -9811,7 +9850,7 @@ export async function submitAutonomousLeg1Order(
         await securityStore.updateExecutionIntentStatus(deterministicIntentId, 'REJECTED', {
           reconciliationNotes: reason,
           fencingToken: leaderFencingToken,
-          workerId: WORKER_ID,
+          workerId: intentWorkerId,
         });
       }
       addLog(
@@ -10050,6 +10089,7 @@ export async function submitAutonomousLeg2Order(
 
     // Atomic Claim of Deterministic Execution Intent for Broker Idempotency
     const deterministicIntentId = `intent-${sym.epic}-${ws.waveId}-LEG2`;
+    const intentWorkerId = isUserInitiated ? 'manual-execution-service' : WORKER_ID;
     const claimRes = await securityStore.claimExecutionIntent(
       {
         intentId: deterministicIntentId,
@@ -10070,7 +10110,7 @@ export async function submitAutonomousLeg2Order(
         plannedRiskUsd: ws.plannedRiskUsd,
         leg2PlannedQty: size2,
         fencingToken: leaderFencingToken,
-        workerId: WORKER_ID,
+        workerId: intentWorkerId,
         revision: process.env.K_REVISION || 'local',
       },
       Date.now()
@@ -10111,7 +10151,7 @@ export async function submitAutonomousLeg2Order(
       await securityStore.updateExecutionIntentStatus(deterministicIntentId, 'CONFIRMED', {
         brokerDealId: res.dealId,
         fencingToken: leaderFencingToken,
-        workerId: WORKER_ID,
+        workerId: intentWorkerId,
       });
       ws.leg2OrderId = res.dealId;
       ws.leg2Status = 'PENDING';
@@ -10169,7 +10209,7 @@ export async function submitAutonomousLeg2Order(
         await securityStore.updateExecutionIntentStatus(deterministicIntentId, 'UNKNOWN_RECONCILIATION_REQUIRED', {
           reconciliationNotes: reason,
           fencingToken: leaderFencingToken,
-          workerId: WORKER_ID,
+          workerId: intentWorkerId,
         });
         diag.lastBrokerOrderResult = 'RECONCILIATION_REQUIRED';
         diag.rejectionCategory = 'NETWORK_TIMEOUT';
@@ -10178,7 +10218,7 @@ export async function submitAutonomousLeg2Order(
         await securityStore.updateExecutionIntentStatus(deterministicIntentId, 'REJECTED', {
           reconciliationNotes: reason,
           fencingToken: leaderFencingToken,
-          workerId: WORKER_ID,
+          workerId: intentWorkerId,
         });
       }
       diag.lastBrokerOrderResult = `LEG2_REJECTED (${cat})`;
@@ -10298,6 +10338,10 @@ function updateDiagnosticsForSymbol(
     diag.blockingCondition = 'Global execution pause active';
   } else if (!sym.config.autoMode) {
     diag.blockingCondition = 'MANUAL mode — Automatic execution disabled';
+  } else if (!activeTestBrokerAdapter && (!isTradingWorkerEnabled() || !isLeaderWorker)) {
+    diag.blockingCondition = !isTradingWorkerEnabled()
+      ? 'AUTO disabled (ENABLE_TRADING_WORKER is off)'
+      : `AUTO standby (No worker lease: ${lastWorkerLeaseDenialReason || 'waiting for leader election'})`;
   } else if (!activeTestBrokerAdapter && authStatus !== 'CONNECTED') {
     diag.blockingCondition = `Capital.com session ${authStatus}${lastAuthError ? ` (${lastAuthError})` : ''}`;
   } else if (manualState.unprotectedManualExposure) {
@@ -10815,6 +10859,27 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
   const activeAutoWorking = positions.filter(
     p => p.epic === epic && p.origin === 'AUTO' && isExplicitlyBotOwnedDeal(p.dealId || p.id, epic) && p.orderStatus === 'WORKING'
   );
+
+  // 0.5. Self-heal any orphaned pre-submission wave stuck in BUY_SETUP_CONFIRMED / SELL_SETUP_CONFIRMED
+  // after an aborted claim or restart when zero broker orders/positions were ever placed.
+  if (
+    !executingEpics.has(epic) &&
+    (ws.state === 'BUY_SETUP_CONFIRMED' || ws.state === 'SELL_SETUP_CONFIRMED') &&
+    ws.leg1Status === 'NONE' &&
+    !ws.leg1OrderId &&
+    !ws.leg1PositionId &&
+    activeAutoOpen.length === 0 &&
+    activeAutoWorking.length === 0
+  ) {
+    addLog(
+      'WARN',
+      'Wave-State',
+      epic,
+      `[ORPHAN_SETUP_RECOVERED] Cleared stuck ${ws.state} wave (${ws.waveId || 'none'}) with no broker order/position back to WAITING_FOR_SIGNAL.`
+    );
+    resetWaveToIdleAfterRejection(epic, sym);
+    await persistDurableTradingStateForTransition(epic, 'ORPHAN_SETUP_RECOVERED');
+  }
 
   // 1. Reconcile BUY1_PENDING / SELL1_PENDING -> BUY1_FILLED / SELL1_FILLED (or partial-fill residual handling / broker cancellation)
   if (ws.state === 'BUY1_PENDING' || ws.state === 'SELL1_PENDING') {
@@ -15454,6 +15519,7 @@ app.get('/api/bot/status', (req: Request, res: Response) => {
         currentLeader: currentKnownLeader,
         timeRemainingMs: Math.max(0, leaderLeaseExpiresAtMs - Date.now()),
         inFlightMutatingRequests: getInFlightMutatingRequests(),
+        lastDeniedReason: lastWorkerLeaseDenialReason,
       },
       logs: logs.slice(0, 100),
     });

@@ -51,6 +51,7 @@ function TerminalWorkspace({
   const [autoTradingEnabled, setAutoTradingEnabled] = useState<boolean>(false);
   const [workerEnabled, setWorkerEnabled] = useState<boolean>(false);
   const [workerLeaseIsLeader, setWorkerLeaseIsLeader] = useState<boolean>(false);
+  const [workerLeaseDenialReason, setWorkerLeaseDenialReason] = useState<string | null>(null);
   const [authStatus, setAuthStatus] = useState<'CONNECTED' | 'REFRESHING' | 'EXPIRED' | 'DISCONNECTED'>('CONNECTED');
   const [lastAuthError, setLastAuthError] = useState<string | null>(null);
   const [lastBrokerReconciliationAt, setLastBrokerReconciliationAt] = useState<string | null>(null);
@@ -94,6 +95,7 @@ function TerminalWorkspace({
         setAutoTradingEnabled(Boolean(data.autoTradingEnabled));
         setWorkerEnabled(Boolean(data.workerEnabled));
         setWorkerLeaseIsLeader(Boolean(data.workerLease?.isLeader));
+        setWorkerLeaseDenialReason(data.workerLease?.lastDeniedReason ?? null);
         if (data.authStatus) setAuthStatus(data.authStatus);
         setLastAuthError(data.lastAuthError ?? null);
         setLastBrokerReconciliationAt(data.lastBrokerReconciliationAt ?? null);
@@ -344,6 +346,7 @@ function TerminalWorkspace({
         autoTradingEnabled={autoTradingEnabled}
         workerEnabled={workerEnabled}
         workerLeaseIsLeader={workerLeaseIsLeader}
+        workerLeaseDenialReason={workerLeaseDenialReason}
         authStatus={authStatus}
         lastAuthError={lastAuthError}
         onToggleRun={handleToggleRun}
@@ -377,6 +380,9 @@ function TerminalWorkspace({
             selectedEpic={selectedEpic}
             globalPaused={globalPaused}
             emergencyStop={emergencyStop}
+            workerEnabled={workerEnabled}
+            workerLeaseIsLeader={workerLeaseIsLeader}
+            workerLeaseDenialReason={workerLeaseDenialReason}
             authStatus={authStatus}
             onToggleGlobalPause={handleToggleGlobalPause}
             onResumeEmergency={handleResumeEmergency}

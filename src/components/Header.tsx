@@ -25,6 +25,7 @@ interface HeaderProps {
   autoTradingEnabled?: boolean;
   workerEnabled?: boolean;
   workerLeaseIsLeader?: boolean;
+  workerLeaseDenialReason?: string | null;
   authStatus?: 'CONNECTED' | 'REFRESHING' | 'EXPIRED' | 'DISCONNECTED';
   lastAuthError?: string | null;
   onToggleRun: (running: boolean) => void;
@@ -49,6 +50,7 @@ export const Header: React.FC<HeaderProps> = ({
   autoTradingEnabled = false,
   workerEnabled = false,
   workerLeaseIsLeader = false,
+  workerLeaseDenialReason = null,
   authStatus = 'CONNECTED',
   lastAuthError = null,
   onToggleRun,
@@ -270,21 +272,45 @@ export const Header: React.FC<HeaderProps> = ({
                   : !workerEnabled
                   ? 'Manual trading enabled; autonomous worker is disabled (ENABLE_TRADING_WORKER=false).'
                   : !workerLeaseIsLeader
-                  ? 'Manual trading enabled; autonomous worker does not hold the active singleton lease.'
+                  ? `Manual trading enabled; autonomous worker does not hold the active singleton lease${
+                      workerLeaseDenialReason ? ` (${workerLeaseDenialReason})` : ''
+                    }.${globalPaused ? ' Global execution pause is also active.' : ''}`
                   : globalPaused
-                  ? 'Manual trading enabled; autonomous trading is globally paused.'
+                  ? 'Manual trading enabled; autonomous trading is globally paused. Click Resume Auto to enable.'
                   : 'Manual trading enabled; all instruments are set to MANUAL.';
                 return (
-                  <span
-                    title={tooltipText}
-                    className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-900/90 border border-slate-700/80 font-mono text-[10px] font-bold whitespace-nowrap shrink-0 text-slate-300"
-                  >
-                    <span className="text-emerald-400">MANUAL: READY</span>
-                    <span className="text-slate-600">·</span>
-                    <span className={autoArmedConfirmed ? 'text-cyan-300' : 'text-amber-300'}>
-                      AUTO: {autoStatusText}
+                  <div className="hidden sm:inline-flex items-center gap-1.5 shrink-0">
+                    <span
+                      title={tooltipText}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-900/90 border border-slate-700/80 font-mono text-[10px] font-bold whitespace-nowrap shrink-0 text-slate-300"
+                    >
+                      <span className="text-emerald-400">MANUAL: READY</span>
+                      <span className="text-slate-600">·</span>
+                      <span className={autoArmedConfirmed ? 'text-cyan-300' : 'text-amber-300'}>
+                        AUTO: {autoStatusText}
+                      </span>
                     </span>
-                  </span>
+                    {globalPaused && onToggleGlobalPause ? (
+                      <button
+                        type="button"
+                        onClick={() => onToggleGlobalPause(false)}
+                        title="Resume Global Autonomous Execution"
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 border border-emerald-400/50 text-white font-mono text-[10px] font-extrabold whitespace-nowrap shrink-0 transition shadow-sm"
+                      >
+                        <Zap className="w-3 h-3" />
+                        <span>Resume Auto</span>
+                      </button>
+                    ) : !globalPaused && onToggleGlobalPause && autoCount > 0 ? (
+                      <button
+                        type="button"
+                        onClick={() => onToggleGlobalPause(true)}
+                        title="Pause Global Autonomous Execution (keeps positions & MANUAL mode untouched)"
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-lg bg-slate-900/90 hover:bg-amber-950/60 border border-slate-700/80 hover:border-amber-500/50 text-slate-400 hover:text-amber-300 font-mono text-[10px] font-bold whitespace-nowrap shrink-0 transition"
+                      >
+                        <span>Pause Auto</span>
+                      </button>
+                    ) : null}
+                  </div>
                 );
               })()
             )}
