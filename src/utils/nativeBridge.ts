@@ -18,7 +18,7 @@ export interface NativeRuntimeInfo {
 
 const DEFAULT_CLOUD_BACKEND_URL =
   ((import.meta as any)?.env?.VITE_CLOUD_BACKEND_URL as string | undefined) ||
-  'https://ais-pre-ukiwoxzq7gyn342x7gid2o-327306794524.europe-west2.run.app';
+  'https://youtra-multi-portfolio-bot-294365060456.europe-west3.run.app';
 
 const STORAGE_BACKEND_URL_KEY = 'capital_renko_cloud_backend_url';
 const STORAGE_DEVICE_ID_KEY = 'capital_renko_native_device_id';

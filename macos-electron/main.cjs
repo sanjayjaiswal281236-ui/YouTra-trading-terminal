@@ -5,7 +5,7 @@ nativeTheme.themeSource = 'dark';
 
 const CLOUD_BACKEND_URL =
   process.env.CAPITAL_RENKO_BACKEND_URL ||
-  'https://ais-pre-ukiwoxzq7gyn342x7gid2o-327306794524.europe-west2.run.app';
+  'https://youtra-multi-portfolio-bot-294365060456.europe-west3.run.app';
 
 let mainWindow = null;
 

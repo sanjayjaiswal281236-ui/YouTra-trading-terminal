@@ -9,8 +9,7 @@ const config: CapacitorConfig = {
     androidScheme: 'https',
     iosScheme: 'capacitor',
     allowNavigation: [
-      'ais-pre-ukiwoxzq7gyn342x7gid2o-327306794524.europe-west2.run.app',
-      'ais-dev-ukiwoxzq7gyn342x7gid2o-327306794524.europe-west2.run.app',
+      'youtra-multi-portfolio-bot-294365060456.europe-west3.run.app',
     ],
   },
   ios: {

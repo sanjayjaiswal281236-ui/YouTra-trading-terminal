@@ -19,7 +19,7 @@ jobs:
       - name: Install Dependencies & Build Web Assets
         run: |
           npm install
-          VITE_CLOUD_BACKEND_URL=${{ vars.CLOUD_BACKEND_URL || 'https://ais-pre-ukiwoxzq7gyn342x7gid2o-327306794524.europe-west2.run.app' }} npm run build
+          VITE_CLOUD_BACKEND_URL=${{ vars.CLOUD_BACKEND_URL || 'https://youtra-multi-portfolio-bot-294365060456.europe-west3.run.app' }} npm run build
           npx cap sync android
       - name: Build Signed Sideloadable APK
         working-directory: android
@@ -43,7 +43,7 @@ jobs:
       - name: Build Frontend & Package macOS DMG
         run: |
           npm install
-          VITE_CLOUD_BACKEND_URL=${{ vars.CLOUD_BACKEND_URL || 'https://ais-pre-ukiwoxzq7gyn342x7gid2o-327306794524.europe-west2.run.app' }} npm run build
+          VITE_CLOUD_BACKEND_URL=${{ vars.CLOUD_BACKEND_URL || 'https://youtra-multi-portfolio-bot-294365060456.europe-west3.run.app' }} npm run build
           rm -rf macos-electron/app-dist
           cp -R dist macos-electron/app-dist
           cd macos-electron
@@ -66,7 +66,7 @@ jobs:
       - name: Sync Capacitor iOS & iPadOS Project
         run: |
           npm install
-          VITE_CLOUD_BACKEND_URL=${{ vars.CLOUD_BACKEND_URL || 'https://ais-pre-ukiwoxzq7gyn342x7gid2o-327306794524.europe-west2.run.app' }} npm run build
+          VITE_CLOUD_BACKEND_URL=${{ vars.CLOUD_BACKEND_URL || 'https://youtra-multi-portfolio-bot-294365060456.europe-west3.run.app' }} npm run build
           npx cap sync ios
       - name: Build Xcode Archive & Package Sideloadable IPA (AltStore / Sideloadly / Xcode)
         working-directory: ios/App

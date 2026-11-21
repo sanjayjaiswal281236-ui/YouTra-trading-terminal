@@ -10,7 +10,7 @@ DOWNLOADS = ROOT / "native-downloads"
 BUILD_TMP = ROOT / ".native-build-staging"
 ICON_JPG = ROOT / "public" / "app-icon.jpg"
 
-CLOUD_URL = "https://ais-pre-ukiwoxzq7gyn342x7gid2o-327306794524.europe-west2.run.app"
+CLOUD_URL = "https://youtra-multi-portfolio-bot-294365060456.europe-west3.run.app"
 BUNDLE_ID = "com.sanjay.capitalrenkobot"
 APP_NAME = "Youtra Multi Portfolio Bot"
 

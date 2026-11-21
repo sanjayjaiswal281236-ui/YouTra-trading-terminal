@@ -270,8 +270,7 @@ const STATIC_ALLOWED_ORIGINS = new Set<string>([
   'http://127.0.0.1:3000',
   'app://localhost',
   'app://com.sanjay.capitalrenkobot',
-  'https://ais-pre-ukiwoxzq7gyn342x7gid2o-327306794524.europe-west2.run.app',
-  'https://ais-dev-ukiwoxzq7gyn342x7gid2o-327306794524.europe-west2.run.app',
+  'https://youtra-multi-portfolio-bot-294365060456.europe-west3.run.app',
 ]);
 
 for (const envUrl of [process.env.APP_URL, process.env.CLOUD_BACKEND_URL, process.env.VITE_CLOUD_BACKEND_URL]) {
