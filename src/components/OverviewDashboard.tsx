@@ -595,27 +595,54 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                     </div>
                   </div>
 
-                  {/* ⚡ MANUAL / AUTO toggle */}
-                  <button
-                    type="button"
-                    onClick={e => {
-                      e.stopPropagation();
-                      onUpdateSymbolConfig(epic, { autoMode: !isAuto });
-                    }}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-mono font-bold flex items-center gap-1.5 border transition shrink-0 ${
-                      isAuto
-                        ? 'bg-emerald-50 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-500/50 dark:shadow-[0_0_12px_rgba(16,185,129,0.2)]'
-                        : 'bg-gray-50 hover:bg-gray-100 dark:bg-[#12161f] dark:hover:bg-slate-800 text-gray-800 dark:text-slate-200 border-gray-300 dark:border-[#2a3140]'
-                    }`}
-                    title={
-                      isAuto
-                        ? 'AUTO Mode Active — Click to switch to MANUAL'
-                        : 'MANUAL Mode Active — Click to switch to AUTO'
-                    }
-                  >
-                    <Zap className={`w-3.5 h-3.5 ${isAuto ? 'text-emerald-600 dark:text-emerald-400 animate-pulse' : 'text-gray-500 dark:text-slate-400'}`} />
-                    <span>{isAuto ? 'AUTO' : 'MANUAL'}</span>
-                  </button>
+                  {/* ⚡ MANUAL / AUTO toggle + AUTO Supertrend toggle */}
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {isAuto && (
+                      <button
+                        type="button"
+                        onClick={e => {
+                          e.stopPropagation();
+                          onUpdateSymbolConfig(epic, {
+                            useSupertrend: !sym.config.useSupertrend,
+                            stAtrLen: sym.config.stAtrLen || 1,
+                            stFactor: sym.config.stFactor || 2.1,
+                          });
+                        }}
+                        className={`px-2 py-1.5 rounded-xl text-[10px] font-mono font-bold border transition ${
+                          sym.config.useSupertrend
+                            ? 'bg-cyan-50 dark:bg-cyan-500/20 text-cyan-700 dark:text-cyan-300 border-cyan-300 dark:border-cyan-500/50'
+                            : 'bg-gray-50 hover:bg-gray-100 dark:bg-[#12161f] text-gray-500 dark:text-slate-400 border-gray-300 dark:border-[#2a3140]'
+                        }`}
+                        title={
+                          sym.config.useSupertrend
+                            ? `AUTO Supertrend Filter ON (ATR ${sym.config.stAtrLen || 1}, Factor ${sym.config.stFactor || 2.1}) — Click to disable`
+                            : 'AUTO Supertrend Filter OFF — Click to enable (ATR 1, Factor 2.1)'
+                        }
+                      >
+                        ST {sym.config.useSupertrend ? 'ON' : 'OFF'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={e => {
+                        e.stopPropagation();
+                        onUpdateSymbolConfig(epic, { autoMode: !isAuto });
+                      }}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-mono font-bold flex items-center gap-1.5 border transition shrink-0 ${
+                        isAuto
+                          ? 'bg-emerald-50 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-500/50 dark:shadow-[0_0_12px_rgba(16,185,129,0.2)]'
+                          : 'bg-gray-50 hover:bg-gray-100 dark:bg-[#12161f] dark:hover:bg-slate-800 text-gray-800 dark:text-slate-200 border-gray-300 dark:border-[#2a3140]'
+                      }`}
+                      title={
+                        isAuto
+                          ? 'AUTO Mode Active — Click to switch to MANUAL'
+                          : 'MANUAL Mode Active — Click to switch to AUTO'
+                      }
+                    >
+                      <Zap className={`w-3.5 h-3.5 ${isAuto ? 'text-emerald-600 dark:text-emerald-400 animate-pulse' : 'text-gray-500 dark:text-slate-400'}`} />
+                      <span>{isAuto ? 'AUTO' : 'MANUAL'}</span>
+                    </button>
+                  </div>
                 </div>
 
                 {/* 2. Current Market Price & ATR Inset Card (Zero Overflow even on 5-digit BTC prices) */}
@@ -732,54 +759,66 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                     {isBull ? (
                       <>
                         <div>
-                          <div className="text-[9px] text-gray-500 dark:text-slate-400 uppercase">BUY 1 (NO TP)</div>
+                          <div className="text-[9px] text-gray-500 dark:text-slate-400 uppercase">BUY 1 (5B TP)</div>
                           <div className="text-xs font-extrabold text-emerald-600 dark:text-emerald-400 mt-0.5 tabular-nums truncate">
                             ${fmtPrice(sym.buy1Stop || sym.cmp + sym.brickSize, sym.tick)}
                           </div>
                         </div>
                         <div>
-                          <div className="text-[9px] text-gray-500 dark:text-slate-400 uppercase">BUY 2 (50%)</div>
+                          <div className="text-[9px] text-gray-500 dark:text-slate-400 uppercase">
+                            {isAuto ? 'BUY 2 (NO TP)' : 'BUY 2 (5B TP)'}
+                          </div>
                           <div className="text-xs font-extrabold text-blue-700 dark:text-cyan-400 mt-0.5 tabular-nums truncate">
                             ${fmtPrice(sym.buy2Limit || sym.cmp - sym.brickSize * 0.5, sym.tick)}
                           </div>
                         </div>
                         <div>
-                          <div className="text-[9px] text-rose-700 dark:text-rose-400/90 uppercase">REV SL</div>
+                          <div className="text-[9px] text-rose-700 dark:text-rose-400/90 uppercase">
+                            {isAuto ? `1R EXIT${sym.config.useSupertrend ? '+ST' : ''}` : 'REV SL (1R)'}
+                          </div>
                           <div className="text-xs font-extrabold text-rose-600 dark:text-rose-400 mt-0.5 tabular-nums truncate">
                             ${fmtPrice(sym.longRevExit || sym.cmp - sym.brickSize * 2, sym.tick)}
                           </div>
                         </div>
                         <div>
-                          <div className="text-[9px] text-gray-500 dark:text-slate-400 uppercase">BUY 2 TP (5B)</div>
+                          <div className="text-[9px] text-gray-500 dark:text-slate-400 uppercase">
+                            {isAuto ? 'BUY 1 TP (5B)' : 'L1/L2 TP (5B)'}
+                          </div>
                           <div className="text-xs font-extrabold text-amber-700 dark:text-amber-400 mt-0.5 tabular-nums truncate">
-                            ${fmtPrice(sym.longTp || (sym.buy2Limit || sym.cmp - sym.brickSize * 0.5) + sym.brickSize * 5, sym.tick)}
+                            ${fmtPrice(sym.longTp || (sym.buy1Stop || sym.cmp) + sym.brickSize * 5, sym.tick)}
                           </div>
                         </div>
                       </>
                     ) : (
                       <>
                         <div>
-                          <div className="text-[9px] text-gray-500 dark:text-slate-400 uppercase">SELL 1 (NO TP)</div>
+                          <div className="text-[9px] text-gray-500 dark:text-slate-400 uppercase">SELL 1 (5B TP)</div>
                           <div className="text-xs font-extrabold text-rose-600 dark:text-rose-400 mt-0.5 tabular-nums truncate">
                             ${fmtPrice(sym.sell1Stop || sym.cmp - sym.brickSize, sym.tick)}
                           </div>
                         </div>
                         <div>
-                          <div className="text-[9px] text-gray-500 dark:text-slate-400 uppercase">SELL 2 (50%)</div>
+                          <div className="text-[9px] text-gray-500 dark:text-slate-400 uppercase">
+                            {isAuto ? 'SELL 2 (NO TP)' : 'SELL 2 (5B TP)'}
+                          </div>
                           <div className="text-xs font-extrabold text-blue-700 dark:text-cyan-400 mt-0.5 tabular-nums truncate">
                             ${fmtPrice(sym.sell2Limit || sym.cmp + sym.brickSize * 0.5, sym.tick)}
                           </div>
                         </div>
                         <div>
-                          <div className="text-[9px] text-rose-700 dark:text-rose-400/90 uppercase">REV SL</div>
+                          <div className="text-[9px] text-rose-700 dark:text-rose-400/90 uppercase">
+                            {isAuto ? `1G EXIT${sym.config.useSupertrend ? '+ST' : ''}` : 'REV SL (1G)'}
+                          </div>
                           <div className="text-xs font-extrabold text-rose-600 dark:text-rose-400 mt-0.5 tabular-nums truncate">
                             ${fmtPrice(sym.shortRevExit || sym.cmp + sym.brickSize * 2, sym.tick)}
                           </div>
                         </div>
                         <div>
-                          <div className="text-[9px] text-gray-500 dark:text-slate-400 uppercase">SELL 2 TP (5B)</div>
+                          <div className="text-[9px] text-gray-500 dark:text-slate-400 uppercase">
+                            {isAuto ? 'SELL 1 TP (5B)' : 'L1/L2 TP (5B)'}
+                          </div>
                           <div className="text-xs font-extrabold text-amber-700 dark:text-amber-400 mt-0.5 tabular-nums truncate">
-                            ${fmtPrice(sym.shortTp || (sym.sell2Limit || sym.cmp + sym.brickSize * 0.5) - sym.brickSize * 5, sym.tick)}
+                            ${fmtPrice(sym.shortTp || (sym.sell1Stop || sym.cmp) - sym.brickSize * 5, sym.tick)}
                           </div>
                         </div>
                       </>

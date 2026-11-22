@@ -30,6 +30,8 @@ export interface FormingRenkoBrick {
   nextRedBrickPrice: number;
 }
 
+export type ExecutionCategory = 'AUTO' | 'MANUAL' | 'CHART';
+
 export interface InstrumentWaveState {
   waveId: string | null;
   state: WaveLifecycleState;
@@ -55,6 +57,7 @@ export interface InstrumentWaveState {
   brokerStopLevel?: number | null;
   brokerStopVerified?: boolean;
   initiationMode?: 'AUTO' | 'MANUAL' | 'CHART';
+  executionCategory?: ExecutionCategory;
   updatedAt: string;
 }
 
@@ -185,6 +188,12 @@ export interface ExecutionDiagnostics {
   lastReconciliationAt: string | null;
   lastExecutionAttemptAt: string | null;
   blockingCondition: string;
+  supertrendEnabled?: boolean;
+  supertrendValue?: number | null;
+  supertrendDirection?: 1 | -1 | null;
+  supertrendEntryAllowed?: boolean;
+  supertrendExitAllowed?: boolean;
+  supertrendGatePassed?: boolean;
 }
 
 export interface SymbolMarket {
@@ -217,6 +226,7 @@ export interface SymbolMarket {
   bricksHistory: RenkoBrick[];
   formingBrick?: FormingRenkoBrick;
   waveState?: InstrumentWaveState;
+  manualWaveState?: InstrumentWaveState;
   modeVersion?: number;
   lastConfirmedBrickTime?: string;
   finalExitPrice?: number;
@@ -256,8 +266,15 @@ export interface Position {
   direction: 'BUY' | 'SELL';
   lotIndex: 0 | 1;
   lotType: 'EDGE_STOP' | 'PULLBACK_50' | 'MANUAL_POSITION' | 'MANUAL_LIMIT';
-  origin?: 'AUTO' | 'MANUAL' | 'UNKNOWN';
-  ownershipCategory?: 'YOUTRA_AUTO' | 'YOUTRA_MANUAL' | 'CAPITAL_DIRECT_MANUAL' | 'UNVERIFIED_OWNERSHIP_RECONCILIATION_REQUIRED';
+  origin?: 'AUTO' | 'MANUAL' | 'CHART' | 'UNKNOWN';
+  executionCategory?: ExecutionCategory;
+  ownershipCategory?:
+    | 'YOUTRA_AUTO'
+    | 'YOUTRA_MANUAL'
+    | 'YOUTRA_CHART'
+    | 'CAPITAL_DIRECT_CHART'
+    | 'CAPITAL_DIRECT_MANUAL'
+    | 'UNVERIFIED_OWNERSHIP_RECONCILIATION_REQUIRED';
   provenance?: 'LIVE_CAPITAL_API' | 'SIMULATED_LOCAL' | 'LEGACY_UNVERIFIED';
   lifecycleState?: string;
   intendedSize?: number;
@@ -300,7 +317,9 @@ export interface ExternalManualPosition {
   unrealizedPnl: number;
   quantifiableRiskUsd: number | null;
   openTime: string;
-  origin: 'MANUAL';
+  origin: 'CHART' | 'MANUAL';
+  executionCategory?: 'CHART';
+  ownershipCategory?: 'CAPITAL_DIRECT_CHART' | 'CAPITAL_DIRECT_MANUAL';
   externalInstrument: true;
 }
 

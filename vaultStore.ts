@@ -259,7 +259,9 @@ export interface CustomInstrumentMetadata {
 export interface DurableTradingStateRecord {
   version: number;
   waveStates: Record<string, any>;
+  manualWaveStates?: Record<string, any>;
   autoDealRegistry: Record<string, DurableAutoDealEntry>;
+  manualStrategyDealRegistry?: Record<string, DurableAutoDealEntry>;
   consumedSignalKeys: Record<string, string>;
   firstCrossoverWaitSignalKey: Record<string, string>;
   completedWaveDir: Record<string, 'BUY' | 'SELL' | null>;

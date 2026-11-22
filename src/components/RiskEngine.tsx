@@ -375,24 +375,31 @@ export const RiskEngine: React.FC<RiskEngineProps> = ({ symbols, portfolios, por
             </div>
           </div>
 
-          {/* Direct 2-Lot Live Execution Buttons */}
-          <div className="grid grid-cols-2 gap-3 pt-2">
-            <button
-              type="button"
-              disabled={deploying}
-              onClick={() => handleDirectExecute('BUY')}
-              className="py-3 px-4 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-500 hover:from-emerald-500 hover:to-teal-400 text-white font-mono text-xs font-extrabold shadow-sm dark:shadow-lg dark:shadow-emerald-950/50 transition"
-            >
-              BUY / LONG 2-LOT
-            </button>
-            <button
-              type="button"
-              disabled={deploying}
-              onClick={() => handleDirectExecute('SELL')}
-              className="py-3 px-4 rounded-xl bg-gradient-to-r from-rose-600 to-pink-600 hover:from-rose-500 hover:to-pink-500 text-white font-mono text-xs font-extrabold shadow-sm dark:shadow-lg dark:shadow-rose-950/50 transition"
-            >
-              SELL / SHORT 2-LOT
-            </button>
+          {/* Direct 2-Lot Live Execution Buttons (MANUAL Mode Only — Mutually Exclusive with AUTO) */}
+          <div className="space-y-2 pt-2">
+            {activeSym?.config.autoMode && (
+              <div className="px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-500/40 text-[11px] font-mono text-amber-800 dark:text-amber-300">
+                AUTO mode is active on <strong>{epic}</strong>. Switch {epic} to MANUAL mode to deploy manual 2-lot strategy packages (CHART trading remains active at all times).
+              </div>
+            )}
+            <div className="grid grid-cols-2 gap-3">
+              <button
+                type="button"
+                disabled={deploying || Boolean(activeSym?.config.autoMode)}
+                onClick={() => handleDirectExecute('BUY')}
+                className="py-3 px-4 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-500 hover:from-emerald-500 hover:to-teal-400 disabled:opacity-45 disabled:cursor-not-allowed text-white font-mono text-xs font-extrabold shadow-sm dark:shadow-lg dark:shadow-emerald-950/50 transition"
+              >
+                BUY / LONG 2-LOT
+              </button>
+              <button
+                type="button"
+                disabled={deploying || Boolean(activeSym?.config.autoMode)}
+                onClick={() => handleDirectExecute('SELL')}
+                className="py-3 px-4 rounded-xl bg-gradient-to-r from-rose-600 to-pink-600 hover:from-rose-500 hover:to-pink-500 disabled:opacity-45 disabled:cursor-not-allowed text-white font-mono text-xs font-extrabold shadow-sm dark:shadow-lg dark:shadow-rose-950/50 transition"
+              >
+                SELL / SHORT 2-LOT
+              </button>
+            </div>
           </div>
         </div>
 

@@ -770,9 +770,13 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
   );
 
   const autoOpenPos = symOpenPos.filter(p => p.origin === 'AUTO');
-  const manualOpenPos = symOpenPos.filter(p => p.origin === 'MANUAL' || p.origin === 'UNKNOWN');
+  const manualOpenPos = symOpenPos.filter(
+    p => p.origin === 'MANUAL' || p.origin === 'CHART' || p.origin === 'UNKNOWN'
+  );
   const autoPendingOrders = symPendingOrders.filter(p => p.origin === 'AUTO');
-  const manualPendingOrders = symPendingOrders.filter(p => p.origin === 'MANUAL' || p.origin === 'UNKNOWN');
+  const manualPendingOrders = symPendingOrders.filter(
+    p => p.origin === 'MANUAL' || p.origin === 'CHART' || p.origin === 'UNKNOWN'
+  );
 
   const symUnrealizedPnl = symOpenPos.reduce((acc, p) => acc + (p.unrealizedPnl || 0), 0);
 
@@ -792,12 +796,12 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
     activeSymbol.buy2Limit > 0
       ? activeSymbol.buy2Limit
       : Number((displayBuy1 - 0.5 * bs).toFixed(4));
-  const displayLongTp =
-    waveState?.direction === 'BUY' && (waveState.leg2TargetTp || waveState.leg1TargetTp)
-      ? (waveState.leg2TargetTp || waveState.leg1TargetTp)
+  const displayLongTp: number =
+    waveState?.direction === 'BUY' && (waveState.leg1TargetTp || waveState.leg2TargetTp)
+      ? (waveState.leg1TargetTp || waveState.leg2TargetTp || 0)
       : activeSymbol.longTp > 0
       ? activeSymbol.longTp
-      : Number((displayBuy2 + 5 * bs).toFixed(4));
+      : Number((displayBuy1 + 5 * bs).toFixed(4));
 
   const displaySell1 =
     activeSymbol.sell1Stop > 0
@@ -807,12 +811,12 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
     activeSymbol.sell2Limit > 0
       ? activeSymbol.sell2Limit
       : Number((displaySell1 + 0.5 * bs).toFixed(4));
-  const displayShortTp =
-    waveState?.direction === 'SELL' && (waveState.leg2TargetTp || waveState.leg1TargetTp)
-      ? (waveState.leg2TargetTp || waveState.leg1TargetTp)
+  const displayShortTp: number =
+    waveState?.direction === 'SELL' && (waveState.leg1TargetTp || waveState.leg2TargetTp)
+      ? (waveState.leg1TargetTp || waveState.leg2TargetTp || 0)
       : activeSymbol.shortTp > 0
       ? activeSymbol.shortTp
-      : Number((displaySell2 - 5 * bs).toFixed(4));
+      : Number((displaySell1 - 5 * bs).toFixed(4));
 
   const activeRevStopLoss =
     activeDirection === 'BUY'
@@ -870,7 +874,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
   if (activeSymbol.cmp > 0) allPrices.push(activeSymbol.cmp);
   symPositions.forEach(p => {
     if (p.entryPrice > 0) allPrices.push(p.entryPrice);
-    if (p.origin === 'MANUAL') {
+    if (p.origin === 'MANUAL' || p.origin === 'CHART') {
       if (p.sl > 0) {
         allPrices.push(p.sl);
       }
@@ -4993,38 +4997,50 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                       {isBullTrend ? (
                         <>
                           <div className="bg-white dark:bg-[#050608] px-2 py-1.5 rounded border border-gray-200 dark:border-[#1f242d] flex items-center justify-between gap-1">
-                            <span className="text-gray-600 dark:text-slate-300 whitespace-nowrap">BUY 1 (NO TP):</span>
+                            <span className="text-gray-600 dark:text-slate-300 whitespace-nowrap">BUY 1 (5B TP):</span>
                             <strong className="text-emerald-600 dark:text-emerald-400 whitespace-nowrap">${fmtPrice(displayBuy1, activeSymbol.tick)}</strong>
                           </div>
                           <div className="bg-white dark:bg-[#050608] px-2 py-1.5 rounded border border-gray-200 dark:border-[#1f242d] flex items-center justify-between gap-1">
-                            <span className="text-gray-600 dark:text-slate-300 whitespace-nowrap">BUY 2 (50%):</span>
+                            <span className="text-gray-600 dark:text-slate-300 whitespace-nowrap">
+                              {isAuto ? 'BUY 2 (NO TP):' : 'BUY 2 (5B TP):'}
+                            </span>
                             <strong className="text-blue-700 dark:text-cyan-300 whitespace-nowrap">${fmtPrice(displayBuy2, activeSymbol.tick)}</strong>
                           </div>
                           <div className="bg-white dark:bg-[#050608] px-2 py-1.5 rounded border border-gray-200 dark:border-[#1f242d] flex items-center justify-between gap-1">
-                            <span className="text-rose-700 dark:text-rose-300 whitespace-nowrap">REV SL:</span>
+                            <span className="text-rose-700 dark:text-rose-300 whitespace-nowrap">
+                              {isAuto ? `1R EXIT${activeSymbol.config.useSupertrend ? '+ST' : ''}:` : 'REV SL (1R):'}
+                            </span>
                             <strong className="text-rose-600 dark:text-rose-400 whitespace-nowrap">${fmtPrice(activeRevStopLoss, activeSymbol.tick)}</strong>
                           </div>
                           <div className="bg-white dark:bg-[#050608] px-2 py-1.5 rounded border border-gray-200 dark:border-[#1f242d] flex items-center justify-between gap-1">
-                            <span className="text-gray-600 dark:text-slate-300 whitespace-nowrap">BUY 2 TP (5B):</span>
+                            <span className="text-gray-600 dark:text-slate-300 whitespace-nowrap">
+                              {isAuto ? 'BUY 1 TP (5B):' : 'L1/L2 TP (5B):'}
+                            </span>
                             <strong className="text-amber-700 dark:text-amber-300 whitespace-nowrap">${fmtPrice(displayLongTp, activeSymbol.tick)}</strong>
                           </div>
                         </>
                       ) : (
                         <>
                           <div className="bg-white dark:bg-[#050608] px-2 py-1.5 rounded border border-gray-200 dark:border-[#1f242d] flex items-center justify-between gap-1">
-                            <span className="text-gray-600 dark:text-slate-300 whitespace-nowrap">SELL 1 (NO TP):</span>
+                            <span className="text-gray-600 dark:text-slate-300 whitespace-nowrap">SELL 1 (5B TP):</span>
                             <strong className="text-rose-600 dark:text-rose-400 whitespace-nowrap">${fmtPrice(displaySell1, activeSymbol.tick)}</strong>
                           </div>
                           <div className="bg-white dark:bg-[#050608] px-2 py-1.5 rounded border border-gray-200 dark:border-[#1f242d] flex items-center justify-between gap-1">
-                            <span className="text-gray-600 dark:text-slate-300 whitespace-nowrap">SELL 2 (50%):</span>
+                            <span className="text-gray-600 dark:text-slate-300 whitespace-nowrap">
+                              {isAuto ? 'SELL 2 (NO TP):' : 'SELL 2 (5B TP):'}
+                            </span>
                             <strong className="text-blue-700 dark:text-cyan-300 whitespace-nowrap">${fmtPrice(displaySell2, activeSymbol.tick)}</strong>
                           </div>
                           <div className="bg-white dark:bg-[#050608] px-2 py-1.5 rounded border border-gray-200 dark:border-[#1f242d] flex items-center justify-between gap-1">
-                            <span className="text-rose-700 dark:text-rose-300 whitespace-nowrap">REV SL:</span>
+                            <span className="text-rose-700 dark:text-rose-300 whitespace-nowrap">
+                              {isAuto ? `1G EXIT${activeSymbol.config.useSupertrend ? '+ST' : ''}:` : 'REV SL (1G):'}
+                            </span>
                             <strong className="text-rose-600 dark:text-rose-400 whitespace-nowrap">${fmtPrice(activeRevStopLoss, activeSymbol.tick)}</strong>
                           </div>
                           <div className="bg-white dark:bg-[#050608] px-2 py-1.5 rounded border border-gray-200 dark:border-[#1f242d] flex items-center justify-between gap-1">
-                            <span className="text-gray-600 dark:text-slate-300 whitespace-nowrap">SELL 2 TP (5B):</span>
+                            <span className="text-gray-600 dark:text-slate-300 whitespace-nowrap">
+                              {isAuto ? 'SELL 1 TP (5B):' : 'L1/L2 TP (5B):'}
+                            </span>
                             <strong className="text-amber-700 dark:text-amber-300 whitespace-nowrap">${fmtPrice(displayShortTp, activeSymbol.tick)}</strong>
                           </div>
                         </>
@@ -5335,6 +5351,77 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                             First crossover only (Wait fresh reversal)
                           </option>
                         </select>
+                      </div>
+
+                      {/* AUTO Supertrend Filter Controls (ATR Length 1, Factor 2.1 default) */}
+                      <div className="pt-2 border-t border-gray-200 dark:border-[#1f242d] space-y-2">
+                        <div className="flex items-center justify-between">
+                          <div>
+                            <div className="text-[10.5px] font-bold text-gray-900 dark:text-white">
+                              AUTO Supertrend Filter
+                            </div>
+                            <div className="text-[9.5px] text-gray-500 dark:text-slate-400">
+                              Applies to AUTO mode only (ignored in MANUAL)
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onUpdateSymbolConfig(activeSymbol.epic, {
+                                useSupertrend: !activeSymbol.config.useSupertrend,
+                                stAtrLen: activeSymbol.config.stAtrLen || 1,
+                                stFactor: activeSymbol.config.stFactor || 2.1,
+                              })
+                            }
+                            className={`px-2.5 py-1 rounded-lg text-[10.5px] font-mono font-bold border transition ${
+                              activeSymbol.config.useSupertrend
+                                ? 'bg-cyan-50 dark:bg-cyan-500/20 text-cyan-700 dark:text-cyan-300 border-cyan-300 dark:border-cyan-500/50'
+                                : 'bg-gray-100 dark:bg-[#12161f] text-gray-600 dark:text-slate-400 border-gray-300 dark:border-[#2a3140]'
+                            }`}
+                          >
+                            {activeSymbol.config.useSupertrend ? 'ENABLED' : 'DISABLED'}
+                          </button>
+                        </div>
+
+                        {activeSymbol.config.useSupertrend && (
+                          <div className="grid grid-cols-2 gap-2">
+                            <div>
+                              <label className="block text-[10px] text-gray-600 dark:text-slate-300 mb-0.5">
+                                ST ATR Length
+                              </label>
+                              <input
+                                type="number"
+                                min={1}
+                                max={50}
+                                value={activeSymbol.config.stAtrLen ?? 1}
+                                onChange={e =>
+                                  onUpdateSymbolConfig(activeSymbol.epic, {
+                                    stAtrLen: Math.max(1, parseInt(e.target.value, 10) || 1),
+                                  })
+                                }
+                                className="w-full bg-gray-50 dark:bg-[#050608] border border-gray-300 dark:border-[#2a3140] rounded px-2 py-1 text-gray-900 dark:text-white font-bold text-xs"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[10px] text-gray-600 dark:text-slate-300 mb-0.5">
+                                ST Factor
+                              </label>
+                              <input
+                                type="number"
+                                step="0.1"
+                                min={0.1}
+                                max={20}
+                                value={activeSymbol.config.stFactor ?? 2.1}
+                                onChange={e =>
+                                  onUpdateSymbolConfig(activeSymbol.epic, {
+                                    stFactor: Math.max(0.1, parseFloat(e.target.value) || 2.1),
+                                  })
+                                }
+                                className="w-full bg-gray-50 dark:bg-[#050608] border border-gray-300 dark:border-[#2a3140] rounded px-2 py-1 text-gray-900 dark:text-white font-bold text-xs"
+                              />
+                            </div>
+                          </div>
+                        )}
                       </div>
                     </div>
                   )}

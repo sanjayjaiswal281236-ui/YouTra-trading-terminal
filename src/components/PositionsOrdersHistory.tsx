@@ -332,11 +332,14 @@ export const PositionsOrdersHistory: React.FC<PositionsOrdersHistoryProps> = ({
                         pos.ownershipCategory === 'UNVERIFIED_OWNERSHIP_RECONCILIATION_REQUIRED';
                       const originLabel = isUnverifiedOrigin
                         ? 'UNVERIFIED OWNERSHIP — RECONCILIATION REQUIRED'
-                        : pos.ownershipCategory === 'CAPITAL_DIRECT_MANUAL'
-                        ? 'DIRECT BROKER MANUAL'
-                        : pos.origin === 'AUTO'
-                        ? 'AUTO'
-                        : 'YOUTRA MANUAL';
+                        : pos.ownershipCategory === 'CAPITAL_DIRECT_CHART' ||
+                          pos.ownershipCategory === 'CAPITAL_DIRECT_MANUAL'
+                        ? 'BROKER TERMINAL (CHART)'
+                        : pos.origin === 'CHART' || pos.executionCategory === 'CHART' || pos.ownershipCategory === 'YOUTRA_CHART'
+                        ? 'CHART TRADE'
+                        : pos.origin === 'AUTO' || pos.executionCategory === 'AUTO'
+                        ? 'AUTO STRATEGY'
+                        : 'MANUAL STRATEGY';
                       const stopVerified = Boolean(pos.brokerStopVerified || (pos.brokerStopLevel && pos.brokerStopLevel > 0));
                       return (
                         <tr key={pos.id} className="hover:bg-emerald-500/5 transition-colors">
@@ -363,8 +366,10 @@ export const PositionsOrdersHistory: React.FC<PositionsOrdersHistoryProps> = ({
                                 className={`px-1.5 py-0.5 rounded text-[9px] font-bold border ${
                                   isUnverifiedOrigin
                                     ? 'bg-rose-500/20 text-rose-300 border-rose-500/45'
-                                    : originLabel === 'AUTO'
+                                    : originLabel === 'AUTO STRATEGY'
                                     ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/35'
+                                    : originLabel === 'MANUAL STRATEGY'
+                                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
                                     : 'bg-amber-500/15 text-amber-300 border-amber-500/35'
                                 }`}
                               >
@@ -472,7 +477,7 @@ export const PositionsOrdersHistory: React.FC<PositionsOrdersHistoryProps> = ({
                           </td>
                           <td className="py-2.5 px-4">
                             <span className="px-2 py-0.5 rounded text-[10px] font-extrabold bg-amber-500/15 text-amber-300 border border-amber-500/35">
-                              MANUAL · UNTOUCHED
+                              CHART / EXTERNAL · UNTOUCHED
                             </span>
                           </td>
                           <td className="py-2.5 px-4 text-right tabular-nums text-cyan-400 font-bold">
@@ -556,6 +561,15 @@ export const PositionsOrdersHistory: React.FC<PositionsOrdersHistoryProps> = ({
                       const sym = symbols[ord.epic];
                       const livePx = sym?.cmp || ord.currentPrice;
                       const dist = Math.abs(ord.entryPrice - livePx);
+                      const ordOriginLabel =
+                        ord.ownershipCategory === 'CAPITAL_DIRECT_CHART' ||
+                        ord.ownershipCategory === 'CAPITAL_DIRECT_MANUAL'
+                          ? 'BROKER TERMINAL (CHART)'
+                          : ord.origin === 'CHART' || ord.executionCategory === 'CHART' || ord.ownershipCategory === 'YOUTRA_CHART'
+                          ? 'CHART TRADE'
+                          : ord.origin === 'AUTO' || ord.executionCategory === 'AUTO'
+                          ? 'AUTO STRATEGY'
+                          : 'MANUAL STRATEGY';
                       return (
                         <tr key={ord.id} className="hover:bg-cyan-500/5 transition-colors">
                           <td className="py-3 px-4 font-bold">
@@ -577,6 +591,17 @@ export const PositionsOrdersHistory: React.FC<PositionsOrdersHistoryProps> = ({
                                 <span>{ord.epic}</span>
                                 <ArrowUpRight className="w-3 h-3 opacity-60" />
                               </button>
+                              <span
+                                className={`px-1.5 py-0.5 rounded text-[9px] font-bold border ${
+                                  ordOriginLabel === 'AUTO STRATEGY'
+                                    ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/35'
+                                    : ordOriginLabel === 'MANUAL STRATEGY'
+                                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
+                                    : 'bg-amber-500/15 text-amber-300 border-amber-500/35'
+                                }`}
+                              >
+                                {ordOriginLabel}
+                              </span>
                             </div>
                           </td>
                           <td className="py-3 px-4">
