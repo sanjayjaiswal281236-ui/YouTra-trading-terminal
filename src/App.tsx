@@ -6,6 +6,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { ThemeProvider, NavTabId } from './context/ThemeContext';
 import { Header } from './components/Header';
+import { Sidebar } from './components/Sidebar';
 import { OverviewDashboard } from './components/OverviewDashboard';
 import { RenkoMonitor } from './components/RenkoMonitor';
 import { PositionsOrdersHistory } from './components/PositionsOrdersHistory';
@@ -66,6 +67,7 @@ function TerminalWorkspace({
   const [selectedEpic, setSelectedEpicState] = useState<SymbolEpic>('XAUUSD');
   const [showPanicModal, setShowPanicModal] = useState<boolean>(false);
   const [showNativeInstallerModal, setShowNativeInstallerModal] = useState<boolean>(false);
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState<boolean>(false);
   const initialSyncDone = useRef<boolean>(false);
 
   const validTabs: NavTabId[] = [
@@ -332,13 +334,7 @@ function TerminalWorkspace({
     activeTab === 'terminal' || activeTab === 'overview' || activeTab === 'instruments';
 
   return (
-    <div
-      className={
-        isChartWorkspace
-          ? 'h-terminal-viewport flex flex-col overflow-hidden theme-canvas'
-          : 'min-h-terminal-viewport flex flex-col theme-canvas overflow-x-hidden'
-      }
-    >
+    <div className="h-terminal-viewport flex flex-col overflow-hidden theme-canvas">
       <Header
         running={running}
         globalPaused={globalPaused}
@@ -362,15 +358,31 @@ function TerminalWorkspace({
         connectionDegraded={connectionDegraded}
         onOpenNativeApps={() => setShowNativeInstallerModal(true)}
         onLockSession={onLockSession}
+        onOpenMobileMenu={() => setMobileSidebarOpen(true)}
       />
 
-      <main
-        className={
-          isChartWorkspace
-            ? 'flex-1 min-h-0 w-full max-w-none px-1 py-0.5 flex flex-col overflow-hidden'
-            : 'flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-6'
-        }
-      >
+      <div className="flex-1 min-h-0 flex overflow-hidden">
+        <Sidebar
+          activeTab={activeTab}
+          setActiveTab={setActiveTab}
+          positionsCount={positions.length}
+          portfoliosCount={portfolios.length}
+          emergencyStop={emergencyStop}
+          onPanicStop={handlePanicStop}
+          onResumeEmergency={handleResumeEmergency}
+          onOpenNativeApps={() => setShowNativeInstallerModal(true)}
+          onLockSession={onLockSession}
+          mobileOpen={mobileSidebarOpen}
+          onCloseMobile={() => setMobileSidebarOpen(false)}
+        />
+
+        <main
+          className={
+            isChartWorkspace
+              ? 'flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden p-1.5'
+              : 'flex-1 min-w-0 min-h-0 overflow-y-auto px-4 sm:px-6 lg:px-8 py-4 sm:py-6'
+          }
+        >
         {isChartWorkspace && (
           <RenkoMonitor
             symbols={symbols}
@@ -433,44 +445,45 @@ function TerminalWorkspace({
         )}
 
         {activeTab === 'settings' && <SettingsPanel />}
-      </main>
+        </main>
+      </div>
 
       {showPanicModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm">
-          <div className="bg-[#0b101b] border border-rose-500/50 rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4">
-            <div className="flex items-center gap-3 text-rose-400">
-              <div className="w-10 h-10 rounded-full bg-rose-500/20 flex items-center justify-center shrink-0">
-                <AlertOctagon className="w-6 h-6 text-rose-500" />
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 dark:bg-black/80 backdrop-blur-sm">
+          <div className="bg-white dark:bg-[#0b0d11] border border-rose-300 dark:border-rose-500/50 rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4">
+            <div className="flex items-center gap-3 text-rose-600 dark:text-rose-400">
+              <div className="w-10 h-10 rounded-full bg-rose-100 dark:bg-rose-500/20 flex items-center justify-center shrink-0">
+                <AlertOctagon className="w-6 h-6 text-rose-600 dark:text-rose-500" />
               </div>
               <div>
-                <h3 className="text-sm font-bold text-white">Trigger Emergency Kill Switch?</h3>
-                <p className="text-xs text-slate-400">Immediate liquidation across all live portfolios</p>
+                <h3 className="text-sm font-bold text-gray-900 dark:text-white">Trigger Emergency Kill Switch?</h3>
+                <p className="text-xs text-gray-500 dark:text-slate-400">Immediate liquidation across all live portfolios</p>
               </div>
             </div>
 
-            <p className="text-xs text-slate-300 leading-relaxed">Activating the Kill Switch will:</p>
-            <ul className="text-xs text-slate-400 list-disc list-inside space-y-1">
+            <p className="text-xs text-gray-700 dark:text-slate-300 leading-relaxed">Activating the Kill Switch will:</p>
+            <ul className="text-xs text-gray-600 dark:text-slate-400 list-disc list-inside space-y-1">
               <li>
-                Close all <strong className="text-rose-400">{positions.length} active 2-Lot deals</strong> at current market prices
+                Close all <strong className="text-rose-600 dark:text-rose-400">{positions.length} active 2-Lot deals</strong> at current market prices
               </li>
               <li>Cancel armed Breakout Stop and 50% Pullback Limit triggers</li>
               <li>
-                Activate the <code className="text-white bg-slate-800 px-1 rounded">STOP</code> lock, halting new entries
+                Activate the <code className="text-gray-900 dark:text-white bg-gray-100 dark:bg-slate-800 px-1 rounded">STOP</code> lock, halting new entries
               </li>
             </ul>
 
-            <div className="flex justify-end gap-3 pt-3 border-t border-slate-800">
+            <div className="flex justify-end gap-3 pt-3 border-t border-gray-200 dark:border-[#1f242d]">
               <button
                 type="button"
                 onClick={() => setShowPanicModal(false)}
-                className="px-3.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-medium"
+                className="px-3.5 py-1.5 rounded-lg bg-gray-100 hover:bg-gray-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-gray-700 dark:text-slate-300 text-xs font-medium"
               >
                 Cancel
               </button>
               <button
                 type="button"
                 onClick={confirmPanicStop}
-                className="px-4 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold shadow-md shadow-rose-950/50"
+                className="px-4 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold shadow-sm dark:shadow-md dark:shadow-rose-950/50"
               >
                 Confirm Emergency Halt
               </button>
@@ -556,14 +569,14 @@ function TerminalAuthGate() {
 
   if (!authChecked) {
     return (
-      <div className="min-h-screen bg-[#04070e] text-slate-300 flex flex-col items-center justify-center p-4 gap-3">
+      <div className="min-h-screen bg-white dark:bg-[#000000] text-gray-700 dark:text-slate-300 flex flex-col items-center justify-center p-4 gap-3">
         <img
           src="/app-icon.jpg"
           alt="Youtra Multi Portfolio Bot"
           className="w-12 h-12 rounded-xl border border-emerald-500/40 object-cover shadow-lg"
         />
-        <div className="text-sm font-extrabold text-white tracking-tight">Youtra Multi Portfolio Bot</div>
-        <div className="text-xs text-slate-400">Loading workspace &amp; checking security status...</div>
+        <div className="text-sm font-extrabold text-gray-900 dark:text-white tracking-tight">Youtra Multi Portfolio Bot</div>
+        <div className="text-xs text-gray-500 dark:text-slate-400">Loading workspace &amp; checking security status...</div>
       </div>
     );
   }

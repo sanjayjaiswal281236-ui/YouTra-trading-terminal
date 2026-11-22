@@ -116,28 +116,28 @@ function describeHostingStage(stage: SetupStatusPayload['hostingEnvironment']['s
 function ApiKeyHelpGuide() {
   const [open, setOpen] = useState(false);
   return (
-    <div className="rounded-xl bg-[#070b14] border border-slate-800/90">
+    <div className="rounded-xl bg-gray-50 dark:bg-[#050608] border border-gray-200 dark:border-[#1f242d]">
       <button
         type="button"
         onClick={() => setOpen(!open)}
-        className="w-full px-3.5 py-2.5 flex items-center justify-between text-left text-xs font-semibold text-cyan-300 hover:text-cyan-200 transition"
+        className="w-full px-3.5 py-2.5 flex items-center justify-between text-left text-xs font-semibold text-blue-700 hover:text-blue-800 dark:text-cyan-300 dark:hover:text-cyan-200 transition"
       >
         <span className="flex items-center gap-2">
-          <HelpCircle className="w-4 h-4 text-cyan-400 shrink-0" />
+          <HelpCircle className="w-4 h-4 text-blue-600 dark:text-cyan-400 shrink-0" />
           <span>Where do I find my Capital.com API key?</span>
         </span>
         {open ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
       </button>
       {open && (
-        <div className="px-3.5 pb-3.5 pt-1 text-xs text-slate-300 space-y-2 border-t border-slate-800/70">
+        <div className="px-3.5 pb-3.5 pt-1 text-xs text-gray-700 dark:text-slate-300 space-y-2 border-t border-gray-200 dark:border-[#1f242d]">
           <ol className="list-decimal list-inside space-y-1.5 leading-relaxed">
             <li>Log in to your Capital.com account in your browser or mobile app.</li>
             <li>
-              Go to <strong className="text-white">Settings</strong> and select{' '}
-              <strong className="text-white">API integrations</strong>.
+              Go to <strong className="text-gray-900 dark:text-white">Settings</strong> and select{' '}
+              <strong className="text-gray-900 dark:text-white">API integrations</strong>.
             </li>
             <li>
-              Click <strong className="text-white">Generate new key</strong>, give it a clear label such as{' '}
+              Click <strong className="text-gray-900 dark:text-white">Generate new key</strong>, give it a clear label such as{' '}
               <em>Youtra Multi Portfolio Bot</em>, and copy the key shown on screen.
             </li>
             <li>
@@ -145,7 +145,7 @@ function ApiKeyHelpGuide() {
               automatically once signed in.
             </li>
           </ol>
-          <p className="text-[11px] text-slate-400">
+          <p className="text-[11px] text-gray-500 dark:text-slate-400">
             Your login details and API key are encrypted with your Secret Manager key and saved in Firestore — never
             stored on container disk or sent back to your browser.
           </p>
@@ -193,20 +193,20 @@ function ReadinessChecklistPanel({ setupStatus }: { setupStatus: SetupStatusPayl
   ];
 
   return (
-    <div className="rounded-xl bg-[#070b14] border border-slate-800/90 divide-y divide-slate-800/80">
+    <div className="rounded-xl bg-gray-50 dark:bg-[#050608] border border-gray-200 dark:border-[#1f242d] divide-y divide-gray-200 dark:divide-[#1f242d]">
       {items.map(item => (
         <div key={item.label} className="px-4 py-3 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 text-xs font-semibold text-slate-200">
+          <div className="flex items-center gap-2.5 text-xs font-semibold text-gray-800 dark:text-slate-200">
             {item.ok ? (
-              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
             ) : (
-              <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
+              <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
             )}
             <span>{item.label}</span>
           </div>
           <span
             className={`text-xs font-bold tracking-wide ${
-              item.ok ? 'text-emerald-400' : 'text-amber-300'
+              item.ok ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-300'
             }`}
           >
             {item.stateText}
@@ -250,52 +250,52 @@ export const FailClosedStorageScreen: React.FC<FailClosedStorageScreenProps> = (
   if (isPreview) {
     nextStepTitle = 'Current Step: Publish Your Production App';
     nextStepInstruction = (
-      <p className="text-slate-200 leading-relaxed">
-        Click <strong className="text-white">Publish</strong> in the top-right corner of Google AI Studio to deploy
+      <p className="text-gray-700 dark:text-slate-200 leading-relaxed">
+        Click <strong className="text-gray-900 dark:text-white">Publish</strong> in the top-right corner of Google AI Studio to deploy
         your production app, then open the published production URL (never enter Capital.com details in preview).
       </p>
     );
   } else if (!keyOk) {
     nextStepTitle = 'Current Step: Connect Your 256-Bit Secret Manager Key';
     nextStepInstruction = (
-      <div className="space-y-2 text-slate-200 leading-relaxed">
+      <div className="space-y-2 text-gray-700 dark:text-slate-200 leading-relaxed">
         <p>
-          Your Cloud Run service (<code className="text-cyan-300">{cloudRunProject}</code>) does not yet have a 256-bit
-          AES-GCM key (<code className="text-emerald-300">TERMINAL_ENCRYPTION_KEY</code> or{' '}
-          <code className="text-emerald-300">SECRET_MANAGER_SECRET_NAME</code>). Create{' '}
-          <code className="text-emerald-300">terminal-encryption-key</code> in Google Secret Manager (using{' '}
-          <code className="text-emerald-300">openssl rand -hex 32</code>) in a project where you have Secret Manager
-          access, grant <strong className="text-slate-100">Secret Manager Secret Accessor</strong> to{' '}
-          <code className="text-cyan-300">{runtimeSa}</code>, and attach it to Cloud Run.
+          Your Cloud Run service (<code className="text-blue-700 dark:text-cyan-300">{cloudRunProject}</code>) does not yet have a 256-bit
+          AES-GCM key (<code className="text-emerald-700 dark:text-emerald-300">TERMINAL_ENCRYPTION_KEY</code> or{' '}
+          <code className="text-emerald-700 dark:text-emerald-300">SECRET_MANAGER_SECRET_NAME</code>). Create{' '}
+          <code className="text-emerald-700 dark:text-emerald-300">terminal-encryption-key</code> in Google Secret Manager (using{' '}
+          <code className="text-emerald-700 dark:text-emerald-300">openssl rand -hex 32</code>) in a project where you have Secret Manager
+          access, grant <strong className="text-gray-900 dark:text-slate-100">Secret Manager Secret Accessor</strong> to{' '}
+          <code className="text-blue-700 dark:text-cyan-300">{runtimeSa}</code>, and attach it to Cloud Run.
         </p>
       </div>
     );
   } else if (!fsOk) {
     nextStepTitle = 'Current Step: Grant Firestore Database Access';
     nextStepInstruction = (
-      <p className="text-slate-200 leading-relaxed">
-        In Google Cloud Console → <strong className="text-white">IAM &amp; Admin → IAM</strong> for Firebase project{' '}
-        <code className="text-cyan-300">{firebaseProject}</code>, click <strong className="text-white">Grant Access</strong>,
-        paste <code className="text-cyan-300">{runtimeSa}</code>, and assign the{' '}
-        <strong className="text-white">Cloud Datastore User</strong> role.
+      <p className="text-gray-700 dark:text-slate-200 leading-relaxed">
+        In Google Cloud Console → <strong className="text-gray-900 dark:text-white">IAM &amp; Admin → IAM</strong> for Firebase project{' '}
+        <code className="text-blue-700 dark:text-cyan-300">{firebaseProject}</code>, click <strong className="text-gray-900 dark:text-white">Grant Access</strong>,
+        paste <code className="text-blue-700 dark:text-cyan-300">{runtimeSa}</code>, and assign the{' '}
+        <strong className="text-gray-900 dark:text-white">Cloud Datastore User</strong> role.
       </p>
     );
   }
 
   return (
-    <div className="min-h-screen bg-[#04070e] text-slate-100 flex items-center justify-center p-4 sm:p-6">
-      <div className="w-full max-w-xl rounded-2xl bg-[#0b101b] border border-amber-500/40 p-6 sm:p-8 shadow-2xl space-y-5">
+    <div className="min-h-screen bg-gray-50 dark:bg-[#000000] text-gray-900 dark:text-slate-100 flex items-center justify-center p-4 sm:p-6">
+      <div className="w-full max-w-xl rounded-2xl bg-white dark:bg-[#0b0d11] border border-amber-300 dark:border-amber-500/40 p-6 sm:p-8 shadow-xl dark:shadow-2xl space-y-5">
         <div className="flex items-start gap-3.5">
           <img
             src="/app-icon.jpg"
             alt="Youtra Multi Portfolio Bot"
-            className="w-12 h-12 rounded-xl border border-amber-500/40 object-cover shrink-0"
+            className="w-12 h-12 rounded-xl border border-amber-300 dark:border-amber-500/40 object-cover shrink-0"
           />
           <div>
-            <h1 className="text-lg font-extrabold text-white tracking-tight">
+            <h1 className="text-lg font-extrabold text-gray-900 dark:text-white tracking-tight">
               Youtra Multi Portfolio Bot · Security Readiness
             </h1>
-            <p className="text-xs text-slate-300 mt-1 leading-relaxed">
+            <p className="text-xs text-gray-600 dark:text-slate-300 mt-1 leading-relaxed">
               Your terminal stays safely locked until your cloud security checks are ready — you will not be asked for
               your Capital.com login before then.
             </p>
@@ -305,20 +305,20 @@ export const FailClosedStorageScreen: React.FC<FailClosedStorageScreenProps> = (
         <ReadinessChecklistPanel setupStatus={setupStatus} />
 
         {/* Single Next Action Only */}
-        <div className="rounded-xl bg-[#070b14] border border-slate-800/90 p-4 space-y-2 text-xs">
-          <div className="font-bold text-white">{nextStepTitle}</div>
+        <div className="rounded-xl bg-gray-50 dark:bg-[#050608] border border-gray-200 dark:border-[#1f242d] p-4 space-y-2 text-xs">
+          <div className="font-bold text-gray-900 dark:text-white">{nextStepTitle}</div>
           {nextStepInstruction}
         </div>
 
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-slate-800/80">
-          <div className="text-[11px] text-slate-400">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-gray-200 dark:border-[#1f242d]">
+          <div className="text-[11px] text-gray-500 dark:text-slate-400">
             All 5 instruments remain MANUAL · Existing positions untouched
           </div>
           <button
             type="button"
             onClick={handleRetry}
             disabled={checking}
-            className="px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 font-extrabold text-xs flex items-center justify-center gap-2 transition shrink-0"
+            className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 dark:bg-emerald-500 dark:hover:bg-emerald-400 disabled:opacity-50 text-white dark:text-slate-950 font-extrabold text-xs flex items-center justify-center gap-2 transition shrink-0"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${checking ? 'animate-spin' : ''}`} />
             <span>{checking ? 'Checking Readiness...' : 'Re-Check Readiness'}</span>
@@ -413,19 +413,19 @@ export const FirstTimeSetupScreen: React.FC<FirstTimeSetupScreenProps> = ({
 
   if (!showCredentialsStep) {
     return (
-      <div className="min-h-screen bg-[#04070e] text-slate-100 flex items-center justify-center p-4 sm:p-6">
-        <div className="w-full max-w-xl rounded-2xl bg-[#0b101b] border border-emerald-500/40 p-6 sm:p-8 shadow-2xl space-y-6">
+      <div className="min-h-screen bg-gray-50 dark:bg-[#000000] text-gray-900 dark:text-slate-100 flex items-center justify-center p-4 sm:p-6">
+        <div className="w-full max-w-xl rounded-2xl bg-white dark:bg-[#0b0d11] border border-emerald-300 dark:border-emerald-500/40 p-6 sm:p-8 shadow-xl dark:shadow-2xl space-y-6">
           <div className="flex items-start gap-3.5">
             <img
               src="/app-icon.jpg"
               alt="Youtra Multi Portfolio Bot"
-              className="w-12 h-12 rounded-xl border border-emerald-500/40 object-cover shrink-0"
+              className="w-12 h-12 rounded-xl border border-emerald-300 dark:border-emerald-500/40 object-cover shrink-0"
             />
             <div>
-              <h1 className="text-lg font-extrabold text-white tracking-tight">
+              <h1 className="text-lg font-extrabold text-gray-900 dark:text-white tracking-tight">
                 Youtra Multi Portfolio Bot · Readiness Check
               </h1>
-              <p className="text-xs text-slate-300 mt-1 leading-relaxed">
+              <p className="text-xs text-gray-600 dark:text-slate-300 mt-1 leading-relaxed">
                 Persistent storage and encryption security are ready. Connect your Capital.com account and set your
                 personal unlock password to begin.
               </p>
@@ -437,13 +437,13 @@ export const FirstTimeSetupScreen: React.FC<FirstTimeSetupScreenProps> = ({
           <button
             type="button"
             onClick={() => setShowCredentialsStep(true)}
-            className="w-full py-3.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-sm flex items-center justify-center gap-2 transition shadow-lg"
+            className="w-full py-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 dark:bg-emerald-500 dark:hover:bg-emerald-400 text-white dark:text-slate-950 font-extrabold text-sm flex items-center justify-center gap-2 transition shadow-lg"
           >
             <ShieldCheck className="w-4 h-4" />
             <span>CONNECT MY CAPITAL.COM ACCOUNT</span>
           </button>
 
-          <div className="pt-2 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+          <div className="pt-2 border-t border-gray-200 dark:border-[#1f242d] flex flex-wrap items-center justify-between gap-2 text-[11px] text-gray-500 dark:text-slate-400">
             <span>{stageLabel}</span>
             <span>All 5 instruments remain MANUAL</span>
           </div>
@@ -453,19 +453,19 @@ export const FirstTimeSetupScreen: React.FC<FirstTimeSetupScreenProps> = ({
   }
 
   return (
-    <div className="min-h-screen bg-[#04070e] text-slate-100 flex items-center justify-center p-4 sm:p-6">
-      <div className="w-full max-w-xl rounded-2xl bg-[#0b101b] border border-slate-800 p-6 sm:p-8 shadow-2xl space-y-6">
+    <div className="min-h-screen bg-gray-50 dark:bg-[#000000] text-gray-900 dark:text-slate-100 flex items-center justify-center p-4 sm:p-6">
+      <div className="w-full max-w-xl rounded-2xl bg-white dark:bg-[#0b0d11] border border-gray-200 dark:border-[#1f242d] p-6 sm:p-8 shadow-xl dark:shadow-2xl space-y-6">
         <div className="flex items-start gap-3.5">
           <img
             src="/app-icon.jpg"
             alt="Youtra Multi Portfolio Bot"
-            className="w-12 h-12 rounded-xl border border-emerald-500/40 object-cover shrink-0"
+            className="w-12 h-12 rounded-xl border border-emerald-300 dark:border-emerald-500/40 object-cover shrink-0"
           />
           <div>
-            <h1 className="text-lg font-extrabold text-white tracking-tight">
+            <h1 className="text-lg font-extrabold text-gray-900 dark:text-white tracking-tight">
               Connect Your Capital.com Account
             </h1>
-            <p className="text-xs text-slate-400 mt-1 leading-relaxed">
+            <p className="text-xs text-gray-500 dark:text-slate-400 mt-1 leading-relaxed">
               Enter your Capital.com login details and choose your personal terminal unlock password (60-minute session
               lock). Your Account ID is retrieved automatically.
             </p>
@@ -473,15 +473,15 @@ export const FirstTimeSetupScreen: React.FC<FirstTimeSetupScreenProps> = ({
         </div>
 
         {/* Step 1: Unlock Password */}
-        <div className="rounded-xl bg-[#070b14] border border-slate-800/90 p-4 space-y-3.5">
+        <div className="rounded-xl bg-gray-50 dark:bg-[#050608] border border-gray-200 dark:border-[#1f242d] p-4 space-y-3.5">
           <div className="flex items-center justify-between gap-2">
-            <h2 className="text-xs font-bold uppercase tracking-wider text-emerald-400 flex items-center gap-2">
+            <h2 className="text-xs font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-400 flex items-center gap-2">
               <Lock className="w-3.5 h-3.5" />
               <span>Step 1 · Create Your Terminal Unlock Password</span>
             </h2>
-            <span className="text-[11px] text-slate-400">Auto-locks after 60m</span>
+            <span className="text-[11px] text-gray-500 dark:text-slate-400">Auto-locks after 60m</span>
           </div>
-          <p className="text-xs text-slate-400 leading-relaxed">
+          <p className="text-xs text-gray-500 dark:text-slate-400 leading-relaxed">
             Pick a personal password you will use to open your trading screen. No manual security keys needed.
           </p>
 
@@ -489,7 +489,7 @@ export const FirstTimeSetupScreen: React.FC<FirstTimeSetupScreenProps> = ({
             <div>
               <label
                 htmlFor="setup-terminal-password"
-                className="block text-[11px] font-semibold text-slate-300 mb-1"
+                className="block text-[11px] font-semibold text-gray-700 dark:text-slate-300 mb-1"
               >
                 Unlock Password (min. 6 characters)
               </label>
@@ -501,13 +501,13 @@ export const FirstTimeSetupScreen: React.FC<FirstTimeSetupScreenProps> = ({
                   value={terminalPassword}
                   onChange={e => setTerminalPassword(e.target.value)}
                   placeholder="Create password"
-                  className="w-full rounded-xl bg-[#050811] border border-slate-700 focus:border-emerald-400 focus:outline-none px-3 py-2 pr-9 text-sm text-white"
+                  className="w-full rounded-xl bg-white dark:bg-[#12161f] border border-gray-300 dark:border-[#2a3140] focus:border-emerald-500 dark:focus:border-emerald-400 focus:outline-none px-3 py-2 pr-9 text-sm text-gray-900 dark:text-white"
                 />
                 <button
                   type="button"
                   onClick={() => setShowTerminalPassword(!showTerminalPassword)}
                   aria-label={showTerminalPassword ? 'Hide password' : 'Show password'}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-700 dark:text-slate-400 dark:hover:text-white"
                 >
                   {showTerminalPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
@@ -517,7 +517,7 @@ export const FirstTimeSetupScreen: React.FC<FirstTimeSetupScreenProps> = ({
             <div>
               <label
                 htmlFor="setup-confirm-password"
-                className="block text-[11px] font-semibold text-slate-300 mb-1"
+                className="block text-[11px] font-semibold text-gray-700 dark:text-slate-300 mb-1"
               >
                 Confirm Unlock Password
               </label>
@@ -528,25 +528,25 @@ export const FirstTimeSetupScreen: React.FC<FirstTimeSetupScreenProps> = ({
                 value={confirmPassword}
                 onChange={e => setConfirmPassword(e.target.value)}
                 placeholder="Re-enter password"
-                className="w-full rounded-xl bg-[#050811] border border-slate-700 focus:border-emerald-400 focus:outline-none px-3 py-2 text-sm text-white"
+                className="w-full rounded-xl bg-white dark:bg-[#12161f] border border-gray-300 dark:border-[#2a3140] focus:border-emerald-500 dark:focus:border-emerald-400 focus:outline-none px-3 py-2 text-sm text-gray-900 dark:text-white"
               />
             </div>
           </div>
         </div>
 
         {/* Step 2: Capital.com Login */}
-        <div className="rounded-xl bg-[#070b14] border border-slate-800/90 p-4 space-y-3.5">
+        <div className="rounded-xl bg-gray-50 dark:bg-[#050608] border border-gray-200 dark:border-[#1f242d] p-4 space-y-3.5">
           <div className="flex items-center justify-between gap-2">
-            <h2 className="text-xs font-bold uppercase tracking-wider text-cyan-400 flex items-center gap-2">
+            <h2 className="text-xs font-bold uppercase tracking-wider text-blue-700 dark:text-cyan-400 flex items-center gap-2">
               <KeyRound className="w-3.5 h-3.5" />
               <span>Step 2 · Connect Your Capital.com Account</span>
             </h2>
-            <span className="text-[11px] text-slate-400">Account ID auto-detected</span>
+            <span className="text-[11px] text-gray-500 dark:text-slate-400">Account ID auto-detected</span>
           </div>
 
           <div className="space-y-3">
             <div>
-              <label htmlFor="setup-cap-id" className="block text-[11px] font-semibold text-slate-300 mb-1">
+              <label htmlFor="setup-cap-id" className="block text-[11px] font-semibold text-gray-700 dark:text-slate-300 mb-1">
                 Capital.com Email or Login ID
               </label>
               <input
@@ -556,13 +556,13 @@ export const FirstTimeSetupScreen: React.FC<FirstTimeSetupScreenProps> = ({
                 value={identifier}
                 onChange={e => setIdentifier(e.target.value)}
                 placeholder="you@example.com"
-                className="w-full rounded-xl bg-[#050811] border border-slate-700 focus:border-emerald-400 focus:outline-none px-3 py-2 text-sm text-white"
+                className="w-full rounded-xl bg-white dark:bg-[#12161f] border border-gray-300 dark:border-[#2a3140] focus:border-emerald-500 dark:focus:border-emerald-400 focus:outline-none px-3 py-2 text-sm text-gray-900 dark:text-white"
               />
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label htmlFor="setup-cap-pw" className="block text-[11px] font-semibold text-slate-300 mb-1">
+                <label htmlFor="setup-cap-pw" className="block text-[11px] font-semibold text-gray-700 dark:text-slate-300 mb-1">
                   Capital.com Password
                 </label>
                 <div className="relative">
@@ -573,13 +573,13 @@ export const FirstTimeSetupScreen: React.FC<FirstTimeSetupScreenProps> = ({
                     value={brokerPassword}
                     onChange={e => setBrokerPassword(e.target.value)}
                     placeholder="Account password"
-                    className="w-full rounded-xl bg-[#050811] border border-slate-700 focus:border-emerald-400 focus:outline-none px-3 py-2 pr-9 text-sm text-white"
+                    className="w-full rounded-xl bg-white dark:bg-[#12161f] border border-gray-300 dark:border-[#2a3140] focus:border-emerald-500 dark:focus:border-emerald-400 focus:outline-none px-3 py-2 pr-9 text-sm text-gray-900 dark:text-white"
                   />
                   <button
                     type="button"
                     onClick={() => setShowBrokerPassword(!showBrokerPassword)}
                     aria-label={showBrokerPassword ? 'Hide Capital.com password' : 'Show Capital.com password'}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-700 dark:text-slate-400 dark:hover:text-white"
                   >
                     {showBrokerPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
@@ -587,7 +587,7 @@ export const FirstTimeSetupScreen: React.FC<FirstTimeSetupScreenProps> = ({
               </div>
 
               <div>
-                <label htmlFor="setup-cap-key" className="block text-[11px] font-semibold text-slate-300 mb-1">
+                <label htmlFor="setup-cap-key" className="block text-[11px] font-semibold text-gray-700 dark:text-slate-300 mb-1">
                   Capital.com API Key
                 </label>
                 <div className="relative">
@@ -598,13 +598,13 @@ export const FirstTimeSetupScreen: React.FC<FirstTimeSetupScreenProps> = ({
                     value={apiKey}
                     onChange={e => setApiKey(e.target.value)}
                     placeholder="Paste generated API key"
-                    className="w-full rounded-xl bg-[#050811] border border-slate-700 focus:border-emerald-400 focus:outline-none px-3 py-2 pr-9 text-sm text-white"
+                    className="w-full rounded-xl bg-white dark:bg-[#12161f] border border-gray-300 dark:border-[#2a3140] focus:border-emerald-500 dark:focus:border-emerald-400 focus:outline-none px-3 py-2 pr-9 text-sm text-gray-900 dark:text-white"
                   />
                   <button
                     type="button"
                     onClick={() => setShowApiKey(!showApiKey)}
                     aria-label={showApiKey ? 'Hide API key' : 'Show API key'}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-700 dark:text-slate-400 dark:hover:text-white"
                   >
                     {showApiKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
@@ -617,8 +617,8 @@ export const FirstTimeSetupScreen: React.FC<FirstTimeSetupScreenProps> = ({
         </div>
 
         {errorMessage && (
-          <div className="rounded-xl bg-rose-950/60 border border-rose-500/50 px-3.5 py-2.5 text-xs text-rose-200 flex items-start gap-2">
-            <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+          <div className="rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-300 dark:border-rose-500/50 px-3.5 py-2.5 text-xs text-rose-800 dark:text-rose-200 flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
             <span>{errorMessage}</span>
           </div>
         )}
@@ -628,7 +628,7 @@ export const FirstTimeSetupScreen: React.FC<FirstTimeSetupScreenProps> = ({
             type="button"
             disabled={submitting}
             onClick={() => submitSetup(true)}
-            className="w-full py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 font-extrabold text-sm flex items-center justify-center gap-2 transition shadow-lg"
+            className="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 dark:bg-emerald-500 dark:hover:bg-emerald-400 disabled:opacity-50 text-white dark:text-slate-950 font-extrabold text-sm flex items-center justify-center gap-2 transition shadow-lg"
           >
             {submitting ? (
               <>
@@ -647,16 +647,16 @@ export const FirstTimeSetupScreen: React.FC<FirstTimeSetupScreenProps> = ({
             type="button"
             disabled={submitting}
             onClick={() => submitSetup(false)}
-            className="w-full py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 font-semibold text-xs flex items-center justify-center gap-1.5 transition"
+            className="w-full py-2.5 rounded-xl bg-gray-100 hover:bg-gray-200 dark:bg-[#12161f] dark:hover:bg-slate-800 border border-gray-300 dark:border-[#2a3140] text-gray-700 dark:text-slate-300 font-semibold text-xs flex items-center justify-center gap-1.5 transition"
           >
             <span>Secure Terminal First, Connect Broker Later</span>
             <ArrowRight className="w-3.5 h-3.5" />
           </button>
         </div>
 
-        <div className="pt-2 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+        <div className="pt-2 border-t border-gray-200 dark:border-[#1f242d] flex flex-wrap items-center justify-between gap-2 text-[11px] text-gray-500 dark:text-slate-400">
           <span className="flex items-center gap-1.5">
-            <Cloud className="w-3.5 h-3.5 text-cyan-400" />
+            <Cloud className="w-3.5 h-3.5 text-blue-600 dark:text-cyan-400" />
             <span>{stageLabel}</span>
           </span>
           <span>All 5 instruments start safely in MANUAL mode</span>
@@ -719,32 +719,32 @@ export const FriendlyUnlockScreen: React.FC<FriendlyUnlockScreenProps> = ({
   const activeError = errorMessage || initialError;
 
   return (
-    <div className="min-h-screen bg-[#04070e] text-slate-100 flex items-center justify-center p-4">
-      <div className="w-full max-w-md rounded-2xl bg-[#0b101b] border border-slate-800 p-6 shadow-2xl space-y-5">
+    <div className="min-h-screen bg-gray-50 dark:bg-[#000000] text-gray-900 dark:text-slate-100 flex items-center justify-center p-4">
+      <div className="w-full max-w-md rounded-2xl bg-white dark:bg-[#0b0d11] border border-gray-200 dark:border-[#1f242d] p-6 shadow-xl dark:shadow-2xl space-y-5">
         <div className="flex items-center gap-3">
           <img
             src="/app-icon.jpg"
             alt="Youtra Multi Portfolio Bot"
-            className="w-11 h-11 rounded-xl border border-emerald-500/40 object-cover shrink-0"
+            className="w-11 h-11 rounded-xl border border-emerald-300 dark:border-emerald-500/40 object-cover shrink-0"
           />
           <div>
-            <h1 className="text-base font-extrabold text-white tracking-tight">
+            <h1 className="text-base font-extrabold text-gray-900 dark:text-white tracking-tight">
               Youtra Multi Portfolio Bot
             </h1>
-            <p className="text-xs text-slate-400">
+            <p className="text-xs text-gray-500 dark:text-slate-400">
               Enter your unlock password to open your trading workspace
             </p>
           </div>
         </div>
 
-        <div className="rounded-xl bg-[#070b14] border border-slate-800/90 p-3 text-xs text-slate-300 space-y-1.5">
+        <div className="rounded-xl bg-gray-50 dark:bg-[#050608] border border-gray-200 dark:border-[#1f242d] p-3 text-xs text-gray-700 dark:text-slate-300 space-y-1.5">
           <div className="flex items-center justify-between">
-            <span className="text-slate-400">Server Security</span>
-            <span className="text-emerald-400 font-semibold">Protected</span>
+            <span className="text-gray-500 dark:text-slate-400">Server Security</span>
+            <span className="text-emerald-600 dark:text-emerald-400 font-semibold">Protected</span>
           </div>
           <div className="flex items-center justify-between">
-            <span className="text-slate-400">Capital.com Account</span>
-            <span className={setupStatus?.brokerConnected ? 'text-emerald-400 font-semibold' : 'text-amber-300 font-semibold'}>
+            <span className="text-gray-500 dark:text-slate-400">Capital.com Account</span>
+            <span className={setupStatus?.brokerConnected ? 'text-emerald-600 dark:text-emerald-400 font-semibold' : 'text-amber-700 dark:text-amber-300 font-semibold'}>
               {setupStatus?.brokerConnected
                 ? 'Connected'
                 : setupStatus?.credentialConfiguration === 'complete'
@@ -753,8 +753,8 @@ export const FriendlyUnlockScreen: React.FC<FriendlyUnlockScreenProps> = ({
             </span>
           </div>
           <div className="flex items-center justify-between">
-            <span className="text-slate-400">Session Duration</span>
-            <span className="text-slate-200">{setupStatus?.sessionTtlMinutes || 60} minutes</span>
+            <span className="text-gray-500 dark:text-slate-400">Session Duration</span>
+            <span className="text-gray-800 dark:text-slate-200">{setupStatus?.sessionTtlMinutes || 60} minutes</span>
           </div>
         </div>
 
@@ -762,7 +762,7 @@ export const FriendlyUnlockScreen: React.FC<FriendlyUnlockScreenProps> = ({
           <div>
             <label
               htmlFor="friendly-unlock-password"
-              className="block text-xs font-semibold text-slate-300 mb-1.5"
+              className="block text-xs font-semibold text-gray-700 dark:text-slate-300 mb-1.5"
             >
               Terminal Unlock Password
             </label>
@@ -774,13 +774,13 @@ export const FriendlyUnlockScreen: React.FC<FriendlyUnlockScreenProps> = ({
                 value={passcode}
                 onChange={e => setPasscode(e.target.value)}
                 placeholder="Enter your unlock password"
-                className="w-full rounded-xl bg-[#050811] border border-slate-700 focus:border-emerald-400 focus:outline-none px-3.5 py-2.5 pr-10 text-sm text-white"
+                className="w-full rounded-xl bg-gray-50 dark:bg-[#12161f] border border-gray-300 dark:border-[#2a3140] focus:border-emerald-500 dark:focus:border-emerald-400 focus:outline-none px-3.5 py-2.5 pr-10 text-sm text-gray-900 dark:text-white"
               />
               <button
                 type="button"
                 onClick={() => setShowPasscode(!showPasscode)}
                 aria-label={showPasscode ? 'Hide password' : 'Show password'}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-700 dark:text-slate-400 dark:hover:text-white"
               >
                 {showPasscode ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
               </button>
@@ -788,8 +788,8 @@ export const FriendlyUnlockScreen: React.FC<FriendlyUnlockScreenProps> = ({
           </div>
 
           {activeError && (
-            <div className="rounded-xl bg-rose-950/60 border border-rose-500/50 px-3 py-2 text-xs text-rose-200 flex items-start gap-2">
-              <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+            <div className="rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-300 dark:border-rose-500/50 px-3 py-2 text-xs text-rose-800 dark:text-rose-200 flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
               <span>{activeError}</span>
             </div>
           )}
@@ -797,7 +797,7 @@ export const FriendlyUnlockScreen: React.FC<FriendlyUnlockScreenProps> = ({
           <button
             type="submit"
             disabled={submitting}
-            className="w-full py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 font-extrabold text-xs flex items-center justify-center gap-2 transition shadow-lg"
+            className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 dark:bg-emerald-500 dark:hover:bg-emerald-400 disabled:opacity-50 text-white dark:text-slate-950 font-extrabold text-xs flex items-center justify-center gap-2 transition shadow-lg"
           >
             <Lock className="w-3.5 h-3.5" />
             <span>{submitting ? 'Unlocking...' : 'Unlock Trading Terminal'}</span>

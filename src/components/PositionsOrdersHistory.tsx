@@ -229,17 +229,17 @@ export const PositionsOrdersHistory: React.FC<PositionsOrdersHistoryProps> = ({
       {portfolioRiskSummary && (
         <div className={`rounded-2xl p-4 space-y-3 ${cardClass}`}>
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-xs font-bold text-white">
+            <div className={`flex items-center gap-2 text-xs font-bold ${textPrimary}`}>
               {portfolioRiskSummary.unprotectedManualExposure ? (
-                <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0" />
+                <ShieldAlert className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
               ) : (
-                <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+                <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
               )}
               <span>
                 Portfolio Risk Limits ($15/$50 Wave · 3% Daily Halt · 4% Open Risk · 80% Margin Cap): ALL OFF · Broker Available Margin &amp; Dealing Rules: ACTIVE
               </span>
             </div>
-            <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+            <span className={`text-[11px] font-mono tabular-nums ${textMuted}`}>
               UTC Day {portfolioRiskSummary.dayStartUtcDate} · Start Eq ${portfolioRiskSummary.adjustedDayStartEquity.toFixed(2)}
             </span>
           </div>
@@ -247,19 +247,19 @@ export const PositionsOrdersHistory: React.FC<PositionsOrdersHistoryProps> = ({
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 font-mono text-xs">
             <div className={`p-2.5 rounded-xl ${insetClass}`}>
               <div className={`text-[10px] ${textMuted}`}>Open Risk (Telemetry Only · Cap OFF)</div>
-              <div className="font-bold tabular-nums mt-0.5 text-emerald-400">
+              <div className="font-bold tabular-nums mt-0.5 text-emerald-700 dark:text-emerald-400">
                 ${portfolioRiskSummary.totalOpenRiskUsd.toFixed(2)} ({portfolioRiskSummary.totalOpenRiskPct}%)
               </div>
             </div>
             <div className={`p-2.5 rounded-xl ${insetClass}`}>
               <div className={`text-[10px] ${textMuted}`}>Margin Util (80% Cap OFF · Broker Avail Enforced)</div>
-              <div className="font-bold tabular-nums mt-0.5 text-cyan-400">
+              <div className="font-bold tabular-nums mt-0.5 text-blue-700 dark:text-cyan-400">
                 {portfolioRiskSummary.marginUtilizationPct}% (Avail: ${portfolioRiskSummary.effectiveAvailableMarginUsd.toFixed(2)})
               </div>
             </div>
             <div className={`p-2.5 rounded-xl ${insetClass}`}>
               <div className={`text-[10px] ${textMuted}`}>Daily UTC P&amp;L (Telemetry Only · Halt OFF)</div>
-              <div className={`font-bold tabular-nums mt-0.5 ${portfolioRiskSummary.dailyPnlUsd >= 0 ? 'text-emerald-400' : 'text-amber-300'}`}>
+              <div className={`font-bold tabular-nums mt-0.5 ${portfolioRiskSummary.dailyPnlUsd >= 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-300'}`}>
                 {portfolioRiskSummary.dailyPnlUsd >= 0 ? '+' : ''}${portfolioRiskSummary.dailyPnlUsd.toFixed(2)} (No Daily Lockout)
               </div>
             </div>
@@ -669,7 +669,7 @@ export const PositionsOrdersHistory: React.FC<PositionsOrdersHistoryProps> = ({
           </div>
 
           <div className={`rounded-2xl p-4 sm:p-5 space-y-2.5 ${cardClass}`}>
-            <div className="flex flex-wrap items-center gap-1.5 pb-2 border-b border-slate-800/40">
+            <div className={`flex flex-wrap items-center gap-1.5 pb-2 border-b ${borderClass}`}>
               {(['ALL', 'SUCCESS', 'WARN', 'ERROR', 'INFO'] as const).map(lvl => (
                 <button
                   key={lvl}
@@ -799,7 +799,7 @@ export const PositionsOrdersHistory: React.FC<PositionsOrdersHistoryProps> = ({
                       const d = sym?.diagnostics;
                       if (!sym || !d) return null;
                     return (
-                      <tr key={ep} className="hover:bg-slate-800/30 align-top">
+                      <tr key={ep} className="hover:bg-gray-50 dark:hover:bg-slate-800/30 align-top">
                         <td className="py-3 px-3">
                           <div className="flex items-center gap-1.5">
                             <button
@@ -812,8 +812,8 @@ export const PositionsOrdersHistory: React.FC<PositionsOrdersHistoryProps> = ({
                             <span
                               className={`px-1.5 py-0.5 rounded text-[9px] font-bold border ${
                                 d.mode === 'AUTO'
-                                  ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/35'
-                                  : 'bg-slate-700/40 text-slate-300 border-slate-600'
+                                  ? 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-300 dark:border-emerald-500/35'
+                                  : 'bg-gray-100 dark:bg-slate-700/40 text-gray-700 dark:text-slate-300 border-gray-300 dark:border-slate-600'
                               }`}
                             >
                               {d.mode}

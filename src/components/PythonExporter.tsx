@@ -61,14 +61,14 @@ python3 capital_renko_bot.py config.yaml
 
   return (
     <div className="space-y-6">
-      <div className="bg-[#0b101b] border border-slate-800/90 rounded-2xl p-6 shadow-xl">
+      <div className="bg-white dark:bg-[#0b0d11] border border-gray-200 dark:border-[#1f242d] rounded-2xl p-6 shadow-sm dark:shadow-xl">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div>
-            <h2 className="text-base font-bold text-white flex items-center gap-2">
-              <Server className="w-5 h-5 text-emerald-400" />
+            <h2 className="text-base font-bold text-gray-900 dark:text-white flex items-center gap-2">
+              <Server className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
               Standalone Python 3 Live Production Bot
             </h2>
-            <p className="text-xs text-slate-400 mt-1 max-w-3xl">
+            <p className="text-xs text-gray-500 dark:text-slate-400 mt-1 max-w-3xl">
               One single autonomous Python process configured strictly for LIVE Capital.com accounts (`api-capital.backend-capital.com/api/v1`)
               across XAUUSD, US100, US30, ETHUSD, BTCUSD, and USOIL. Zero TradingView or browser dependency.
             </p>
@@ -88,7 +88,7 @@ python3 capital_renko_bot.py config.yaml
               onClick={() => {
                 void downloadProtectedApiFile('/api/export/config.yaml', 'config.yaml');
               }}
-              className="flex items-center gap-2 px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold transition border border-slate-700"
+              className="flex items-center gap-2 px-4 py-2 rounded-xl bg-gray-100 hover:bg-gray-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-gray-900 dark:text-white text-xs font-bold transition border border-gray-300 dark:border-slate-700"
             >
               <Download className="w-4 h-4" /> Download .yaml
             </button>
@@ -97,52 +97,52 @@ python3 capital_renko_bot.py config.yaml
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-        <div className="bg-[#0b101b] border border-slate-800/90 rounded-2xl p-5 space-y-2">
-          <div className="flex items-center gap-2 text-xs font-mono font-bold text-emerald-400">
+        <div className="bg-white dark:bg-[#0b0d11] border border-gray-200 dark:border-[#1f242d] rounded-2xl p-5 space-y-2 shadow-xs dark:shadow-none">
+          <div className="flex items-center gap-2 text-xs font-mono font-bold text-emerald-700 dark:text-emerald-400">
             <Terminal className="w-4 h-4" /> 1. Install Dependencies
           </div>
-          <div className="bg-[#070a12] p-2.5 rounded-lg border border-slate-800 font-mono text-[11px] text-slate-300">
+          <div className="bg-gray-50 dark:bg-[#050608] p-2.5 rounded-lg border border-gray-200 dark:border-[#1f242d] font-mono text-[11px] text-gray-800 dark:text-slate-300">
             pip install -r requirements.txt
           </div>
-          <p className="text-[11px] text-slate-400">
-            Uses lightweight asynchronous <code className="text-emerald-300">aiohttp</code> and <code className="text-emerald-300">pyyaml</code>.
+          <p className="text-[11px] text-gray-500 dark:text-slate-400">
+            Uses lightweight asynchronous <code className="text-emerald-700 dark:text-emerald-300">aiohttp</code> and <code className="text-emerald-700 dark:text-emerald-300">pyyaml</code>.
           </p>
         </div>
 
-        <div className="bg-[#0b101b] border border-slate-800/90 rounded-2xl p-5 space-y-2">
-          <div className="flex items-center gap-2 text-xs font-mono font-bold text-cyan-400">
+        <div className="bg-white dark:bg-[#0b0d11] border border-gray-200 dark:border-[#1f242d] rounded-2xl p-5 space-y-2 shadow-xs dark:shadow-none">
+          <div className="flex items-center gap-2 text-xs font-mono font-bold text-blue-700 dark:text-cyan-400">
             <Server className="w-4 h-4" /> 2. Run Live Daemon
           </div>
-          <div className="bg-[#070a12] p-2.5 rounded-lg border border-slate-800 font-mono text-[11px] text-slate-300">
+          <div className="bg-gray-50 dark:bg-[#050608] p-2.5 rounded-lg border border-gray-200 dark:border-[#1f242d] font-mono text-[11px] text-gray-800 dark:text-slate-300">
             python3 capital_renko_bot.py config.yaml
           </div>
-          <p className="text-[11px] text-slate-400">
-            Streams XAUUSD, US100, US30, ETHUSD, BTCUSD, and USOIL 24x7 and persists Renko grid state to <code className="text-slate-200">bot_state.json</code>.
+          <p className="text-[11px] text-gray-500 dark:text-slate-400">
+            Streams XAUUSD, US100, US30, ETHUSD, BTCUSD, and USOIL 24x7 and persists Renko grid state to <code className="text-gray-900 dark:text-slate-200">bot_state.json</code>.
           </p>
         </div>
 
-        <div className="bg-[#0b101b] border border-slate-800/90 rounded-2xl p-5 space-y-2">
-          <div className="flex items-center gap-2 text-xs font-mono font-bold text-amber-400">
+        <div className="bg-white dark:bg-[#0b0d11] border border-gray-200 dark:border-[#1f242d] rounded-2xl p-5 space-y-2 shadow-xs dark:shadow-none">
+          <div className="flex items-center gap-2 text-xs font-mono font-bold text-amber-700 dark:text-amber-400">
             <ShieldCheck className="w-4 h-4" /> 3. Emergency Kill Switch
           </div>
-          <div className="bg-[#070a12] p-2.5 rounded-lg border border-slate-800 font-mono text-[11px] text-slate-300">
+          <div className="bg-gray-50 dark:bg-[#050608] p-2.5 rounded-lg border border-gray-200 dark:border-[#1f242d] font-mono text-[11px] text-gray-800 dark:text-slate-300">
             touch STOP # halts new trades
           </div>
-          <p className="text-[11px] text-slate-400">
-            Creating a file named <code className="text-amber-300">STOP</code> immediately halts all new entries while keeping open positions guarded.
+          <p className="text-[11px] text-gray-500 dark:text-slate-400">
+            Creating a file named <code className="text-amber-800 dark:text-amber-300">STOP</code> immediately halts all new entries while keeping open positions guarded.
           </p>
         </div>
       </div>
 
-      <div className="bg-[#0b101b] border border-slate-800/90 rounded-2xl overflow-hidden shadow-xl">
-        <div className="flex items-center justify-between border-b border-slate-800 px-4 py-2.5 bg-[#070a12]">
+      <div className="bg-white dark:bg-[#0b0d11] border border-gray-200 dark:border-[#1f242d] rounded-2xl overflow-hidden shadow-sm dark:shadow-xl">
+        <div className="flex items-center justify-between border-b border-gray-200 dark:border-[#1f242d] px-4 py-2.5 bg-gray-50 dark:bg-[#050608]">
           <div className="flex items-center gap-1">
             <button
               onClick={() => setSelectedFile('bot')}
               className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-mono transition ${
                 selectedFile === 'bot'
-                  ? 'bg-slate-800 text-emerald-400 font-bold'
-                  : 'text-slate-400 hover:text-white'
+                  ? 'bg-white dark:bg-slate-800 text-emerald-700 dark:text-emerald-400 font-bold shadow-xs dark:shadow-none border border-gray-200 dark:border-transparent'
+                  : 'text-gray-600 dark:text-slate-400 hover:text-gray-900 dark:hover:text-white'
               }`}
             >
               <FileCode className="w-3.5 h-3.5" />
@@ -152,8 +152,8 @@ python3 capital_renko_bot.py config.yaml
               onClick={() => setSelectedFile('config')}
               className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-mono transition ${
                 selectedFile === 'config'
-                  ? 'bg-slate-800 text-emerald-400 font-bold'
-                  : 'text-slate-400 hover:text-white'
+                  ? 'bg-white dark:bg-slate-800 text-emerald-700 dark:text-emerald-400 font-bold shadow-xs dark:shadow-none border border-gray-200 dark:border-transparent'
+                  : 'text-gray-600 dark:text-slate-400 hover:text-gray-900 dark:hover:text-white'
               }`}
             >
               <FileText className="w-3.5 h-3.5" />
@@ -163,8 +163,8 @@ python3 capital_renko_bot.py config.yaml
               onClick={() => setSelectedFile('systemd')}
               className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-mono transition ${
                 selectedFile === 'systemd'
-                  ? 'bg-slate-800 text-emerald-400 font-bold'
-                  : 'text-slate-400 hover:text-white'
+                  ? 'bg-white dark:bg-slate-800 text-emerald-700 dark:text-emerald-400 font-bold shadow-xs dark:shadow-none border border-gray-200 dark:border-transparent'
+                  : 'text-gray-600 dark:text-slate-400 hover:text-gray-900 dark:hover:text-white'
               }`}
             >
               <Server className="w-3.5 h-3.5" />
@@ -174,8 +174,8 @@ python3 capital_renko_bot.py config.yaml
               onClick={() => setSelectedFile('sh')}
               className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-mono transition ${
                 selectedFile === 'sh'
-                  ? 'bg-slate-800 text-emerald-400 font-bold'
-                  : 'text-slate-400 hover:text-white'
+                  ? 'bg-white dark:bg-slate-800 text-emerald-700 dark:text-emerald-400 font-bold shadow-xs dark:shadow-none border border-gray-200 dark:border-transparent'
+                  : 'text-gray-600 dark:text-slate-400 hover:text-gray-900 dark:hover:text-white'
               }`}
             >
               <Terminal className="w-3.5 h-3.5" />
@@ -193,12 +193,12 @@ python3 capital_renko_bot.py config.yaml
                   : 'Downloaded directly via API';
               handleCopy(selectedFile, fileContent);
             }}
-            className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs transition"
+            className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white hover:bg-gray-100 dark:bg-slate-800 dark:hover:bg-slate-700 border border-gray-200 dark:border-transparent text-gray-700 dark:text-slate-300 text-xs transition"
           >
             {copiedFile === selectedFile ? (
               <>
-                <Check className="w-3.5 h-3.5 text-emerald-400" />
-                <span className="text-emerald-400">Copied!</span>
+                <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                <span className="text-emerald-600 dark:text-emerald-400">Copied!</span>
               </>
             ) : (
               <>
@@ -209,11 +209,11 @@ python3 capital_renko_bot.py config.yaml
           </button>
         </div>
 
-        <div className="p-4 bg-[#070a12] font-mono text-xs overflow-x-auto max-h-[500px]">
-          {selectedFile === 'systemd' && <pre className="text-slate-300 leading-relaxed">{systemdService}</pre>}
-          {selectedFile === 'sh' && <pre className="text-slate-300 leading-relaxed">{bashScript}</pre>}
+        <div className="p-4 bg-gray-50 dark:bg-[#050608] font-mono text-xs overflow-x-auto max-h-[500px]">
+          {selectedFile === 'systemd' && <pre className="text-gray-800 dark:text-slate-300 leading-relaxed">{systemdService}</pre>}
+          {selectedFile === 'sh' && <pre className="text-gray-800 dark:text-slate-300 leading-relaxed">{bashScript}</pre>}
           {selectedFile === 'config' && (
-            <pre className="text-slate-300 leading-relaxed">
+            <pre className="text-gray-800 dark:text-slate-300 leading-relaxed">
 {`# Capital.com LIVE Autonomous Multi-Portfolio Renko ATR Strategy Configuration
 log_level: "INFO"
 log_file: "capital_renko_bot.log"

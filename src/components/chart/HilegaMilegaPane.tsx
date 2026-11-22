@@ -2,6 +2,7 @@ import React, { useMemo } from 'react';
 import { X, Settings2 } from 'lucide-react';
 import { RenkoBrick } from '../../types/trading';
 import { HilegaMilegaConfig, HilegaMilegaPoint } from '../../utils/chartIndicators';
+import { useTheme } from '../../context/ThemeContext';
 
 interface HilegaMilegaPaneProps {
   visibleBricks: RenkoBrick[];
@@ -98,6 +99,7 @@ export const HilegaMilegaPane: React.FC<HilegaMilegaPaneProps> = ({
   onOpenSettings,
   onClose,
 }) => {
+  const { isLight } = useTheme();
   const { rsiPoints, fillPolys, rsiPaths, strengthPaths, pricePaths } = useMemo(() => {
     const rPts: Array<{ x: number; rsi: number }> = [];
     const rRaw: Array<{ x: number; val: number | null }> = [];
@@ -141,29 +143,29 @@ export const HilegaMilegaPane: React.FC<HilegaMilegaPaneProps> = ({
   return (
     <div
       aria-label="Hilega-Milega Oscillator Pane"
-      className="h-32 sm:h-40 shrink-0 flex bg-[#050811] border-t border-slate-800/95 select-none"
+      className="h-32 sm:h-40 shrink-0 flex bg-white dark:bg-[#000000] border-t border-gray-200 dark:border-[#1f242d] select-none"
     >
       {/* Left Plot Area — Matches Renko chart width 1:1 */}
       <div className="flex-1 relative overflow-hidden">
         {/* Compact Indicator Legend Header (Clean unboxed metadata, tabular figures) */}
         <div className="absolute top-1 left-2 right-2 z-20 flex items-center justify-between gap-2 pointer-events-none">
-          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[10.5px] font-mono tabular-nums bg-[#050811]/85 px-1.5 py-0.5 rounded">
-            <span className="font-bold text-slate-200 whitespace-nowrap">
+          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[10.5px] font-mono tabular-nums bg-white/90 dark:bg-black/85 px-1.5 py-0.5 rounded">
+            <span className="font-bold text-gray-900 dark:text-slate-200 whitespace-nowrap">
               Hilega-Milega ({config.rsiLength}, {config.strengthWmaLength}, {config.priceEmaLength})
             </span>
-            <span className="text-slate-300 whitespace-nowrap">
+            <span className="text-gray-600 dark:text-slate-300 whitespace-nowrap">
               RSI{' '}
-              <span className="text-white font-semibold">
+              <span className="text-gray-900 dark:text-white font-semibold">
                 {activePt?.rsi !== null && activePt?.rsi !== undefined ? activePt.rsi.toFixed(2) : '—'}
               </span>
             </span>
-            <span className="text-emerald-400 whitespace-nowrap">
+            <span className="text-emerald-600 dark:text-emerald-400 whitespace-nowrap">
               Price{' '}
               <span className="font-semibold">
                 {activePt?.priceEma !== null && activePt?.priceEma !== undefined ? activePt.priceEma.toFixed(2) : '—'}
               </span>
             </span>
-            <span className="text-rose-400 whitespace-nowrap">
+            <span className="text-rose-600 dark:text-rose-400 whitespace-nowrap">
               Strength{' '}
               <span className="font-semibold">
                 {activePt?.strengthWma !== null && activePt?.strengthWma !== undefined
@@ -179,7 +181,7 @@ export const HilegaMilegaPane: React.FC<HilegaMilegaPaneProps> = ({
               onClick={onOpenSettings}
               title="Indicator settings"
               aria-label="Hilega-Milega settings"
-              className="p-1 rounded text-slate-400 hover:text-white hover:bg-slate-800/90 transition"
+              className="p-1 rounded text-gray-500 hover:text-black hover:bg-gray-100 dark:text-slate-400 dark:hover:text-white dark:hover:bg-slate-800/90 transition"
             >
               <Settings2 className="w-3.5 h-3.5" />
             </button>
@@ -188,7 +190,7 @@ export const HilegaMilegaPane: React.FC<HilegaMilegaPaneProps> = ({
               onClick={onClose}
               title="Hide Hilega-Milega pane"
               aria-label="Hide Hilega-Milega pane"
-              className="p-1 rounded text-slate-400 hover:text-rose-300 hover:bg-slate-800/90 transition"
+              className="p-1 rounded text-gray-500 hover:text-rose-600 hover:bg-gray-100 dark:text-slate-400 dark:hover:text-rose-300 dark:hover:bg-slate-800/90 transition"
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -199,13 +201,13 @@ export const HilegaMilegaPane: React.FC<HilegaMilegaPaneProps> = ({
         {crosshairXPct !== null && (
           <div
             style={{ left: `${crosshairXPct}%` }}
-            className="absolute inset-y-0 w-px border-l border-dashed border-slate-500/60 pointer-events-none z-15"
+            className="absolute inset-y-0 w-px border-l border-dashed border-gray-400/70 dark:border-slate-500/60 pointer-events-none z-15"
           />
         )}
 
         {/* Oscillator SVG Plot */}
         {rsiPoints.length === 0 ? (
-          <div className="w-full h-full flex items-center justify-center text-[11px] font-mono text-slate-500">
+          <div className="w-full h-full flex items-center justify-center text-[11px] font-mono text-gray-500 dark:text-slate-500">
             Waiting for enough confirmed Renko bricks to compute Hilega-Milega ({config.rsiLength})...
           </div>
         ) : (
@@ -221,7 +223,7 @@ export const HilegaMilegaPane: React.FC<HilegaMilegaPaneProps> = ({
               y1={y70}
               x2="1000"
               y2={y70}
-              stroke="rgba(148, 163, 184, 0.2)"
+              stroke={isLight ? 'rgba(100, 116, 139, 0.28)' : 'rgba(148, 163, 184, 0.2)'}
               strokeWidth="1"
               strokeDasharray="4 4"
               vectorEffect="non-scaling-stroke"
@@ -231,7 +233,7 @@ export const HilegaMilegaPane: React.FC<HilegaMilegaPaneProps> = ({
               y1={y30}
               x2="1000"
               y2={y30}
-              stroke="rgba(148, 163, 184, 0.2)"
+              stroke={isLight ? 'rgba(100, 116, 139, 0.28)' : 'rgba(148, 163, 184, 0.2)'}
               strokeWidth="1"
               strokeDasharray="4 4"
               vectorEffect="non-scaling-stroke"
@@ -242,7 +244,7 @@ export const HilegaMilegaPane: React.FC<HilegaMilegaPaneProps> = ({
               <polygon
                 key={`hm-fill-${idx}`}
                 points={poly.points}
-                fill={poly.kind === 'above' ? 'rgba(239, 68, 68, 0.38)' : 'rgba(34, 211, 238, 0.32)'}
+                fill={poly.kind === 'above' ? 'rgba(239, 68, 68, 0.32)' : 'rgba(6, 182, 212, 0.28)'}
               />
             ))}
 
@@ -252,18 +254,18 @@ export const HilegaMilegaPane: React.FC<HilegaMilegaPaneProps> = ({
               y1={y50}
               x2="1000"
               y2={y50}
-              stroke="#22c55e"
+              stroke="#16a34a"
               strokeWidth="1.2"
               strokeOpacity="0.85"
               vectorEffect="non-scaling-stroke"
             />
 
-            {/* RSI - Plot (High-contrast crisp line on dark terminal surface) */}
+            {/* RSI - Plot (High-contrast crisp line adapted for Light/Dark) */}
             {rsiPaths.map((pts, idx) => (
               <polyline
                 key={`hm-rsi-${idx}`}
                 fill="none"
-                stroke="#e2e8f0"
+                stroke={isLight ? '#111827' : '#e2e8f0'}
                 strokeWidth="1.75"
                 strokeLinejoin="round"
                 strokeLinecap="round"
@@ -291,7 +293,7 @@ export const HilegaMilegaPane: React.FC<HilegaMilegaPaneProps> = ({
               <polyline
                 key={`hm-ema-${idx}`}
                 fill="none"
-                stroke="#22c55e"
+                stroke="#16a34a"
                 strokeWidth="2"
                 strokeLinejoin="round"
                 strokeLinecap="round"
@@ -304,13 +306,13 @@ export const HilegaMilegaPane: React.FC<HilegaMilegaPaneProps> = ({
       </div>
 
       {/* Right Oscillator Scale Gutter — Matches Renko chart w-20 sm:w-24 axis width 1:1 */}
-      <div className="w-20 sm:w-24 shrink-0 border-l border-slate-700/80 bg-[#060a14]/95 relative font-mono text-[10px] tabular-nums text-slate-400 overflow-hidden">
+      <div className="w-20 sm:w-24 shrink-0 border-l border-gray-200 dark:border-[#1f242d] bg-gray-50 dark:bg-[#050608] relative font-mono text-[10px] tabular-nums text-gray-500 dark:text-slate-400 overflow-hidden">
         <span style={{ top: `${y70 / 10}%` }} className="absolute left-2 -translate-y-1/2">
           70.00
         </span>
         <span
           style={{ top: `${y50 / 10}%` }}
-          className="absolute left-2 -translate-y-1/2 text-emerald-400 font-semibold"
+          className="absolute left-2 -translate-y-1/2 text-emerald-600 dark:text-emerald-400 font-semibold"
         >
           50.00
         </span>
@@ -322,7 +324,7 @@ export const HilegaMilegaPane: React.FC<HilegaMilegaPaneProps> = ({
         {activePt?.priceEma !== null && activePt?.priceEma !== undefined && (
           <span
             style={{ top: `${valToY(activePt.priceEma) / 10}%` }}
-            className="absolute right-1 -translate-y-1/2 px-1 py-0.25 rounded bg-emerald-600/90 text-white text-[9.5px] font-bold"
+            className="absolute right-1 -translate-y-1/2 px-1 py-0.25 rounded bg-emerald-600 text-white text-[9.5px] font-bold"
           >
             {activePt.priceEma.toFixed(1)}
           </span>

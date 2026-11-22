@@ -226,13 +226,13 @@ export const PortfolioRiskBacktest: React.FC = () => {
   return (
     <div className="space-y-6">
       {/* Control & Safety Header */}
-      <div className="bg-[#0b101b] border border-slate-800 rounded-xl p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+      <div className="bg-white dark:bg-[#0b0d11] border border-gray-200 dark:border-[#1f242d] rounded-xl p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 shadow-xs dark:shadow-none">
         <div className="space-y-1">
-          <h3 className="text-base font-bold text-white flex items-center gap-2">
-            <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+          <h3 className="text-base font-bold text-gray-900 dark:text-white flex items-center gap-2">
+            <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
             <span>Isolated Historical Backtest &amp; Risk Model Comparison (USD 930)</span>
           </h3>
-          <p className="text-xs text-slate-400 max-w-3xl">
+          <p className="text-xs text-gray-500 dark:text-slate-400 max-w-3xl">
             Read-only Capital.com Spot CFD collection across GOLD, US100, OIL_CRUDE, BTCUSD, and ETHUSD.
             Zero live orders placed, modified, or closed · Live AUTO/MANUAL switches preserved.
           </p>
@@ -254,7 +254,7 @@ export const PortfolioRiskBacktest: React.FC = () => {
               type="button"
               disabled={running}
               onClick={() => handleRunBacktest(true)}
-              className="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 border border-slate-700 text-slate-200 text-xs font-medium flex items-center gap-2 whitespace-nowrap transition-colors"
+              className="px-4 py-2 rounded-lg bg-gray-100 hover:bg-gray-200 dark:bg-slate-800 dark:hover:bg-slate-700 disabled:opacity-50 border border-gray-300 dark:border-slate-700 text-gray-800 dark:text-slate-200 text-xs font-medium flex items-center gap-2 whitespace-nowrap transition-colors"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${running ? 'animate-spin' : ''}`} />
               <span>Refresh Capital.com History</span>
@@ -264,24 +264,24 @@ export const PortfolioRiskBacktest: React.FC = () => {
       </div>
 
       {error && (
-        <div className="p-4 rounded-xl bg-rose-950/40 border border-rose-500/40 text-xs text-rose-200 flex items-center gap-2.5">
-          <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+        <div className="p-4 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-500/40 text-xs text-rose-800 dark:text-rose-200 flex items-center gap-2.5">
+          <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
           <span>{error}</span>
         </div>
       )}
 
       {loading && !report && (
-        <div className="bg-[#0b101b] border border-slate-800 rounded-xl p-8 text-center text-xs text-slate-400">
+        <div className="bg-white dark:bg-[#0b0d11] border border-gray-200 dark:border-[#1f242d] rounded-xl p-8 text-center text-xs text-gray-500 dark:text-slate-400">
           Checking cached backtest report...
         </div>
       )}
 
       {!loading && !report && !running && (
-        <div className="bg-[#0b101b] border border-slate-800 rounded-xl p-8 text-center space-y-3">
-          <p className="text-sm font-medium text-slate-200">
+        <div className="bg-white dark:bg-[#0b0d11] border border-gray-200 dark:border-[#1f242d] rounded-xl p-8 text-center space-y-3">
+          <p className="text-sm font-medium text-gray-800 dark:text-slate-200">
             No historical simulation loaded yet.
           </p>
-          <p className="text-xs text-slate-400 max-w-xl mx-auto">
+          <p className="text-xs text-gray-500 dark:text-slate-400 max-w-xl mx-auto">
             Click &ldquo;Run Read-Only Backtest&rdquo; to collect historical 15-minute Bid/Ask OHLC candles from your connected Capital.com feed and evaluate Risk Models A ($10), B ($15), C ($20), and D ($50) on USD 930 starting equity.
           </p>
         </div>
@@ -290,32 +290,32 @@ export const PortfolioRiskBacktest: React.FC = () => {
       {report && (
         <>
           {/* Recommendation Banner */}
-          <div className="bg-[#0b101b] border border-slate-800 rounded-xl p-5 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
+          <div className="bg-white dark:bg-[#0b0d11] border border-gray-200 dark:border-[#1f242d] rounded-xl p-5 space-y-3 shadow-xs dark:shadow-none">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-200 dark:border-[#1f242d] pb-3">
               <div>
-                <div className="text-xs text-slate-400">
+                <div className="text-xs text-gray-500 dark:text-slate-400">
                   Best Risk Model for USD {report.initialEquityUsd} Survival
                 </div>
-                <div className="text-lg font-bold text-white mt-0.5">
+                <div className="text-lg font-bold text-gray-900 dark:text-white mt-0.5">
                   {report.bestModelRecommendation.recommendedModelId === 'NONE_ELIGIBLE'
                     ? 'NO ELIGIBLE MODEL — Strict <= 80.00% Peak Margin Cap Not Satisfied'
                     : `${report.bestModelRecommendation.recommendedModelId.replace('_', ' ')} · Max $${report.bestModelRecommendation.recommendedRiskUsd} Planned Wave Risk · Daily Limit ${report.bestModelRecommendation.recommendedDailyLossLimitPct}% · Open Cap ${report.bestModelRecommendation.recommendedOpenRiskCapPct}%`}
                 </div>
               </div>
-              <div className="text-xs font-mono text-slate-400 tabular-nums">
+              <div className="text-xs font-mono text-gray-500 dark:text-slate-400 tabular-nums">
                 Generated {new Date(report.generatedAt).toLocaleString()}
               </div>
             </div>
-            <ul className="space-y-1.5 text-xs text-slate-300 list-disc list-inside">
+            <ul className="space-y-1.5 text-xs text-gray-700 dark:text-slate-300 list-disc list-inside">
               {report.bestModelRecommendation.rationale.map((item, idx) => (
                 <li key={idx}>{item}</li>
               ))}
             </ul>
             {report.bestModelRecommendation.warnings?.length > 0 && (
-              <div className="pt-2 border-t border-slate-800/80 space-y-1">
+              <div className="pt-2 border-t border-gray-200 dark:border-[#1f242d] space-y-1">
                 {report.bestModelRecommendation.warnings.map((w, idx) => (
-                  <div key={idx} className="text-[11px] text-amber-300 flex items-start gap-1.5">
-                    <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                  <div key={idx} className="text-[11px] text-amber-800 dark:text-amber-300 flex items-start gap-1.5">
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
                     <span>{w}</span>
                   </div>
                 ))}
@@ -324,10 +324,10 @@ export const PortfolioRiskBacktest: React.FC = () => {
           </div>
 
           {/* CSV Downloads */}
-          <div className="bg-[#0b101b] border border-slate-800 rounded-xl p-5 space-y-3">
+          <div className="bg-white dark:bg-[#0b0d11] border border-gray-200 dark:border-[#1f242d] rounded-xl p-5 space-y-3 shadow-xs dark:shadow-none">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h4 className="text-sm font-semibold text-white">Downloadable Audit &amp; Simulation CSV Exports</h4>
-              <span className="text-xs font-mono text-slate-400 tabular-nums">
+              <h4 className="text-sm font-semibold text-gray-900 dark:text-white">Downloadable Audit &amp; Simulation CSV Exports</h4>
+              <span className="text-xs font-mono text-gray-500 dark:text-slate-400 tabular-nums">
                 {report.exportData.candlesCount.toLocaleString()} candles · {report.exportData.bricksCount.toLocaleString()} bricks · {report.exportData.signalsCount.toLocaleString()} signals · {report.exportData.wavesCount.toLocaleString()} waves
               </span>
             </div>
@@ -341,9 +341,9 @@ export const PortfolioRiskBacktest: React.FC = () => {
                       err => setError(err?.message || 'CSV export download failed')
                     );
                   }}
-                  className="px-3.5 py-2 rounded-lg bg-[#141b2d] hover:bg-slate-800 border border-slate-700 text-xs font-medium text-slate-200 flex items-center gap-2 whitespace-nowrap transition-colors"
+                  className="px-3.5 py-2 rounded-lg bg-gray-50 hover:bg-gray-100 dark:bg-[#12161f] dark:hover:bg-slate-800 border border-gray-300 dark:border-[#2a3140] text-xs font-medium text-gray-800 dark:text-slate-200 flex items-center gap-2 whitespace-nowrap transition-colors"
                 >
-                  <Download className="w-3.5 h-3.5 text-cyan-400" />
+                  <Download className="w-3.5 h-3.5 text-blue-700 dark:text-cyan-400" />
                   <span>{ds.label}</span>
                 </button>
               ))}
@@ -351,12 +351,12 @@ export const PortfolioRiskBacktest: React.FC = () => {
           </div>
 
           {/* Model A / B / C / D Side-by-Side Table */}
-          <div className="bg-[#0b101b] border border-slate-800 rounded-xl p-5 space-y-4">
+          <div className="bg-white dark:bg-[#0b0d11] border border-gray-200 dark:border-[#1f242d] rounded-xl p-5 space-y-4 shadow-xs dark:shadow-none">
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-              <h4 className="text-sm font-semibold text-white">
+              <h4 className="text-sm font-semibold text-gray-900 dark:text-white">
                 Combined 5-Instrument Portfolio Comparison (Starting Equity: $930.00)
               </h4>
-              <div className="flex items-center gap-1 p-1 bg-[#070a12] border border-slate-800 rounded-lg">
+              <div className="flex items-center gap-1 p-1 bg-gray-100 dark:bg-[#050608] border border-gray-200 dark:border-[#1f242d] rounded-lg">
                 {(
                   [
                     { id: 'baselineBase', label: 'Signal Baseline (Base)' },
@@ -373,8 +373,8 @@ export const PortfolioRiskBacktest: React.FC = () => {
                     }}
                     className={`px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap transition-colors ${
                       viewRegime === tab.id
-                        ? 'bg-slate-800 text-white'
-                        : 'text-slate-400 hover:text-slate-200'
+                        ? 'bg-white dark:bg-slate-800 text-gray-900 dark:text-white shadow-xs dark:shadow-none'
+                        : 'text-gray-600 dark:text-slate-400 hover:text-gray-900 dark:hover:text-slate-200'
                     }`}
                   >
                     {tab.label}
@@ -386,7 +386,7 @@ export const PortfolioRiskBacktest: React.FC = () => {
             <div className="overflow-x-auto">
               <table className="w-full text-xs text-left border-collapse">
                 <thead>
-                  <tr className="border-b border-slate-800 text-slate-400">
+                  <tr className="border-b border-gray-200 dark:border-[#1f242d] text-gray-500 dark:text-slate-400">
                     <th className="py-2.5 pr-4 font-medium">Risk Model</th>
                     <th className="py-2.5 px-3 text-right font-medium">Waves</th>
                     <th className="py-2.5 px-3 text-right font-medium">Win Rate</th>
@@ -400,7 +400,7 @@ export const PortfolioRiskBacktest: React.FC = () => {
                     <th className="py-2.5 pl-3 text-right font-medium">Blocked (Margin / Lot / Price)</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-800/70 font-mono tabular-nums">
+                <tbody className="divide-y divide-gray-200 dark:divide-[#1f242d] font-mono tabular-nums">
                   {report.models.map(m => {
                     const p = m[viewRegime].portfolio;
                     const selected = m.modelId === selectedModelId;
@@ -412,34 +412,34 @@ export const PortfolioRiskBacktest: React.FC = () => {
                           setSelectedProtectiveId(null);
                         }}
                         className={`cursor-pointer transition-colors ${
-                          selected ? 'bg-slate-800/50' : 'hover:bg-slate-900/60'
+                          selected ? 'bg-blue-50 dark:bg-slate-800/50' : 'hover:bg-gray-50 dark:hover:bg-slate-900/60'
                         }`}
                       >
-                        <td className="py-3 pr-4 font-sans font-semibold text-white">
+                        <td className="py-3 pr-4 font-sans font-semibold text-gray-900 dark:text-white">
                           {m.label}
                         </td>
-                        <td className="py-3 px-3 text-right text-slate-200">{p.totalWavesExecuted}</td>
-                        <td className="py-3 px-3 text-right text-slate-200">{p.winRatePct}%</td>
-                        <td className={`py-3 px-3 text-right font-semibold ${p.netProfitUsd >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                        <td className="py-3 px-3 text-right text-gray-800 dark:text-slate-200">{p.totalWavesExecuted}</td>
+                        <td className="py-3 px-3 text-right text-gray-800 dark:text-slate-200">{p.winRatePct}%</td>
+                        <td className={`py-3 px-3 text-right font-semibold ${p.netProfitUsd >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
                           {p.netProfitUsd >= 0 ? '+' : ''}${p.netProfitUsd.toFixed(2)}
                         </td>
-                        <td className={`py-3 px-3 text-right ${p.returnPct >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                        <td className={`py-3 px-3 text-right ${p.returnPct >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
                           {p.returnPct >= 0 ? '+' : ''}{p.returnPct}%
                         </td>
-                        <td className="py-3 px-3 text-right text-slate-200">
+                        <td className="py-3 px-3 text-right text-gray-800 dark:text-slate-200">
                           {p.profitFactor !== null ? p.profitFactor.toFixed(2) : '—'}
                         </td>
-                        <td className="py-3 px-3 text-right text-rose-300">
+                        <td className="py-3 px-3 text-right text-rose-700 dark:text-rose-300">
                           -${p.maxDrawdownUsd.toFixed(2)} ({p.maxDrawdownPct}%)
                         </td>
-                        <td className="py-3 px-3 text-right text-slate-200">{p.maxConsecutiveLosses}</td>
-                        <td className="py-3 px-3 text-right text-slate-200">
+                        <td className="py-3 px-3 text-right text-gray-800 dark:text-slate-200">{p.maxConsecutiveLosses}</td>
+                        <td className="py-3 px-3 text-right text-gray-800 dark:text-slate-200">
                           ${p.maxSimultaneousOpenRiskUsd.toFixed(0)} ({p.maxSimultaneousOpenRiskPct}%)
                         </td>
-                        <td className="py-3 px-3 text-right text-amber-300">
+                        <td className="py-3 px-3 text-right text-amber-700 dark:text-amber-300">
                           ${p.peakMarginUsedUsd.toFixed(0)} ({p.peakMarginUtilizationPct}%)
                         </td>
-                        <td className="py-3 pl-3 text-right text-slate-400">
+                        <td className="py-3 pl-3 text-right text-gray-500 dark:text-slate-400">
                           {p.blockedMarginCount} / {p.blockedMinLotCount} / {p.rejectedLimitPriceCount}
                         </td>
                       </tr>
@@ -454,19 +454,19 @@ export const PortfolioRiskBacktest: React.FC = () => {
           {activeModelBlock && breakdownScenario && (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
               {/* Per Instrument Breakdown */}
-              <div className="bg-[#0b101b] border border-slate-800 rounded-xl p-5 space-y-3">
+              <div className="bg-white dark:bg-[#0b0d11] border border-gray-200 dark:border-[#1f242d] rounded-xl p-5 space-y-3 shadow-xs dark:shadow-none">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h4 className="text-sm font-semibold text-white">
+                  <h4 className="text-sm font-semibold text-gray-900 dark:text-white">
                     Per-Instrument Breakdown ({activeModelBlock.modelId.replace('_', ' ')})
                   </h4>
-                  <span className="text-[11px] font-mono text-cyan-300">
+                  <span className="text-[11px] font-mono text-blue-700 dark:text-cyan-300">
                     {breakdownScenario.scenarioLabel}
                   </span>
                 </div>
                 <div className="overflow-x-auto">
                   <table className="w-full text-xs text-left border-collapse">
                     <thead>
-                      <tr className="border-b border-slate-800 text-slate-400">
+                      <tr className="border-b border-gray-200 dark:border-[#1f242d] text-gray-500 dark:text-slate-400">
                         <th className="py-2 pr-3 font-medium">Instrument</th>
                         <th className="py-2 px-2 text-right font-medium">Eligible / Raw Bars</th>
                         <th className="py-2 px-2 text-right font-medium">Waves</th>
@@ -475,22 +475,22 @@ export const PortfolioRiskBacktest: React.FC = () => {
                         <th className="py-2 pl-2 text-right font-medium">Max DD</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-800/70 font-mono tabular-nums">
+                    <tbody className="divide-y divide-gray-200 dark:divide-[#1f242d] font-mono tabular-nums">
                       {(['XAUUSD', 'US100', 'USOIL', 'BTCUSD', 'ETHUSD'] as SymbolEpic[]).map(ep => {
                         const row = breakdownScenario.byInstrument[ep];
                         const rawEvents = row.rawQualifiedBarEvents ?? row.totalSignalsQualified;
                         return (
                           <tr key={ep}>
-                            <td className="py-2.5 pr-3 font-sans font-medium text-white">{ep}</td>
-                            <td className="py-2.5 px-2 text-right text-slate-400">
+                            <td className="py-2.5 pr-3 font-sans font-medium text-gray-900 dark:text-white">{ep}</td>
+                            <td className="py-2.5 px-2 text-right text-gray-500 dark:text-slate-400">
                               {row.totalSignalsQualified} / {rawEvents}
                             </td>
-                            <td className="py-2.5 px-2 text-right text-slate-200">{row.totalWavesExecuted}</td>
-                            <td className="py-2.5 px-2 text-right text-slate-200">{row.winRatePct}%</td>
-                            <td className={`py-2.5 px-2 text-right font-semibold ${row.netProfitUsd >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                            <td className="py-2.5 px-2 text-right text-gray-800 dark:text-slate-200">{row.totalWavesExecuted}</td>
+                            <td className="py-2.5 px-2 text-right text-gray-800 dark:text-slate-200">{row.winRatePct}%</td>
+                            <td className={`py-2.5 px-2 text-right font-semibold ${row.netProfitUsd >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
                               {row.netProfitUsd >= 0 ? '+' : ''}${row.netProfitUsd.toFixed(2)}
                             </td>
-                            <td className="py-2.5 pl-2 text-right text-rose-300">
+                            <td className="py-2.5 pl-2 text-right text-rose-700 dark:text-rose-300">
                               {row.maxDrawdownPct}%
                             </td>
                           </tr>
@@ -502,19 +502,19 @@ export const PortfolioRiskBacktest: React.FC = () => {
               </div>
 
               {/* Protective Risk Scenarios */}
-              <div className="bg-[#0b101b] border border-slate-800 rounded-xl p-5 space-y-3">
+              <div className="bg-white dark:bg-[#0b0d11] border border-gray-200 dark:border-[#1f242d] rounded-xl p-5 space-y-3 shadow-xs dark:shadow-none">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h4 className="text-sm font-semibold text-white">
+                  <h4 className="text-sm font-semibold text-gray-900 dark:text-white">
                     Protective Guardrails ({activeModelBlock.modelId.replace('_', ' ')})
                   </h4>
-                  <span className="text-[11px] text-slate-400">
+                  <span className="text-[11px] text-gray-500 dark:text-slate-400">
                     Click any row to inspect 5-instrument breakdown
                   </span>
                 </div>
                 <div className="overflow-x-auto">
                   <table className="w-full text-xs text-left border-collapse">
                     <thead>
-                      <tr className="border-b border-slate-800 text-slate-400">
+                      <tr className="border-b border-gray-200 dark:border-[#1f242d] text-gray-500 dark:text-slate-400">
                         <th className="py-2 pr-3 font-medium">Scenario</th>
                         <th className="py-2 px-2 text-right font-medium">Waves</th>
                         <th className="py-2 px-2 text-right font-medium">Net PnL</th>
@@ -523,7 +523,7 @@ export const PortfolioRiskBacktest: React.FC = () => {
                         <th className="py-2 pl-2 text-right font-medium">Blocked</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-800/70 font-mono tabular-nums">
+                    <tbody className="divide-y divide-gray-200 dark:divide-[#1f242d] font-mono tabular-nums">
                       {activeModelBlock.protectiveScenarios.map(ps => {
                         const isSel = selectedProtectiveId === ps.scenarioId;
                         const totalBlocked =
@@ -537,21 +537,21 @@ export const PortfolioRiskBacktest: React.FC = () => {
                               setSelectedProtectiveId(isSel ? null : ps.scenarioId)
                             }
                             className={`cursor-pointer transition-colors ${
-                              isSel ? 'bg-slate-800/60' : 'hover:bg-slate-900/60'
+                              isSel ? 'bg-blue-50 dark:bg-slate-800/60' : 'hover:bg-gray-50 dark:hover:bg-slate-900/60'
                             }`}
                           >
-                            <td className="py-2.5 pr-3 font-sans text-slate-200">{ps.scenarioLabel}</td>
-                            <td className="py-2.5 px-2 text-right text-slate-200">{ps.portfolio.totalWavesExecuted}</td>
-                            <td className={`py-2.5 px-2 text-right font-semibold ${ps.portfolio.netProfitUsd >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                            <td className="py-2.5 pr-3 font-sans text-gray-800 dark:text-slate-200">{ps.scenarioLabel}</td>
+                            <td className="py-2.5 px-2 text-right text-gray-800 dark:text-slate-200">{ps.portfolio.totalWavesExecuted}</td>
+                            <td className={`py-2.5 px-2 text-right font-semibold ${ps.portfolio.netProfitUsd >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
                               {ps.portfolio.netProfitUsd >= 0 ? '+' : ''}${ps.portfolio.netProfitUsd.toFixed(2)}
                             </td>
-                            <td className="py-2.5 px-2 text-right text-rose-300">
+                            <td className="py-2.5 px-2 text-right text-rose-700 dark:text-rose-300">
                               {ps.portfolio.maxDrawdownPct}%
                             </td>
-                            <td className="py-2.5 px-2 text-right text-amber-300">
+                            <td className="py-2.5 px-2 text-right text-amber-700 dark:text-amber-300">
                               {ps.portfolio.peakMarginUtilizationPct}%
                             </td>
-                            <td className="py-2.5 pl-2 text-right text-slate-400">
+                            <td className="py-2.5 pl-2 text-right text-gray-500 dark:text-slate-400">
                               {totalBlocked}
                             </td>
                           </tr>
@@ -566,12 +566,12 @@ export const PortfolioRiskBacktest: React.FC = () => {
 
           {/* Historical Collection Coverage & Ambiguities */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            <div className="bg-[#0b101b] border border-slate-800 rounded-xl p-5 space-y-3">
-              <h4 className="text-sm font-semibold text-white">Capital.com Historical 15m Data Coverage</h4>
+            <div className="bg-white dark:bg-[#0b0d11] border border-gray-200 dark:border-[#1f242d] rounded-xl p-5 space-y-3 shadow-xs dark:shadow-none">
+              <h4 className="text-sm font-semibold text-gray-900 dark:text-white">Capital.com Historical 15m Data Coverage</h4>
               <div className="overflow-x-auto">
                 <table className="w-full text-xs text-left border-collapse">
                   <thead>
-                    <tr className="border-b border-slate-800 text-slate-400">
+                    <tr className="border-b border-gray-200 dark:border-[#1f242d] text-gray-500 dark:text-slate-400">
                       <th className="py-2 pr-3 font-medium">Symbol</th>
                       <th className="py-2 px-2 text-right font-medium">Candles</th>
                       <th className="py-2 px-2 text-right font-medium">Days</th>
@@ -579,16 +579,16 @@ export const PortfolioRiskBacktest: React.FC = () => {
                       <th className="py-2 pl-2 font-medium">Range (UTC)</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-800/70 font-mono tabular-nums">
+                  <tbody className="divide-y divide-gray-200 dark:divide-[#1f242d] font-mono tabular-nums">
                     {(['XAUUSD', 'US100', 'USOIL', 'BTCUSD', 'ETHUSD'] as SymbolEpic[]).map(ep => {
                       const s = report.collectionSummary[ep];
                       return (
                         <tr key={ep}>
-                          <td className="py-2 pr-3 font-sans font-medium text-white">{ep} ({s.brokerEpic})</td>
-                          <td className="py-2 px-2 text-right text-slate-200">{s.candleCount.toLocaleString()}</td>
-                          <td className="py-2 px-2 text-right text-slate-200">{s.durationDays}d</td>
-                          <td className="py-2 px-2 text-right text-cyan-300">{s.avgSpread}</td>
-                          <td className="py-2 pl-2 text-slate-400">
+                          <td className="py-2 pr-3 font-sans font-medium text-gray-900 dark:text-white">{ep} ({s.brokerEpic})</td>
+                          <td className="py-2 px-2 text-right text-gray-800 dark:text-slate-200">{s.candleCount.toLocaleString()}</td>
+                          <td className="py-2 px-2 text-right text-gray-800 dark:text-slate-200">{s.durationDays}d</td>
+                          <td className="py-2 px-2 text-right text-blue-700 dark:text-cyan-300">{s.avgSpread}</td>
+                          <td className="py-2 pl-2 text-gray-500 dark:text-slate-400">
                             {s.startIso ? s.startIso.slice(0, 10) : '—'} to {s.endIso ? s.endIso.slice(0, 10) : '—'}
                           </td>
                         </tr>
@@ -599,9 +599,9 @@ export const PortfolioRiskBacktest: React.FC = () => {
               </div>
             </div>
 
-            <div className="bg-[#0b101b] border border-slate-800 rounded-xl p-5 space-y-3">
-              <h4 className="text-sm font-semibold text-white">Strategy Ambiguities &amp; Modeling Limitations</h4>
-              <ul className="space-y-2 text-xs text-slate-300 leading-relaxed">
+            <div className="bg-white dark:bg-[#0b0d11] border border-gray-200 dark:border-[#1f242d] rounded-xl p-5 space-y-3 shadow-xs dark:shadow-none">
+              <h4 className="text-sm font-semibold text-gray-900 dark:text-white">Strategy Ambiguities &amp; Modeling Limitations</h4>
+              <ul className="space-y-2 text-xs text-gray-700 dark:text-slate-300 leading-relaxed">
                 {report.ambiguitiesAndLimitations.map((note, idx) => (
                   <li key={idx}>{note}</li>
                 ))}

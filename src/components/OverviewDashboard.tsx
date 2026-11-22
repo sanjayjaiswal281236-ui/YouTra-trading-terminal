@@ -62,31 +62,31 @@ const INSTRUMENT_CARD_META: Record<
     title: 'XAUUSD',
     tag: 'GOL',
     subtitle: 'Gold (XAU/USD) · Commodities',
-    tagClass: 'bg-[#271a0b] text-[#f59e0b] border border-[#78350f]/60',
+    tagClass: 'bg-amber-50 dark:bg-[#271a0b] text-amber-800 dark:text-[#f59e0b] border border-amber-300 dark:border-[#78350f]/60',
   },
   US100: {
     title: 'US100',
     tag: 'US1',
     subtitle: 'Nasdaq 100 Index · Indices',
-    tagClass: 'bg-[#0d223e] text-[#38bdf8] border border-[#0369a1]/60',
+    tagClass: 'bg-sky-50 dark:bg-[#0d223e] text-sky-800 dark:text-[#38bdf8] border border-sky-300 dark:border-[#0369a1]/60',
   },
   ETHUSD: {
     title: 'ETHUSD',
     tag: 'ETH',
     subtitle: 'Ethereum (ETH/USD) · Crypto',
-    tagClass: 'bg-[#291238] text-[#c084fc] border border-[#9333ea]/60',
+    tagClass: 'bg-purple-50 dark:bg-[#291238] text-purple-800 dark:text-[#c084fc] border border-purple-300 dark:border-[#9333ea]/60',
   },
   BTCUSD: {
     title: 'BTCUSD',
     tag: 'BTC',
     subtitle: 'Bitcoin (BTC/USD) · Crypto',
-    tagClass: 'bg-[#291238] text-[#c084fc] border border-[#9333ea]/60',
+    tagClass: 'bg-purple-50 dark:bg-[#291238] text-purple-800 dark:text-[#c084fc] border border-purple-300 dark:border-[#9333ea]/60',
   },
   USOIL: {
     title: 'USOIL',
     tag: 'OIL',
     subtitle: 'WTI Crude Oil (USOIL) · Commodities',
-    tagClass: 'bg-[#271a0b] text-[#f59e0b] border border-[#78350f]/60',
+    tagClass: 'bg-amber-50 dark:bg-[#271a0b] text-amber-800 dark:text-[#f59e0b] border border-amber-300 dark:border-[#78350f]/60',
   },
 };
 
@@ -288,12 +288,12 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
         <div
           className={`rounded-2xl border p-3.5 px-4 flex flex-wrap items-center justify-between gap-3 font-mono text-xs ${
             authStatus === 'EXPIRED' || authStatus === 'DISCONNECTED'
-              ? 'border-rose-500/50 bg-rose-950/30 text-rose-200'
-              : 'border-amber-500/50 bg-amber-950/25 text-amber-200'
+              ? 'border-rose-300 dark:border-rose-500/50 bg-rose-50 dark:bg-rose-950/30 text-rose-900 dark:text-rose-200'
+              : 'border-amber-300 dark:border-amber-500/50 bg-amber-50 dark:bg-amber-950/25 text-amber-900 dark:text-amber-200'
           }`}
         >
           <div className="flex flex-wrap items-center gap-2.5">
-            <span className="px-2 py-0.5 rounded font-extrabold bg-amber-500/20 border border-amber-400/40 text-amber-300">
+            <span className="px-2 py-0.5 rounded font-extrabold bg-amber-100 dark:bg-amber-500/20 border border-amber-300 dark:border-amber-400/40 text-amber-800 dark:text-amber-300">
               {authStatus === 'EXPIRED' || authStatus === 'DISCONNECTED' ? `BROKER AUTH: ${authStatus}` : 'GLOBAL PAUSE ACTIVE'}
             </span>
             <span>
@@ -319,7 +319,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
           Only appears when a real broker execution response is confirmed
          ===================================================================== */}
       {recentExecution && (
-        <div className="rounded-2xl border border-emerald-500/60 bg-[#071813] p-4 shadow-2xl flex flex-wrap items-center justify-between gap-3 animate-execution-card font-mono text-xs">
+        <div className="rounded-2xl border border-emerald-300 dark:border-emerald-500/60 bg-emerald-50 dark:bg-[#071813] p-4 shadow-xl dark:shadow-2xl flex flex-wrap items-center justify-between gap-3 animate-execution-card font-mono text-xs">
           <div className="flex flex-wrap items-center gap-3">
             <span
               className={`px-2.5 py-1 rounded-lg font-extrabold text-white ${
@@ -328,26 +328,26 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
             >
               {recentExecution.direction} EXECUTION CONFIRMED
             </span>
-            <span className="text-white font-extrabold text-sm">
+            <span className="text-gray-900 dark:text-white font-extrabold text-sm">
               {INSTRUMENT_DISPLAY_META[recentExecution.epic]?.title || recentExecution.epic}
             </span>
-            <span className="text-slate-300">
-              Confirmed Price: <strong className="text-amber-400">${recentExecution.price.toLocaleString()}</strong>
+            <span className="text-gray-700 dark:text-slate-300">
+              Confirmed Price: <strong className="text-amber-700 dark:text-amber-400">${recentExecution.price.toLocaleString()}</strong>
             </span>
-            <span className="text-slate-300">
-              Actual Quantity: <strong className="text-cyan-400">{recentExecution.quantity} Lots</strong>
+            <span className="text-gray-700 dark:text-slate-300">
+              Actual Quantity: <strong className="text-blue-700 dark:text-cyan-400">{recentExecution.quantity} Lots</strong>
             </span>
-            <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-bold">
+            <span className="px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-500/40 font-bold">
               {recentExecution.status}
             </span>
             {recentExecution.dealId && (
-              <span className="text-slate-400 text-[11px]">Deal ID: {recentExecution.dealId}</span>
+              <span className="text-gray-500 dark:text-slate-400 text-[11px]">Deal ID: {recentExecution.dealId}</span>
             )}
           </div>
           <button
             type="button"
             onClick={() => setRecentExecution(null)}
-            className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px]"
+            className="px-2.5 py-1 rounded-lg bg-gray-200 hover:bg-gray-300 dark:bg-slate-800 dark:hover:bg-slate-700 text-gray-800 dark:text-slate-300 text-[11px]"
           >
             Dismiss ✕
           </button>
@@ -368,8 +368,8 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
             <span
               className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded border ${
                 !isConnected
-                  ? 'bg-rose-500/15 text-rose-400 border-rose-500/35'
-                  : 'bg-emerald-500/15 text-emerald-400 border-emerald-500/35'
+                  ? 'bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-400 border-rose-200 dark:border-rose-500/35'
+                  : 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-200 dark:border-emerald-500/35'
               }`}
             >
               {primaryAccount?.name || 'Sanjay Jaiswal (Live)'}
@@ -379,16 +379,16 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
           <div className="flex items-center gap-3 text-xs font-mono">
             {lastBrokerReconciliationAt && (
               <span className={`hidden sm:inline ${textMuted}`}>
-                Synced: <strong className="text-slate-300">{new Date(lastBrokerReconciliationAt).toLocaleTimeString()}</strong>
+                Synced: <strong className="text-gray-800 dark:text-slate-300">{new Date(lastBrokerReconciliationAt).toLocaleTimeString()}</strong>
               </span>
             )}
             <span className={textMuted}>
-              Margin: <strong className="text-amber-500">Broker-Specific (2x–20x)</strong>
+              Margin: <strong className="text-amber-700 dark:text-amber-500">Broker-Specific (2x–20x)</strong>
             </span>
             <button
               type="button"
               onClick={() => onNavigateTab('portfolios')}
-              className="text-cyan-500 hover:underline font-semibold flex items-center gap-1"
+              className="text-blue-700 dark:text-cyan-400 hover:underline font-semibold flex items-center gap-1"
             >
               <span>Manage Broker Account</span>
               <ArrowUpRight className="w-3.5 h-3.5" />
@@ -533,7 +533,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
               title: epic,
               tag: epic.slice(0, 3).toUpperCase(),
               subtitle: sym.name,
-              tagClass: 'bg-slate-800 text-slate-300 border border-slate-700',
+              tagClass: 'bg-gray-100 dark:bg-slate-800 text-gray-800 dark:text-slate-300 border border-gray-300 dark:border-slate-700',
             };
 
             const isSelected = selectedEpic === epic;
@@ -560,16 +560,16 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
               <div
                 key={epic}
                 onClick={() => onSelectEpic(epic)}
-                className={`rounded-2xl p-5 flex flex-col justify-between space-y-4 transition-all duration-200 border cursor-pointer overflow-hidden ${
+                className={`rounded-2xl p-5 flex flex-col justify-between space-y-4 transition-all duration-200 border cursor-pointer overflow-hidden shadow-xs dark:shadow-none ${
                   isFrozen
-                    ? 'border-amber-500/45 bg-[#090d14] shadow-[0_0_24px_rgba(245,158,11,0.06)]'
+                    ? 'border-amber-300 dark:border-amber-500/45 bg-white dark:bg-[#0b0d11] dark:shadow-[0_0_24px_rgba(245,158,11,0.06)]'
                     : isQualified
                     ? isBull
-                      ? 'border-emerald-500/45 bg-[#090d14] shadow-[0_0_24px_rgba(16,185,129,0.07)]'
-                      : 'border-rose-500/45 bg-[#090d14] shadow-[0_0_24px_rgba(244,63,94,0.07)]'
+                      ? 'border-emerald-300 dark:border-emerald-500/45 bg-white dark:bg-[#0b0d11] dark:shadow-[0_0_24px_rgba(16,185,129,0.07)]'
+                      : 'border-rose-300 dark:border-rose-500/45 bg-white dark:bg-[#0b0d11] dark:shadow-[0_0_24px_rgba(244,63,94,0.07)]'
                     : isSelected
-                    ? 'border-slate-700 bg-[#090d14]'
-                    : 'border-slate-800/85 bg-[#090d14] hover:border-slate-700/90'
+                    ? 'border-gray-400 dark:border-[#2a3140] bg-white dark:bg-[#0b0d11]'
+                    : 'border-gray-200 dark:border-[#1f242d] bg-white dark:bg-[#0b0d11] hover:border-gray-300 dark:hover:border-[#2a3140]'
                 }`}
               >
                 {/* 1. Header: Tag Box, Title + LIVE badge, Subtitle + Single Mode Pill */}
@@ -582,14 +582,14 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                     </div>
                     <div className="min-w-0">
                       <div className="flex items-center gap-2">
-                        <span className="text-lg font-extrabold text-white tracking-tight leading-none">
+                        <span className="text-lg font-extrabold text-gray-900 dark:text-white tracking-tight leading-none">
                           {meta.title}
                         </span>
-                        <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+                        <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-500/30">
                           LIVE
                         </span>
                       </div>
-                      <div className="text-xs text-slate-400 font-medium truncate mt-1">
+                      <div className="text-xs text-gray-500 dark:text-slate-400 font-medium truncate mt-1">
                         {meta.subtitle}
                       </div>
                     </div>
@@ -604,8 +604,8 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                     }}
                     className={`px-3 py-1.5 rounded-xl text-xs font-mono font-bold flex items-center gap-1.5 border transition shrink-0 ${
                       isAuto
-                        ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/50 shadow-[0_0_12px_rgba(16,185,129,0.2)]'
-                        : 'bg-[#111726] hover:bg-slate-800 text-slate-200 border-slate-700/80'
+                        ? 'bg-emerald-50 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-500/50 dark:shadow-[0_0_12px_rgba(16,185,129,0.2)]'
+                        : 'bg-gray-50 hover:bg-gray-100 dark:bg-[#12161f] dark:hover:bg-slate-800 text-gray-800 dark:text-slate-200 border-gray-300 dark:border-[#2a3140]'
                     }`}
                     title={
                       isAuto
@@ -613,29 +613,29 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                         : 'MANUAL Mode Active — Click to switch to AUTO'
                     }
                   >
-                    <Zap className={`w-3.5 h-3.5 ${isAuto ? 'text-emerald-400 animate-pulse' : 'text-slate-400'}`} />
+                    <Zap className={`w-3.5 h-3.5 ${isAuto ? 'text-emerald-600 dark:text-emerald-400 animate-pulse' : 'text-gray-500 dark:text-slate-400'}`} />
                     <span>{isAuto ? 'AUTO' : 'MANUAL'}</span>
                   </button>
                 </div>
 
                 {/* 2. Current Market Price & ATR Inset Card (Zero Overflow even on 5-digit BTC prices) */}
                 <div
-                  className={`rounded-xl bg-[#0d131f]/90 border border-slate-800/80 p-3.5 transition-colors ${
+                  className={`rounded-xl bg-gray-50 dark:bg-[#12161f] border border-gray-200 dark:border-[#1f242d] p-3.5 transition-colors ${
                     flash === 'up' ? 'animate-flash-up' : flash === 'down' ? 'animate-flash-down' : ''
                   }`}
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <div className="text-[10px] font-mono uppercase tracking-wider text-slate-400 font-semibold">
+                      <div className="text-[10px] font-mono uppercase tracking-wider text-gray-500 dark:text-slate-400 font-semibold">
                         CURRENT MARKET PRICE
                       </div>
                       <div className="flex items-baseline gap-1.5 mt-1 flex-wrap">
-                        <span className="text-xl sm:text-2xl font-mono font-extrabold text-white tracking-tight tabular-nums leading-none">
+                        <span className="text-xl sm:text-2xl font-mono font-extrabold text-gray-900 dark:text-white tracking-tight tabular-nums leading-none">
                           ${fmtPrice(sym.cmp, sym.tick)}
                         </span>
                         <span
                           className={`text-xs font-mono font-bold tabular-nums ${
-                            isChangePos ? 'text-emerald-400' : 'text-rose-400'
+                            isChangePos ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
                           }`}
                         >
                           {isChangePos ? '+' : ''}
@@ -647,8 +647,8 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                     <span
                       className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-xs font-mono font-bold border shrink-0 ${
                         isBull
-                          ? 'bg-emerald-950/60 text-emerald-400 border-emerald-500/40'
-                          : 'bg-rose-950/60 text-rose-400 border-rose-500/40'
+                          ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 border-emerald-300 dark:border-emerald-500/40'
+                          : 'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-400 border-rose-300 dark:border-rose-500/40'
                       }`}
                     >
                       {isBull ? <TrendingUp className="w-3.5 h-3.5" /> : <TrendingDown className="w-3.5 h-3.5" />}
@@ -656,22 +656,22 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                     </span>
                   </div>
 
-                  <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 mt-2.5 pt-2 border-t border-slate-800/60 text-[11px] font-mono text-slate-400 tabular-nums">
+                  <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 mt-2.5 pt-2 border-t border-gray-200 dark:border-[#1f242d] text-[11px] font-mono text-gray-500 dark:text-slate-400 tabular-nums">
                     <span>
-                      Bid: <span className="text-slate-300">${fmtPrice(sym.bid || sym.cmp, sym.tick)}</span> · Ask:{' '}
-                      <span className="text-slate-300">${fmtPrice(sym.ask || sym.cmp, sym.tick)}</span>
+                      Bid: <span className="text-gray-800 dark:text-slate-300">${fmtPrice(sym.bid || sym.cmp, sym.tick)}</span> · Ask:{' '}
+                      <span className="text-gray-800 dark:text-slate-300">${fmtPrice(sym.ask || sym.cmp, sym.tick)}</span>
                     </span>
                     <span>
-                      ATR 23h: <strong className="text-slate-200">${fmtPrice(sym.atr23h, sym.tick)}</strong> · Brick:{' '}
-                      <strong className="text-cyan-400">${fmtPrice(sym.brickSize, sym.tick)}</strong>
+                      ATR 23h: <strong className="text-gray-900 dark:text-slate-200">${fmtPrice(sym.atr23h, sym.tick)}</strong> · Brick:{' '}
+                      <strong className="text-blue-700 dark:text-cyan-400">${fmtPrice(sym.brickSize, sym.tick)}</strong>
                     </span>
                   </div>
                 </div>
 
                 {/* 3. Live Renko Sequence Inset Card (18 Crisp Vertical Bricks + Full Chart Link) */}
-                <div className="rounded-xl bg-[#0d131f]/90 border border-slate-800/80 p-3.5 space-y-2.5">
+                <div className="rounded-xl bg-gray-50 dark:bg-[#12161f] border border-gray-200 dark:border-[#1f242d] p-3.5 space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-[10px] font-mono uppercase tracking-wider text-slate-400 font-semibold truncate">
+                    <span className="text-[10px] font-mono uppercase tracking-wider text-gray-500 dark:text-slate-400 font-semibold truncate">
                       LIVE RENKO SEQUENCE (LAST 18 BRICKS · WAVE #{sym.waveCount || 10})
                     </span>
                     <button
@@ -680,7 +680,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                         e.stopPropagation();
                         onSelectInstrumentForChart(epic);
                       }}
-                      className="text-[11px] font-mono font-bold text-cyan-400 hover:text-cyan-300 underline-offset-2 hover:underline flex items-center gap-0.5 shrink-0"
+                      className="text-[11px] font-mono font-bold text-blue-700 hover:text-blue-800 dark:text-cyan-400 dark:hover:text-cyan-300 underline-offset-2 hover:underline flex items-center gap-0.5 shrink-0"
                     >
                       <span>Full Chart</span>
                       <ArrowUpRight className="w-3.5 h-3.5" />
@@ -707,51 +707,51 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                 {/* 4. Single Signal Status Line + Unified 4-Column Strategy Levels Pill */}
                 <div className="space-y-2">
                   <div className="flex items-center justify-between text-xs font-mono px-0.5">
-                    <span className="text-slate-400">Signal Status:</span>
+                    <span className="text-gray-500 dark:text-slate-400">Signal Status:</span>
                     {isFrozen ? (
-                      <span className="text-amber-400 font-extrabold flex items-center gap-1">
-                        <Lock className="w-3.5 h-3.5 text-amber-400" />
+                      <span className="text-amber-700 dark:text-amber-400 font-extrabold flex items-center gap-1">
+                        <Lock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
                         <span>
                           FROZEN ({sym.activeSide || (isBull ? 'BUY' : 'SELL')} 1 &amp; 2 SENT)
                         </span>
                       </span>
                     ) : isQualified ? (
-                      <span className={`font-extrabold flex items-center gap-1 ${isBull ? 'text-emerald-400' : 'text-rose-400'}`}>
+                      <span className={`font-extrabold flex items-center gap-1 ${isBull ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
                         <span>✓</span>
                         <span>QUALIFIED {isBull ? 'LONG' : 'SHORT'}</span>
                       </span>
                     ) : (
-                      <span className="text-slate-200 font-bold">
+                      <span className="text-gray-800 dark:text-slate-200 font-bold">
                         WAITING BRICK ({isBull ? sym.greenRun % 2 || 1 : sym.redRun % 2 || 1}/2)
                       </span>
                     )}
                   </div>
 
                   {/* Unified 4-Column Strategy Levels Container */}
-                  <div className="rounded-xl bg-[#0d131f]/90 border border-slate-800/80 px-2.5 py-2.5 grid grid-cols-4 gap-1.5 text-center font-mono">
+                  <div className="rounded-xl bg-gray-50 dark:bg-[#12161f] border border-gray-200 dark:border-[#1f242d] px-2.5 py-2.5 grid grid-cols-4 gap-1.5 text-center font-mono">
                     {isBull ? (
                       <>
                         <div>
-                          <div className="text-[9px] text-slate-400 uppercase">BUY 1 (NO TP)</div>
-                          <div className="text-xs font-extrabold text-emerald-400 mt-0.5 tabular-nums truncate">
+                          <div className="text-[9px] text-gray-500 dark:text-slate-400 uppercase">BUY 1 (NO TP)</div>
+                          <div className="text-xs font-extrabold text-emerald-600 dark:text-emerald-400 mt-0.5 tabular-nums truncate">
                             ${fmtPrice(sym.buy1Stop || sym.cmp + sym.brickSize, sym.tick)}
                           </div>
                         </div>
                         <div>
-                          <div className="text-[9px] text-slate-400 uppercase">BUY 2 (50%)</div>
-                          <div className="text-xs font-extrabold text-cyan-400 mt-0.5 tabular-nums truncate">
+                          <div className="text-[9px] text-gray-500 dark:text-slate-400 uppercase">BUY 2 (50%)</div>
+                          <div className="text-xs font-extrabold text-blue-700 dark:text-cyan-400 mt-0.5 tabular-nums truncate">
                             ${fmtPrice(sym.buy2Limit || sym.cmp - sym.brickSize * 0.5, sym.tick)}
                           </div>
                         </div>
                         <div>
-                          <div className="text-[9px] text-rose-400/90 uppercase">REV SL</div>
-                          <div className="text-xs font-extrabold text-rose-400 mt-0.5 tabular-nums truncate">
+                          <div className="text-[9px] text-rose-700 dark:text-rose-400/90 uppercase">REV SL</div>
+                          <div className="text-xs font-extrabold text-rose-600 dark:text-rose-400 mt-0.5 tabular-nums truncate">
                             ${fmtPrice(sym.longRevExit || sym.cmp - sym.brickSize * 2, sym.tick)}
                           </div>
                         </div>
                         <div>
-                          <div className="text-[9px] text-slate-400 uppercase">BUY 2 TP (5B)</div>
-                          <div className="text-xs font-extrabold text-amber-400 mt-0.5 tabular-nums truncate">
+                          <div className="text-[9px] text-gray-500 dark:text-slate-400 uppercase">BUY 2 TP (5B)</div>
+                          <div className="text-xs font-extrabold text-amber-700 dark:text-amber-400 mt-0.5 tabular-nums truncate">
                             ${fmtPrice(sym.longTp || (sym.buy2Limit || sym.cmp - sym.brickSize * 0.5) + sym.brickSize * 5, sym.tick)}
                           </div>
                         </div>
@@ -759,26 +759,26 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                     ) : (
                       <>
                         <div>
-                          <div className="text-[9px] text-slate-400 uppercase">SELL 1 (NO TP)</div>
-                          <div className="text-xs font-extrabold text-rose-400 mt-0.5 tabular-nums truncate">
+                          <div className="text-[9px] text-gray-500 dark:text-slate-400 uppercase">SELL 1 (NO TP)</div>
+                          <div className="text-xs font-extrabold text-rose-600 dark:text-rose-400 mt-0.5 tabular-nums truncate">
                             ${fmtPrice(sym.sell1Stop || sym.cmp - sym.brickSize, sym.tick)}
                           </div>
                         </div>
                         <div>
-                          <div className="text-[9px] text-slate-400 uppercase">SELL 2 (50%)</div>
-                          <div className="text-xs font-extrabold text-cyan-400 mt-0.5 tabular-nums truncate">
+                          <div className="text-[9px] text-gray-500 dark:text-slate-400 uppercase">SELL 2 (50%)</div>
+                          <div className="text-xs font-extrabold text-blue-700 dark:text-cyan-400 mt-0.5 tabular-nums truncate">
                             ${fmtPrice(sym.sell2Limit || sym.cmp + sym.brickSize * 0.5, sym.tick)}
                           </div>
                         </div>
                         <div>
-                          <div className="text-[9px] text-rose-400/90 uppercase">REV SL</div>
-                          <div className="text-xs font-extrabold text-rose-400 mt-0.5 tabular-nums truncate">
+                          <div className="text-[9px] text-rose-700 dark:text-rose-400/90 uppercase">REV SL</div>
+                          <div className="text-xs font-extrabold text-rose-600 dark:text-rose-400 mt-0.5 tabular-nums truncate">
                             ${fmtPrice(sym.shortRevExit || sym.cmp + sym.brickSize * 2, sym.tick)}
                           </div>
                         </div>
                         <div>
-                          <div className="text-[9px] text-slate-400 uppercase">SELL 2 TP (5B)</div>
-                          <div className="text-xs font-extrabold text-amber-400 mt-0.5 tabular-nums truncate">
+                          <div className="text-[9px] text-gray-500 dark:text-slate-400 uppercase">SELL 2 TP (5B)</div>
+                          <div className="text-xs font-extrabold text-amber-700 dark:text-amber-400 mt-0.5 tabular-nums truncate">
                             ${fmtPrice(sym.shortTp || (sym.sell2Limit || sym.cmp + sym.brickSize * 0.5) - sym.brickSize * 5, sym.tick)}
                           </div>
                         </div>
@@ -788,28 +788,28 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                 </div>
 
                 {/* 5. Open Positions, Pending Orders & Unrealized P&L */}
-                <div className="grid grid-cols-3 pt-2.5 border-t border-slate-800/80 font-mono text-xs">
+                <div className="grid grid-cols-3 pt-2.5 border-t border-gray-200 dark:border-[#1f242d] font-mono text-xs">
                   <div>
-                    <div className="text-[10px] text-slate-400">Open Positions</div>
-                    <div className={`font-extrabold mt-0.5 ${symOpenPositions.length > 0 ? 'text-emerald-400' : 'text-white'}`}>
+                    <div className="text-[10px] text-gray-500 dark:text-slate-400">Open Positions</div>
+                    <div className={`font-extrabold mt-0.5 ${symOpenPositions.length > 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-gray-900 dark:text-white'}`}>
                       {symOpenPositions.length} {symOpenPositions.length === 1 ? 'Deal' : 'Deals'}
                     </div>
                   </div>
                   <div>
-                    <div className="text-[10px] text-slate-400">Pending Orders</div>
-                    <div className={`font-extrabold mt-0.5 ${symPendingOrders.length > 0 ? 'text-cyan-400' : 'text-white'}`}>
+                    <div className="text-[10px] text-gray-500 dark:text-slate-400">Pending Orders</div>
+                    <div className={`font-extrabold mt-0.5 ${symPendingOrders.length > 0 ? 'text-blue-700 dark:text-cyan-400' : 'text-gray-900 dark:text-white'}`}>
                       {symPendingOrders.length} {symPendingOrders.length === 1 ? 'Limit' : 'Limits'}
                     </div>
                   </div>
                   <div className="text-right">
-                    <div className="text-[10px] text-slate-400">Unrealized P&amp;L</div>
+                    <div className="text-[10px] text-gray-500 dark:text-slate-400">Unrealized P&amp;L</div>
                     <div
                       className={`font-extrabold mt-0.5 tabular-nums ${
                         symOpenPositions.length === 0
-                          ? 'text-white'
+                          ? 'text-gray-900 dark:text-white'
                           : symUnrealizedPnl >= 0
-                          ? 'text-emerald-400'
-                          : 'text-rose-400'
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-rose-600 dark:text-rose-400'
                       }`}
                     >
                       {symOpenPositions.length === 0
@@ -829,19 +829,19 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                       setTempM1(String(m1));
                       setTempM2(String(m2));
                     }}
-                    className="px-2.5 py-1.5 rounded-xl bg-[#0d131f] hover:bg-slate-800/90 border border-slate-800 text-white font-bold flex items-center gap-1.5 transition"
+                    className="px-2.5 py-1.5 rounded-xl bg-gray-50 hover:bg-gray-100 dark:bg-[#12161f] dark:hover:bg-slate-800/90 border border-gray-300 dark:border-[#2a3140] text-gray-900 dark:text-white font-bold flex items-center gap-1.5 transition"
                   >
-                    <Percent className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    <Percent className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
                     <span>
                       Margin: {m1}% + {m2}% ({totalMarginPct}% · Cap ${sym.diagnostics?.maxMarginAllocationUsd ?? primaryAccount?.maxMarginAllocationUsd ?? 100})
                     </span>
-                    <Sliders className="w-3 h-3 text-slate-400 shrink-0" />
+                    <Sliders className="w-3 h-3 text-gray-500 dark:text-slate-400 shrink-0" />
                   </button>
 
-                  <div className="text-slate-400 text-[11px] tabular-nums truncate">
-                    Size: <span className="text-slate-300 font-semibold">{sizes.l1} + {sizes.l2}</span>
+                  <div className="text-gray-500 dark:text-slate-400 text-[11px] tabular-nums truncate">
+                    Size: <span className="text-gray-800 dark:text-slate-300 font-semibold">{sizes.l1} + {sizes.l2}</span>
                     {sym.brokerSpecs?.effectiveLeverage ? (
-                      <span className="text-amber-400/90 ml-1">
+                      <span className="text-amber-700 dark:text-amber-400/90 ml-1">
                         · {sym.brokerSpecs.effectiveLeverage}x ({sym.brokerSpecs.marginFactorPct}%)
                       </span>
                     ) : null}
@@ -852,9 +852,9 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                 {editingMarginEpic === epic && (
                   <div
                     onClick={e => e.stopPropagation()}
-                    className="flex items-center justify-between gap-1.5 p-2.5 rounded-xl bg-slate-900 border border-slate-700 font-mono text-xs shadow-xl"
+                    className="flex items-center justify-between gap-1.5 p-2.5 rounded-xl bg-gray-100 dark:bg-[#12161f] border border-gray-300 dark:border-[#2a3140] font-mono text-xs shadow-lg dark:shadow-xl"
                   >
-                    <span className="text-[10px] text-slate-400">Margin %:</span>
+                    <span className="text-[10px] text-gray-600 dark:text-slate-400">Margin %:</span>
                     <input
                       type="number"
                       step="0.1"
@@ -862,9 +862,9 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                       max="50"
                       value={tempM1}
                       onChange={e => setTempM1(e.target.value)}
-                      className="w-14 px-2 py-1 rounded bg-[#070a12] border border-slate-700 text-emerald-400 text-center font-bold"
+                      className="w-14 px-2 py-1 rounded bg-white dark:bg-[#050608] border border-gray-300 dark:border-[#2a3140] text-emerald-700 dark:text-emerald-400 text-center font-bold"
                     />
-                    <span className="text-slate-500">+</span>
+                    <span className="text-gray-500 dark:text-slate-500">+</span>
                     <input
                       type="number"
                       step="0.1"
@@ -872,7 +872,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                       max="50"
                       value={tempM2}
                       onChange={e => setTempM2(e.target.value)}
-                      className="w-14 px-2 py-1 rounded bg-[#070a12] border border-slate-700 text-cyan-400 text-center font-bold"
+                      className="w-14 px-2 py-1 rounded bg-white dark:bg-[#050608] border border-gray-300 dark:border-[#2a3140] text-blue-700 dark:text-cyan-400 text-center font-bold"
                     />
                     <button
                       type="button"
@@ -893,30 +893,30 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                 {/* 7. Primary Action Button & Exact Diagnostic Status */}
                 <div className="pt-0.5 space-y-1.5" onClick={e => e.stopPropagation()}>
                   {isFrozen || symOpenPositions.length > 0 || symPendingOrders.length > 0 ? (
-                    <div className="w-full py-2.5 px-3 rounded-xl border border-amber-500/45 bg-amber-950/20 text-amber-400 font-mono text-xs font-bold flex items-center justify-center gap-2 cursor-not-allowed">
-                      <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                    <div className="w-full py-2.5 px-3 rounded-xl border border-amber-300 dark:border-amber-500/45 bg-amber-50 dark:bg-amber-950/20 text-amber-800 dark:text-amber-400 font-mono text-xs font-bold flex items-center justify-center gap-2 cursor-not-allowed">
+                      <Lock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
                       <span>{sym.activeSide || (isBull ? 'BUY' : 'SELL')} Package Active · Duplicate Orders Locked</span>
                     </div>
                   ) : isAuto ? (
                     globalPaused ? (
-                      <div className="w-full py-2.5 px-3 rounded-xl border border-amber-500/45 bg-amber-950/20 text-amber-300 font-mono text-xs font-bold flex items-center justify-center gap-2">
-                        <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                      <div className="w-full py-2.5 px-3 rounded-xl border border-amber-300 dark:border-amber-500/45 bg-amber-50 dark:bg-amber-950/20 text-amber-800 dark:text-amber-300 font-mono text-xs font-bold flex items-center justify-center gap-2">
+                        <Lock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
                         <span className="truncate">GLOBAL PAUSE ACTIVE · AUTO Preserved</span>
                       </div>
                     ) : sym.diagnostics && (sym.diagnostics.rejectionCategory !== 'NONE' || sym.diagnostics.orderValidationResult === 'INVALID') ? (
                       <div
                         title={sym.diagnostics.blockingCondition}
-                        className="w-full py-2.5 px-3 rounded-xl border border-rose-500/45 bg-rose-950/25 text-rose-300 font-mono text-[11px] font-bold flex items-center justify-center gap-2 text-center"
+                        className="w-full py-2.5 px-3 rounded-xl border border-rose-300 dark:border-rose-500/45 bg-rose-50 dark:bg-rose-950/25 text-rose-800 dark:text-rose-300 font-mono text-[11px] font-bold flex items-center justify-center gap-2 text-center"
                       >
-                        <Lock className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                        <Lock className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 shrink-0" />
                         <span className="truncate">{sym.diagnostics.blockingCondition}</span>
                       </div>
                     ) : (
                       <div
                         title={sym.diagnostics?.blockingCondition || ''}
-                        className="w-full py-2.5 px-3 rounded-xl border border-emerald-500/45 bg-emerald-950/20 text-emerald-300 font-mono text-xs font-bold flex items-center justify-center gap-2"
+                        className="w-full py-2.5 px-3 rounded-xl border border-emerald-300 dark:border-emerald-500/45 bg-emerald-50 dark:bg-emerald-950/20 text-emerald-800 dark:text-emerald-300 font-mono text-xs font-bold flex items-center justify-center gap-2"
                       >
-                        <Zap className="w-3.5 h-3.5 text-emerald-400 animate-pulse shrink-0" />
+                        <Zap className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 animate-pulse shrink-0" />
                         <span className="truncate">
                           {isQualified
                             ? sym.diagnostics?.blockingCondition || `Auto-Deploying Qualified ${isBull ? 'Long' : 'Short'}...`
@@ -945,8 +945,8 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                       </span>
                     </button>
                   ) : (
-                    <div className="w-full py-2.5 px-3 rounded-xl border border-slate-800/90 bg-[#0d131f]/70 text-slate-300 font-mono text-xs font-bold flex items-center justify-center gap-2">
-                      <Lock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    <div className="w-full py-2.5 px-3 rounded-xl border border-gray-200 dark:border-[#1f242d] bg-gray-100 dark:bg-[#12161f] text-gray-700 dark:text-slate-300 font-mono text-xs font-bold flex items-center justify-center gap-2">
+                      <Lock className="w-3.5 h-3.5 text-gray-500 dark:text-slate-400 shrink-0" />
                       <span>{sym.diagnostics?.blockingCondition || 'Waiting Brick #2 to Qualify'}</span>
                     </div>
                   )}

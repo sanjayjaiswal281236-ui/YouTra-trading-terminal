@@ -45,7 +45,7 @@ export const ZoomControlsDock: React.FC<ZoomControlsDockProps> = ({
       onMouseDown={stopGesturePropagation}
       onTouchStart={stopGesturePropagation}
       onPointerDown={stopGesturePropagation}
-      className="bg-[#070b14]/98 border-t border-slate-800/90 px-2 sm:px-3 py-1 flex items-center justify-center shrink-0 select-none"
+      className="bg-white dark:bg-[#050608] border-t border-gray-200 dark:border-[#1f242d] px-2 sm:px-3 py-1 flex items-center justify-center shrink-0 select-none"
     >
       <div className="flex flex-wrap items-center justify-center gap-1 sm:gap-1.5 font-mono text-xs font-medium">
         {/* Pan Older / Newer */}
@@ -55,7 +55,7 @@ export const ZoomControlsDock: React.FC<ZoomControlsDockProps> = ({
           disabled={panOffsetFromRight >= maxPan}
           title="Pan Older History"
           aria-label="Pan Older History"
-          className="h-8 sm:h-7 px-2.5 rounded-md bg-slate-900 hover:bg-slate-800 border border-slate-700/90 text-slate-200 disabled:opacity-30 flex items-center gap-1 transition touch-manipulation whitespace-nowrap"
+          className="h-8 sm:h-7 px-2.5 rounded-md bg-gray-100 hover:bg-gray-200 dark:bg-[#11151d] dark:hover:bg-[#1a202c] border border-gray-200 dark:border-[#2a3140] text-gray-800 dark:text-slate-200 disabled:opacity-30 flex items-center gap-1 transition touch-manipulation whitespace-nowrap"
         >
           <ChevronLeft className="w-3.5 h-3.5" />
           <span className="hidden md:inline">Older</span>
@@ -67,27 +67,27 @@ export const ZoomControlsDock: React.FC<ZoomControlsDockProps> = ({
           disabled={panOffsetFromRight === 0}
           title="Pan Newer History"
           aria-label="Pan Newer History"
-          className="h-8 sm:h-7 px-2.5 rounded-md bg-slate-900 hover:bg-slate-800 border border-slate-700/90 text-slate-200 disabled:opacity-30 flex items-center gap-1 transition touch-manipulation whitespace-nowrap"
+          className="h-8 sm:h-7 px-2.5 rounded-md bg-gray-100 hover:bg-gray-200 dark:bg-[#11151d] dark:hover:bg-[#1a202c] border border-gray-200 dark:border-[#2a3140] text-gray-800 dark:text-slate-200 disabled:opacity-30 flex items-center gap-1 transition touch-manipulation whitespace-nowrap"
         >
           <span className="hidden md:inline">Newer</span>
           <ChevronRight className="w-3.5 h-3.5" />
         </button>
 
         {/* Bottom-Center Manual Zoom Controls */}
-        <div className="flex items-center bg-[#0b101d] border border-slate-700/90 rounded-lg p-0.5 gap-0.5">
+        <div className="flex items-center bg-gray-50 dark:bg-[#0d1017] border border-gray-200 dark:border-[#2a3140] rounded-lg p-0.5 gap-0.5">
           <button
             type="button"
             onClick={onZoomOut}
             disabled={!canZoomOut}
             title="Zoom Out (Show More Historical Bricks)"
             aria-label="Zoom Out"
-            className="h-7 w-8 sm:h-6 sm:w-7 rounded flex items-center justify-center hover:bg-slate-800 text-cyan-300 disabled:opacity-30 transition touch-manipulation"
+            className="h-7 w-8 sm:h-6 sm:w-7 rounded flex items-center justify-center hover:bg-gray-200 dark:hover:bg-[#1a202c] text-blue-600 dark:text-cyan-300 disabled:opacity-30 transition touch-manipulation"
           >
             <ZoomOut className="w-3.5 h-3.5" />
           </button>
 
           <span
-            className="px-2 text-xs font-bold text-white tabular-nums whitespace-nowrap"
+            className="px-2 text-xs font-bold text-gray-900 dark:text-white tabular-nums whitespace-nowrap"
             title="Visible Confirmed Bricks / Total Available"
           >
             {visibleCount}/{totalCount}
@@ -99,7 +99,7 @@ export const ZoomControlsDock: React.FC<ZoomControlsDockProps> = ({
             disabled={!canZoomIn}
             title="Zoom In (Larger Bricks)"
             aria-label="Zoom In"
-            className="h-7 w-8 sm:h-6 sm:w-7 rounded flex items-center justify-center hover:bg-slate-800 text-cyan-300 disabled:opacity-30 transition touch-manipulation"
+            className="h-7 w-8 sm:h-6 sm:w-7 rounded flex items-center justify-center hover:bg-gray-200 dark:hover:bg-[#1a202c] text-blue-600 dark:text-cyan-300 disabled:opacity-30 transition touch-manipulation"
           >
             <ZoomIn className="w-3.5 h-3.5" />
           </button>
@@ -111,9 +111,9 @@ export const ZoomControlsDock: React.FC<ZoomControlsDockProps> = ({
           onClick={onResetZoom}
           title="Reset Zoom to Default View"
           aria-label="Reset Zoom"
-          className="h-8 sm:h-7 px-2.5 rounded-md bg-slate-900 hover:bg-slate-800 border border-slate-700/90 text-slate-200 flex items-center gap-1 transition touch-manipulation whitespace-nowrap"
+          className="h-8 sm:h-7 px-2.5 rounded-md bg-gray-100 hover:bg-gray-200 dark:bg-[#11151d] dark:hover:bg-[#1a202c] border border-gray-200 dark:border-[#2a3140] text-gray-800 dark:text-slate-200 flex items-center gap-1 transition touch-manipulation whitespace-nowrap"
         >
-          <RotateCcw className="w-3.5 h-3.5 text-cyan-400" />
+          <RotateCcw className="w-3.5 h-3.5 text-blue-600 dark:text-cyan-400" />
           <span>Reset</span>
         </button>
 
@@ -124,9 +124,9 @@ export const ZoomControlsDock: React.FC<ZoomControlsDockProps> = ({
           disabled={totalCount === 0}
           title="Fit All Available Historical Bricks Within Chart Width"
           aria-label="Fit Data"
-          className="h-8 sm:h-7 px-2.5 rounded-md bg-cyan-950/70 hover:bg-cyan-900/70 border border-cyan-500/50 text-cyan-200 flex items-center gap-1 transition touch-manipulation whitespace-nowrap"
+          className="h-8 sm:h-7 px-2.5 rounded-md bg-blue-50 hover:bg-blue-100 dark:bg-cyan-950/70 dark:hover:bg-cyan-900/70 border border-blue-200 dark:border-cyan-500/50 text-blue-700 dark:text-cyan-200 flex items-center gap-1 transition touch-manipulation whitespace-nowrap"
         >
-          <Scan className="w-3.5 h-3.5 text-cyan-400" />
+          <Scan className="w-3.5 h-3.5 text-blue-600 dark:text-cyan-400" />
           <span>Fit Data</span>
         </button>
 
@@ -138,8 +138,8 @@ export const ZoomControlsDock: React.FC<ZoomControlsDockProps> = ({
           aria-label="Go to Latest"
           className={`h-8 sm:h-7 px-2.5 rounded-md border flex items-center gap-1 transition touch-manipulation whitespace-nowrap font-bold ${
             panOffsetFromRight > 0
-              ? 'bg-amber-500/20 hover:bg-amber-500/30 border-amber-400/70 text-amber-200 shadow-sm'
-              : 'bg-slate-900/95 hover:bg-slate-800 border-slate-700/90 text-slate-200'
+              ? 'bg-amber-50 hover:bg-amber-100 border-amber-300 text-amber-800 dark:bg-amber-500/20 dark:hover:bg-amber-500/30 dark:border-amber-400/70 dark:text-amber-200 shadow-sm'
+              : 'bg-gray-100 hover:bg-gray-200 border-gray-200 text-gray-800 dark:bg-[#11151d] dark:hover:bg-[#1a202c] dark:border-[#2a3140] dark:text-slate-200'
           }`}
         >
           <span>Go to Latest &raquo;</span>
@@ -157,8 +157,8 @@ export const ZoomControlsDock: React.FC<ZoomControlsDockProps> = ({
           }
           className={`h-8 sm:h-7 px-2.5 rounded-md border flex items-center gap-1 transition touch-manipulation whitespace-nowrap ${
             followLatest
-              ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/70 font-extrabold'
-              : 'bg-slate-900 text-slate-300 border-slate-700/90 hover:text-white'
+              ? 'bg-emerald-50 text-emerald-700 border-emerald-300 dark:bg-emerald-500/20 dark:text-emerald-300 dark:border-emerald-400/70 font-extrabold'
+              : 'bg-gray-100 text-gray-700 border-gray-200 hover:text-black dark:bg-[#11151d] dark:text-slate-300 dark:border-[#2a3140] dark:hover:text-white'
           }`}
         >
           <Radio className="w-3.5 h-3.5" />

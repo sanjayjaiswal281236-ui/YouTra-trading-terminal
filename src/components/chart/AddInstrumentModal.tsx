@@ -198,24 +198,24 @@ export const AddInstrumentModal: React.FC<AddInstrumentModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-3 sm:p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 dark:bg-black/75 backdrop-blur-sm p-3 sm:p-4"
       onClick={e => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-2xl bg-[#070b14] border border-slate-700/90 rounded-xl shadow-2xl overflow-hidden flex flex-col max-h-[88vh]">
+      <div className="w-full max-w-2xl bg-white dark:bg-[#0b0d11] border border-gray-200 dark:border-[#2a3140] rounded-xl shadow-2xl overflow-hidden flex flex-col max-h-[88vh]">
         {/* Header */}
-        <div className="px-4 py-3 bg-[#090d16] border-b border-slate-800 flex items-center justify-between gap-3">
+        <div className="px-4 py-3 bg-gray-50 dark:bg-[#050608] border-b border-gray-200 dark:border-[#1f242d] flex items-center justify-between gap-3">
           <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <h2 className="text-sm font-extrabold text-white tracking-tight">
+              <h2 className="text-sm font-extrabold text-gray-900 dark:text-white tracking-tight">
                 Add Capital.com Instrument
               </h2>
-              <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-slate-800/90 border border-slate-700 text-slate-300 tabular-nums">
+              <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-gray-200 dark:bg-[#161b26] border border-gray-300 dark:border-[#2a3140] text-gray-700 dark:text-slate-300 tabular-nums">
                 {activeCount}/{maxInstruments}
               </span>
             </div>
-            <p className="text-[11px] text-slate-400 mt-0.5">
+            <p className="text-[11px] text-gray-500 dark:text-slate-400 mt-0.5">
               Search live Capital.com markets to add a Renko chart tab with verified broker lot rules.
             </p>
           </div>
@@ -223,14 +223,14 @@ export const AddInstrumentModal: React.FC<AddInstrumentModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close Add Instrument modal"
-            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition shrink-0"
+            className="p-1.5 rounded-lg text-gray-500 hover:text-black hover:bg-gray-200 dark:text-slate-400 dark:hover:text-white dark:hover:bg-slate-800 transition shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         {/* Search Controls */}
-        <div className="p-4 border-b border-slate-800/90 space-y-3 bg-[#060a12]">
+        <div className="p-4 border-b border-gray-200 dark:border-[#1f242d] space-y-3 bg-white dark:bg-[#080a0e]">
           <form
             onSubmit={e => {
               e.preventDefault();
@@ -239,7 +239,7 @@ export const AddInstrumentModal: React.FC<AddInstrumentModalProps> = ({
             className="flex items-center gap-2"
           >
             <div className="relative flex-1">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <Search className="w-4 h-4 text-gray-400 dark:text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 ref={inputRef}
                 type="text"
@@ -247,13 +247,13 @@ export const AddInstrumentModal: React.FC<AddInstrumentModalProps> = ({
                 onChange={e => setQuery(e.target.value)}
                 placeholder="Search symbol or name (e.g. US30, SILVER, US500, EURUSD)..."
                 maxLength={40}
-                className="w-full h-9 pl-9 pr-8 rounded-lg bg-[#090f1d] border border-slate-700 text-xs text-white placeholder:text-slate-500 font-mono focus:outline-none focus:border-emerald-500"
+                className="w-full h-9 pl-9 pr-8 rounded-lg bg-white dark:bg-[#050608] border border-gray-300 dark:border-[#2a3140] text-xs text-gray-900 dark:text-white placeholder:text-gray-400 dark:placeholder:text-slate-500 font-mono focus:outline-none focus:border-emerald-500"
               />
               {query && (
                 <button
                   type="button"
                   onClick={() => setQuery('')}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-300"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-700 dark:text-slate-500 dark:hover:text-slate-300"
                   aria-label="Clear search"
                 >
                   <X className="w-3.5 h-3.5" />
@@ -272,7 +272,7 @@ export const AddInstrumentModal: React.FC<AddInstrumentModalProps> = ({
 
           {/* Popular Capital.com shortcuts */}
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-[10px] uppercase tracking-wider text-slate-500 font-semibold mr-1">
+            <span className="text-[10px] uppercase tracking-wider text-gray-500 dark:text-slate-500 font-semibold mr-1">
               Quick search:
             </span>
             {QUICK_SEARCH_SYMBOLS.map(sym => (
@@ -281,7 +281,7 @@ export const AddInstrumentModal: React.FC<AddInstrumentModalProps> = ({
                 type="button"
                 onClick={() => void runSearch(sym)}
                 disabled={searching}
-                className="h-6 px-2 rounded bg-[#0a101d] hover:bg-slate-800 border border-slate-800 hover:border-slate-600 text-[11px] font-mono text-slate-300 hover:text-white transition"
+                className="h-6 px-2 rounded bg-gray-100 hover:bg-gray-200 dark:bg-[#11151d] dark:hover:bg-[#1a202c] border border-gray-200 dark:border-[#1f242d] text-[11px] font-mono text-gray-800 dark:text-slate-300 hover:text-black dark:hover:text-white transition"
               >
                 {sym}
               </button>
@@ -289,20 +289,20 @@ export const AddInstrumentModal: React.FC<AddInstrumentModalProps> = ({
           </div>
 
           {/* Safety reminder */}
-          <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-emerald-950/30 border border-emerald-500/25 text-[11px] text-emerald-200/90">
-            <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+          <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-500/25 text-[11px] text-emerald-800 dark:text-emerald-200/90">
+            <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
             <span>
-              New instruments always start safely in <strong className="text-emerald-300">MANUAL</strong> mode with ATR 5 / Div 5 and real Capital.com tick &amp; lot limits.
+              New instruments always start safely in <strong className="text-emerald-700 dark:text-emerald-300">MANUAL</strong> mode with ATR 5 / Div 5 and real Capital.com tick &amp; lot limits.
             </span>
           </div>
 
           {errorMsg && (
-            <div className="flex items-start gap-2 px-3 py-2 rounded-lg bg-rose-950/40 border border-rose-500/40 text-xs text-rose-200">
-              <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+            <div className="flex items-start gap-2 px-3 py-2 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-500/40 text-xs text-rose-800 dark:text-rose-200">
+              <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
               <div className="min-w-0">
                 <div>{errorMsg}</div>
                 {brokerDisconnected && (
-                  <div className="text-[11px] text-rose-300/80 mt-0.5">
+                  <div className="text-[11px] text-rose-700/80 dark:text-rose-300/80 mt-0.5">
                     Live Capital.com search works automatically on your connected Cloud Run production terminal.
                   </div>
                 )}
@@ -311,82 +311,82 @@ export const AddInstrumentModal: React.FC<AddInstrumentModalProps> = ({
           )}
 
           {infoMsg && (
-            <div className="flex items-center gap-2 px-3 py-2 rounded-lg bg-emerald-950/40 border border-emerald-500/40 text-xs text-emerald-200">
-              <Check className="w-4 h-4 text-emerald-400 shrink-0" />
+            <div className="flex items-center gap-2 px-3 py-2 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-500/40 text-xs text-emerald-800 dark:text-emerald-200">
+              <Check className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
               <span>{infoMsg}</span>
             </div>
           )}
         </div>
 
         {/* Scrollable Body: Search Results + Custom Instruments Manager */}
-        <div className="flex-1 overflow-y-auto divide-y divide-slate-800/80">
+        <div className="flex-1 overflow-y-auto divide-y divide-gray-200 dark:divide-[#1f242d]">
           {/* Search Results */}
           <div className="p-4">
             <div className="flex items-center justify-between mb-2">
-              <h3 className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+              <h3 className="text-[11px] font-bold uppercase tracking-wider text-gray-500 dark:text-slate-400">
                 Capital.com Market Results
               </h3>
               {hasSearched && !searching && (
-                <span className="text-[11px] font-mono text-slate-500 tabular-nums">
+                <span className="text-[11px] font-mono text-gray-500 dark:text-slate-500 tabular-nums">
                   {results.length} found
                 </span>
               )}
             </div>
 
             {searching ? (
-              <div className="py-8 flex items-center justify-center gap-2 text-xs text-slate-400 font-mono">
-                <Loader2 className="w-4 h-4 animate-spin text-emerald-400" />
+              <div className="py-8 flex items-center justify-center gap-2 text-xs text-gray-500 dark:text-slate-400 font-mono">
+                <Loader2 className="w-4 h-4 animate-spin text-emerald-600 dark:text-emerald-400" />
                 <span>Searching Capital.com LIVE catalog...</span>
               </div>
             ) : !hasSearched ? (
-              <div className="py-6 text-center text-xs text-slate-500">
+              <div className="py-6 text-center text-xs text-gray-500 dark:text-slate-500">
                 Search any Capital.com instrument above or click a quick-search shortcut like{' '}
-                <span className="font-mono text-slate-300">US30</span> or{' '}
-                <span className="font-mono text-slate-300">SILVER</span>.
+                <span className="font-mono text-gray-800 dark:text-slate-300">US30</span> or{' '}
+                <span className="font-mono text-gray-800 dark:text-slate-300">SILVER</span>.
               </div>
             ) : results.length === 0 ? (
-              <div className="py-6 text-center text-xs text-slate-500">
-                No matching Capital.com markets found for <span className="font-mono text-slate-300">"{query}"</span>.
+              <div className="py-6 text-center text-xs text-gray-500 dark:text-slate-500">
+                No matching Capital.com markets found for <span className="font-mono text-gray-800 dark:text-slate-300">"{query}"</span>.
               </div>
             ) : (
-              <div className="border border-slate-800 rounded-lg overflow-hidden divide-y divide-slate-800/80">
+              <div className="border border-gray-200 dark:border-[#1f242d] rounded-lg overflow-hidden divide-y divide-gray-200 dark:divide-[#1f242d]">
                 {results.map(item => {
                   const isAdding = addingEpic === item.brokerEpic;
                   const isTradeable = item.marketStatus.toUpperCase() === 'TRADEABLE';
                   return (
                     <div
                       key={item.brokerEpic}
-                      className="px-3 py-2.5 bg-[#080d17] hover:bg-[#0b1220] transition flex items-center justify-between gap-3"
+                      className="px-3 py-2.5 bg-white hover:bg-gray-50 dark:bg-[#0b0d11] dark:hover:bg-[#11151d] transition flex items-center justify-between gap-3"
                     >
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-2 flex-wrap">
-                          <span className="font-mono text-xs font-extrabold text-white">
+                          <span className="font-mono text-xs font-extrabold text-gray-900 dark:text-white">
                             {item.brokerEpic}
                           </span>
-                          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800/90 text-slate-300 border border-slate-700/80">
+                          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-gray-100 dark:bg-[#161b26] text-gray-700 dark:text-slate-300 border border-gray-200 dark:border-[#2a3140]">
                             {item.category}
                           </span>
                           <span
                             className={`text-[10px] font-mono font-bold ${
-                              isTradeable ? 'text-emerald-400' : 'text-slate-500'
+                              isTradeable ? 'text-emerald-600 dark:text-emerald-400' : 'text-gray-400 dark:text-slate-500'
                             }`}
                           >
                             {item.marketStatus}
                           </span>
                         </div>
-                        <div className="text-[11px] text-slate-400 truncate mt-0.5">
+                        <div className="text-[11px] text-gray-500 dark:text-slate-400 truncate mt-0.5">
                           {item.name} · {item.currency}
                         </div>
                       </div>
 
                       <div className="text-right font-mono tabular-nums shrink-0 hidden sm:block">
-                        <div className="text-[11px] text-slate-200">
+                        <div className="text-[11px] text-gray-900 dark:text-slate-200">
                           {fmtQuote(item.bid)} / {fmtQuote(item.offer)}
                         </div>
                         {item.percentageChange !== null && (
                           <div
                             className={`text-[10px] font-bold ${
-                              item.percentageChange >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                              item.percentageChange >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
                             }`}
                           >
                             {item.percentageChange >= 0 ? '+' : ''}
@@ -405,9 +405,9 @@ export const AddInstrumentModal: React.FC<AddInstrumentModalProps> = ({
                                 onClose();
                               }
                             }}
-                            className="h-7 px-2.5 rounded-md bg-slate-800/80 hover:bg-slate-700 border border-slate-700 text-[11px] font-mono font-bold text-slate-300 flex items-center gap-1 transition"
+                            className="h-7 px-2.5 rounded-md bg-gray-100 hover:bg-gray-200 dark:bg-[#161b26] dark:hover:bg-[#1f2636] border border-gray-200 dark:border-[#2a3140] text-[11px] font-mono font-bold text-gray-700 dark:text-slate-300 flex items-center gap-1 transition"
                           >
-                            <Check className="w-3 h-3 text-emerald-400" />
+                            <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
                             <span>Added</span>
                           </button>
                         ) : (
@@ -434,18 +434,18 @@ export const AddInstrumentModal: React.FC<AddInstrumentModalProps> = ({
           </div>
 
           {/* Custom Instruments List */}
-          <div className="p-4 bg-[#060a12]">
+          <div className="p-4 bg-gray-50 dark:bg-[#050608]">
             <div className="flex items-center justify-between mb-2">
-              <h3 className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+              <h3 className="text-[11px] font-bold uppercase tracking-wider text-gray-500 dark:text-slate-400">
                 Added Custom Instruments ({customSymbols.length})
               </h3>
-              <span className="text-[10px] text-slate-500">
+              <span className="text-[10px] text-gray-500 dark:text-slate-500">
                 Core 5 (XAUUSD, US100, ETHUSD, BTCUSD, USOIL) are permanently protected
               </span>
             </div>
 
             {customSymbols.length === 0 ? (
-              <div className="text-xs text-slate-500 py-2">
+              <div className="text-xs text-gray-500 dark:text-slate-500 py-2">
                 No custom instruments added yet.
               </div>
             ) : (
@@ -462,25 +462,25 @@ export const AddInstrumentModal: React.FC<AddInstrumentModalProps> = ({
                   return (
                     <div
                       key={sym.epic}
-                      className="px-3 py-2 rounded-lg bg-[#090d16] border border-slate-800 flex items-center justify-between gap-3"
+                      className="px-3 py-2 rounded-lg bg-white dark:bg-[#0b0d11] border border-gray-200 dark:border-[#1f242d] flex items-center justify-between gap-3"
                     >
                       <div className="min-w-0">
                         <div className="flex items-center gap-2">
-                          <span className="font-mono text-xs font-extrabold text-white">
+                          <span className="font-mono text-xs font-extrabold text-gray-900 dark:text-white">
                             {sym.epic}
                           </span>
                           <span
                             className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded border ${
                               isAuto
-                                ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
-                                : 'bg-slate-800 text-slate-300 border-slate-700'
+                                ? 'bg-emerald-50 text-emerald-700 border-emerald-300 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/40'
+                                : 'bg-gray-100 text-gray-700 border-gray-200 dark:bg-[#161b26] dark:text-slate-300 dark:border-[#2a3140]'
                             }`}
                           >
                             {isAuto ? 'AUTO' : 'MANUAL'}
                           </span>
-                          <span className="text-[11px] text-slate-400 truncate">{sym.name}</span>
+                          <span className="text-[11px] text-gray-500 dark:text-slate-400 truncate">{sym.name}</span>
                         </div>
-                        <div className="text-[10px] font-mono text-slate-500 mt-0.5 tabular-nums">
+                        <div className="text-[10px] font-mono text-gray-500 dark:text-slate-500 mt-0.5 tabular-nums">
                           Min {sym.minDealSize} · Step {sym.dealSizeIncrement} · Tick {sym.tick}
                           {posCount > 0 ? ` · ${posCount} Active` : ''}
                         </div>
@@ -492,7 +492,7 @@ export const AddInstrumentModal: React.FC<AddInstrumentModalProps> = ({
                             onSelectEpic(sym.epic);
                             onClose();
                           }}
-                          className="h-7 px-2.5 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-bold flex items-center gap-1 transition"
+                          className="h-7 px-2.5 rounded-md bg-gray-100 hover:bg-gray-200 dark:bg-[#161b26] dark:hover:bg-[#1f2636] text-gray-800 dark:text-slate-200 text-[11px] font-bold flex items-center gap-1 transition"
                         >
                           <ExternalLink className="w-3 h-3" />
                           <span>Chart</span>
@@ -502,7 +502,7 @@ export const AddInstrumentModal: React.FC<AddInstrumentModalProps> = ({
                           disabled={Boolean(blockedReason) || isRemoving}
                           title={blockedReason || `Remove ${sym.epic}`}
                           onClick={() => void handleRemove(sym.epic)}
-                          className="h-7 px-2.5 rounded-md bg-rose-950/60 hover:bg-rose-900/70 disabled:opacity-40 border border-rose-500/40 text-rose-300 text-[11px] font-bold flex items-center gap-1 transition"
+                          className="h-7 px-2.5 rounded-md bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/60 dark:hover:bg-rose-900/70 disabled:opacity-40 border border-rose-300 dark:border-rose-500/40 text-rose-700 dark:text-rose-300 text-[11px] font-bold flex items-center gap-1 transition"
                         >
                           {isRemoving ? (
                             <Loader2 className="w-3 h-3 animate-spin" />

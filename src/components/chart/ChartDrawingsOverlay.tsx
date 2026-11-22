@@ -86,18 +86,18 @@ export const ChartDrawingsOverlay: React.FC<ChartDrawingsOverlayProps> = ({
           onMouseDown={e => e.stopPropagation()}
           onTouchStart={e => e.stopPropagation()}
           onPointerDown={e => e.stopPropagation()}
-          className="absolute -translate-x-1/2 z-35 pointer-events-auto bg-[#070b14]/96 border border-slate-600 rounded-lg px-2.5 py-1 font-mono text-[11px] text-white shadow-xl whitespace-nowrap tabular-nums flex items-center gap-2"
+          className="absolute -translate-x-1/2 z-35 pointer-events-auto bg-white/95 dark:bg-[#0b0d11]/96 border border-gray-300 dark:border-slate-600 rounded-lg px-2.5 py-1 font-mono text-[11px] text-gray-900 dark:text-white shadow-xl whitespace-nowrap tabular-nums flex items-center gap-2"
         >
-          <span className={isUp ? 'text-emerald-400 font-extrabold' : 'text-rose-400 font-extrabold'}>
+          <span className={isUp ? 'text-emerald-600 dark:text-emerald-400 font-extrabold' : 'text-rose-600 dark:text-rose-400 font-extrabold'}>
             {isUp ? '+' : ''}
             {fmtPrice(diff, tick)} ({isUp ? '+' : ''}
             {pct.toFixed(2)}%)
           </span>
-          <span className="text-cyan-300 font-bold">
+          <span className="text-blue-700 dark:text-cyan-300 font-bold">
             {isUp ? '+' : ''}
             {brickDist.toFixed(1)}B
           </span>
-          <span className="text-slate-300">{spanBricks} bricks</span>
+          <span className="text-gray-600 dark:text-slate-300">{spanBricks} bricks</span>
           {!isPreview && (
             <button
               type="button"
@@ -106,7 +106,7 @@ export const ChartDrawingsOverlay: React.FC<ChartDrawingsOverlayProps> = ({
                 onDeleteDrawing(id);
               }}
               aria-label="Remove measurement"
-              className="ml-1 px-1.5 py-0.5 rounded bg-slate-800 hover:bg-rose-600 text-slate-200 hover:text-white text-[10px] font-bold"
+              className="ml-1 px-1.5 py-0.5 rounded bg-gray-100 dark:bg-slate-800 hover:bg-rose-600 text-gray-600 dark:text-slate-200 hover:text-white text-[10px] font-bold"
             >
               ✕
             </button>
@@ -194,10 +194,10 @@ export const ChartDrawingsOverlay: React.FC<ChartDrawingsOverlayProps> = ({
             >
               <div
                 className={`w-full border-t-2 ${
-                  isSel ? 'border-white' : 'border-cyan-400/90'
+                  isSel ? 'border-gray-900 dark:border-white' : 'border-blue-500 dark:border-cyan-400/90'
                 }`}
               />
-              <div className="absolute left-3 -translate-y-1/2 flex items-center gap-1.5 bg-[#070b14]/95 border border-cyan-500/60 px-2 py-0.5 rounded font-mono text-[11px] font-semibold text-cyan-200 tabular-nums shadow">
+              <div className="absolute left-3 -translate-y-1/2 flex items-center gap-1.5 bg-white/95 dark:bg-[#0b0d11]/95 border border-blue-400 dark:border-cyan-500/60 px-2 py-0.5 rounded font-mono text-[11px] font-semibold text-blue-800 dark:text-cyan-200 tabular-nums shadow">
                 <span>H: ${fmtPrice(d.price, tick)}</span>
                 <button
                   type="button"
@@ -206,7 +206,7 @@ export const ChartDrawingsOverlay: React.FC<ChartDrawingsOverlayProps> = ({
                     onDeleteDrawing(d.id);
                   }}
                   aria-label="Delete horizontal line"
-                  className="px-1 rounded bg-slate-800 hover:bg-rose-600 text-slate-200 hover:text-white text-[10px] font-bold"
+                  className="px-1 rounded bg-gray-100 dark:bg-slate-800 hover:bg-rose-600 text-gray-600 dark:text-slate-200 hover:text-white text-[10px] font-bold"
                 >
                   ✕
                 </button>
@@ -231,10 +231,10 @@ export const ChartDrawingsOverlay: React.FC<ChartDrawingsOverlayProps> = ({
             >
               <div
                 className={`h-full border-l-2 border-dashed ${
-                  isSel ? 'border-white' : 'border-amber-400/85'
+                  isSel ? 'border-gray-900 dark:border-white' : 'border-amber-500 dark:border-amber-400/85'
                 }`}
               />
-              <div className="absolute top-2 left-2 bg-[#070b14]/95 border border-amber-400/60 px-2 py-0.5 rounded font-mono text-[11px] font-semibold text-amber-200 whitespace-nowrap flex items-center gap-1.5 shadow tabular-nums">
+              <div className="absolute top-2 left-2 bg-white/95 dark:bg-[#0b0d11]/95 border border-amber-400 dark:border-amber-400/60 px-2 py-0.5 rounded font-mono text-[11px] font-semibold text-amber-800 dark:text-amber-200 whitespace-nowrap flex items-center gap-1.5 shadow tabular-nums">
                 <span>
                   #{d.brickIndex} {d.time || ''}
                 </span>
@@ -245,7 +245,7 @@ export const ChartDrawingsOverlay: React.FC<ChartDrawingsOverlayProps> = ({
                     onDeleteDrawing(d.id);
                   }}
                   aria-label="Delete vertical line"
-                  className="px-1 rounded bg-slate-800 hover:bg-rose-600 text-slate-200 hover:text-white text-[10px] font-bold"
+                  className="px-1 rounded bg-gray-100 dark:bg-slate-800 hover:bg-rose-600 text-gray-600 dark:text-slate-200 hover:text-white text-[10px] font-bold"
                 >
                   ✕
                 </button>
@@ -267,9 +267,9 @@ export const ChartDrawingsOverlay: React.FC<ChartDrawingsOverlayProps> = ({
                 e.stopPropagation();
                 onSelectDrawing(isSel ? null : d.id);
               }}
-              className={`absolute -translate-x-1/2 -translate-y-1/2 pointer-events-auto cursor-pointer bg-[#0b1220]/95 border ${
-                isSel ? 'border-white' : 'border-amber-400/60'
-              } rounded-lg px-2.5 py-1 font-mono text-[11px] font-semibold text-amber-100 shadow-lg flex items-center gap-1.5 max-w-[220px]`}
+              className={`absolute -translate-x-1/2 -translate-y-1/2 pointer-events-auto cursor-pointer bg-white/95 dark:bg-[#0b0d11]/95 border ${
+                isSel ? 'border-gray-900 dark:border-white' : 'border-amber-400 dark:border-amber-400/60'
+              } rounded-lg px-2.5 py-1 font-mono text-[11px] font-semibold text-amber-900 dark:text-amber-100 shadow-lg flex items-center gap-1.5 max-w-[220px]`}
             >
               <span className="truncate">{d.text}</span>
               <button
@@ -279,7 +279,7 @@ export const ChartDrawingsOverlay: React.FC<ChartDrawingsOverlayProps> = ({
                   onDeleteDrawing(d.id);
                 }}
                 aria-label="Delete note"
-                className="px-1 rounded bg-slate-800 hover:bg-rose-600 text-slate-200 hover:text-white text-[10px] font-bold shrink-0"
+                className="px-1 rounded bg-gray-100 dark:bg-slate-800 hover:bg-rose-600 text-gray-600 dark:text-slate-200 hover:text-white text-[10px] font-bold shrink-0"
               >
                 ✕
               </button>

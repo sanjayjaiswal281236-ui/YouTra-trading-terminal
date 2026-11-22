@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 
-export type ThemeId = 'midnight' | 'arctic' | 'cyber' | 'emerald';
+export type ThemeId = 'dark' | 'light';
 export type AccentId = 'emerald' | 'cyan' | 'blue' | 'violet' | 'amber';
 export type FontSizeId = 'small' | 'medium' | 'large';
 
@@ -25,6 +25,7 @@ export interface ThemePreferences {
 
 interface ThemeContextValue extends ThemePreferences {
   setTheme: (theme: ThemeId) => void;
+  toggleTheme: () => void;
   setAccentColor: (accent: AccentId) => void;
   setFontSize: (size: FontSizeId) => void;
   setHighContrast: (hc: boolean) => void;
@@ -34,6 +35,7 @@ interface ThemeContextValue extends ThemePreferences {
   cardClass: string;
   insetClass: string;
   headerClass: string;
+  sidebarClass: string;
   textPrimary: string;
   textSecondary: string;
   textMuted: string;
@@ -44,7 +46,7 @@ interface ThemeContextValue extends ThemePreferences {
 const STORAGE_KEY = 'capital_renko_ui_preferences_v1';
 
 const DEFAULT_PREFS: ThemePreferences = {
-  theme: 'midnight',
+  theme: 'dark',
   accentColor: 'emerald',
   fontSize: 'medium',
   highContrast: false,
@@ -56,8 +58,13 @@ const ACCENT_HEX_MAP: Record<AccentId, string> = {
   cyan: '#06b6d4',
   blue: '#3b82f6',
   violet: '#8b5cf6',
-  amber: '#f59e0b',
+  amber: '#b07d56',
 };
+
+function normalizeTheme(raw: unknown): ThemeId {
+  if (raw === 'light' || raw === 'arctic') return 'light';
+  return 'dark';
+}
 
 const ThemeContext = createContext<ThemeContextValue | null>(null);
 
@@ -69,7 +76,7 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (saved) {
         const parsed = JSON.parse(saved);
         return {
-          theme: ['midnight', 'arctic', 'cyber', 'emerald'].includes(parsed.theme) ? parsed.theme : 'midnight',
+          theme: normalizeTheme(parsed.theme),
           accentColor: ['emerald', 'cyan', 'blue', 'violet', 'amber'].includes(parsed.accentColor)
             ? parsed.accentColor
             : 'emerald',
@@ -98,52 +105,42 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     root.setAttribute('data-reduced-motion', String(prefs.reducedMotion));
     root.style.setProperty('--accent-primary', ACCENT_HEX_MAP[prefs.accentColor]);
 
-    if (prefs.theme === 'arctic') {
+    if (prefs.theme === 'light') {
       root.classList.remove('dark');
     } else {
       root.classList.add('dark');
     }
   }, [prefs]);
 
-  const isLight = prefs.theme === 'arctic';
+  const isLight = prefs.theme === 'light';
 
-  const cardClass =
-    prefs.theme === 'arctic'
-      ? 'bg-white border border-slate-200/90 text-slate-900 shadow-sm'
-      : prefs.theme === 'cyber'
-      ? 'bg-[#0c0d21] border border-cyan-500/25 text-slate-100 shadow-xl'
-      : prefs.theme === 'emerald'
-      ? 'bg-[#081813] border border-emerald-500/25 text-emerald-50 shadow-xl'
-      : 'bg-[#0b101b] border border-slate-800/90 text-slate-100 shadow-xl';
+  const cardClass = isLight
+    ? 'bg-white border border-gray-200 text-gray-900 shadow-xs'
+    : 'bg-[#0b0d11] border border-[#1f242d] text-white';
 
-  const insetClass =
-    prefs.theme === 'arctic'
-      ? 'bg-slate-100/90 border border-slate-200/90 text-slate-900'
-      : prefs.theme === 'cyber'
-      ? 'bg-[#070817] border border-cyan-500/20 text-slate-100'
-      : prefs.theme === 'emerald'
-      ? 'bg-[#05110d] border border-emerald-500/20 text-emerald-50'
-      : 'bg-[#070a12] border border-slate-800/90 text-slate-100';
+  const insetClass = isLight
+    ? 'bg-gray-100 border border-gray-200 text-gray-900'
+    : 'bg-[#08090c] border border-[#1f242d] text-white';
 
-  const headerClass =
-    prefs.theme === 'arctic'
-      ? 'bg-white/95 border-b border-slate-200 text-slate-900'
-      : prefs.theme === 'cyber'
-      ? 'bg-[#080919]/95 border-b border-cyan-500/25 text-slate-100'
-      : prefs.theme === 'emerald'
-      ? 'bg-[#05100c]/95 border-b border-emerald-500/25 text-emerald-50'
-      : 'bg-[#080c14]/95 border-b border-slate-800/80 text-slate-100';
+  const headerClass = isLight
+    ? 'bg-white border-b border-gray-200 text-gray-900'
+    : 'bg-[#050608] border-b border-[#1f242d] text-white';
 
-  const textPrimary = isLight ? 'text-slate-900' : 'text-white';
-  const textSecondary = isLight ? 'text-slate-600' : 'text-slate-300';
-  const textMuted = isLight ? 'text-slate-500' : 'text-slate-400';
-  const borderClass = isLight ? 'border-slate-200' : 'border-slate-800/90';
+  const sidebarClass = isLight
+    ? 'bg-[#fafafa] border-r border-gray-200 text-gray-900'
+    : 'bg-[#090b0f] border-r border-[#1f242d] text-white';
+
+  const textPrimary = isLight ? 'text-gray-900' : 'text-white';
+  const textSecondary = isLight ? 'text-gray-700' : 'text-gray-300';
+  const textMuted = isLight ? 'text-gray-500' : 'text-gray-400';
+  const borderClass = isLight ? 'border-gray-200' : 'border-[#1f242d]';
 
   return (
     <ThemeContext.Provider
       value={{
         ...prefs,
         setTheme: theme => setPrefs(p => ({ ...p, theme })),
+        toggleTheme: () => setPrefs(p => ({ ...p, theme: p.theme === 'dark' ? 'light' : 'dark' })),
         setAccentColor: accentColor => setPrefs(p => ({ ...p, accentColor })),
         setFontSize: fontSize => setPrefs(p => ({ ...p, fontSize })),
         setHighContrast: highContrast => setPrefs(p => ({ ...p, highContrast })),
@@ -153,6 +150,7 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         cardClass,
         insetClass,
         headerClass,
+        sidebarClass,
         textPrimary,
         textSecondary,
         textMuted,
