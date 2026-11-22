@@ -60,7 +60,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     },
     {
       id: 'risk',
-      label: 'Risk Monitor',
+      label: 'Portfolio',
       icon: <Shield className="w-[18px] h-[18px] shrink-0" />,
     },
     {

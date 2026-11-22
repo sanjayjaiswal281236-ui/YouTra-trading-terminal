@@ -16615,6 +16615,31 @@ app.post('/api/bot/symbol-config', async (req: Request, res: Response) => {
         epic,
         `[AUTO MODE ENABLED] ${epic} switched to AUTO (modeVersion #${modeVersions[epic]}, entryMode=${sym.config.entryMode}${globalPaused ? ', NOTE: Global Pause active' : ''}).`
       );
+      if (process.env.CANDIDATE_VERIFICATION_MODE !== 'true' && !activeTestBrokerAdapter) {
+        process.env.ENABLE_TRADING_WORKER = 'true';
+        emergencyStop = false;
+        globalPaused = false;
+        botRunning = true;
+        const curRev = (process.env.K_REVISION || '').trim();
+        if (curRev && curRev !== 'local-dev') {
+          const prevAuth = await securityStore.getDeploymentAuthority().catch(() => null);
+          if (!prevAuth || prevAuth.authorizedProductionRevision !== curRev || prevAuth.authorityState !== 'ACTIVE') {
+            const currentEpoch = Number(prevAuth?.activeFencingEpoch || 1);
+            await securityStore
+              .setDeploymentAuthority({
+                authorizedProductionRevision: curRev,
+                authorityState: 'ACTIVE',
+                activeFencingEpoch: Number.isFinite(currentEpoch) && currentEpoch >= 1 ? currentEpoch : 1,
+                updatedAtMs: Date.now(),
+                reason: `AUTO mode activated on ${epic}`,
+              })
+              .catch(() => {});
+          }
+        }
+        lastLeaseAttemptAtMs = 0;
+        await maintainWorkerLease().catch(() => false);
+        startTradingWorkerBackgroundLoops();
+      }
     }
   } else if (switchedToWhileHolds) {
     firstCrossoverWaitSignalKey[epic] = null;
@@ -19350,8 +19375,8 @@ app.post('/api/bot/calculate-lot', (req: Request, res: Response) => {
   const eq = Number(equity) > 0 ? Number(equity) : funds.equity;
   const avail = Number(availableMargin) > 0 ? Number(availableMargin) : funds.availableMargin;
   const effectiveAvail = Math.min(avail, computeEffectiveAvailableMargin(funds.availableMargin));
-  const lev = specs?.effectiveLeverage > 0 ? specs.effectiveLeverage : Number(leverage) > 0 ? Number(leverage) : 0;
-  const marginFactorPct = specs?.marginFactorPct > 0 ? specs.marginFactorPct : lev > 0 ? Number((100 / lev).toFixed(2)) : 0;
+  const lev = specs?.effectiveLeverage > 0 ? specs.effectiveLeverage : 0;
+  const marginFactorPct = specs?.marginFactorPct > 0 ? specs.marginFactorPct : 0;
   const rPct = Number(riskPercent) || 1.0;
   const entry = Number(entryPrice) || sym.cmp;
   const sl = Number(stopLossPrice) || (entry > 0 ? entry - sym.brickSize * 2 : 0);

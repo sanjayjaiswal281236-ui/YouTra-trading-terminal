@@ -63,13 +63,6 @@ function TerminalWorkspace({
   const [manualExternalPositions, setManualExternalPositions] = useState<ExternalManualPosition[]>([]);
   const [portfolioRiskSummary, setPortfolioRiskSummary] = useState<PortfolioRiskSummary | null>(null);
   const [logs, setLogs] = useState<LogEntry[]>([]);
-  const [activeTab, setActiveTabState] = useState<NavTabId>('terminal');
-  const [selectedEpic, setSelectedEpicState] = useState<SymbolEpic>('XAUUSD');
-  const [showPanicModal, setShowPanicModal] = useState<boolean>(false);
-  const [showNativeInstallerModal, setShowNativeInstallerModal] = useState<boolean>(false);
-  const [mobileSidebarOpen, setMobileSidebarOpen] = useState<boolean>(false);
-  const initialSyncDone = useRef<boolean>(false);
-
   const validTabs: NavTabId[] = [
     'overview',
     'terminal',
@@ -81,6 +74,33 @@ function TerminalWorkspace({
     'risk',
     'settings',
   ];
+
+  const [activeTab, setActiveTabState] = useState<NavTabId>(() => {
+    try {
+      const saved = window.localStorage.getItem('youtra_device_active_tab') as NavTabId | null;
+      if (saved && validTabs.includes(saved)) {
+        return saved === 'overview' || saved === 'instruments' ? 'terminal' : saved;
+      }
+    } catch {
+      // Ignore storage access errors
+    }
+    return 'terminal';
+  });
+  const [selectedEpic, setSelectedEpicState] = useState<SymbolEpic>(() => {
+    try {
+      const saved = window.localStorage.getItem('youtra_device_selected_epic');
+      if (saved && saved.trim().length > 0) {
+        return saved.trim();
+      }
+    } catch {
+      // Ignore storage access errors
+    }
+    return 'XAUUSD';
+  });
+  const [showPanicModal, setShowPanicModal] = useState<boolean>(false);
+  const [showNativeInstallerModal, setShowNativeInstallerModal] = useState<boolean>(false);
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState<boolean>(false);
+  const initialSyncDone = useRef<boolean>(false);
 
   const fetchBotStatus = async () => {
     try {
@@ -109,18 +129,24 @@ function TerminalWorkspace({
           setPortfolioRiskSummary(data.portfolioRiskSummary);
         }
         setLogs(data.logs || []);
-        if (data.selectedEpic) {
-          setSelectedEpicState(data.selectedEpic as SymbolEpic);
-        }
+        // Per-device display isolation: keep each device's selected instrument & tab independent
         if (!initialSyncDone.current) {
-          if (data.activeTab && validTabs.includes(data.activeTab as NavTabId)) {
-            const syncedTab =
-              data.activeTab === 'overview' || data.activeTab === 'instruments'
-                ? 'terminal'
-                : (data.activeTab as NavTabId);
-            setActiveTabState(syncedTab);
-          }
           initialSyncDone.current = true;
+        }
+        if (data.symbols && Object.keys(data.symbols).length > 0) {
+          setSelectedEpicState(prev => {
+            if (data.symbols[prev]) return prev;
+            const fallback =
+              data.selectedEpic && data.symbols[data.selectedEpic]
+                ? (data.selectedEpic as SymbolEpic)
+                : (Object.keys(data.symbols)[0] as SymbolEpic);
+            try {
+              window.localStorage.setItem('youtra_device_selected_epic', fallback);
+            } catch {
+              // Ignore
+            }
+            return fallback;
+          });
         }
       } else {
         setConnectionDegraded(true);
@@ -141,26 +167,18 @@ function TerminalWorkspace({
   const setActiveTab = async (tab: NavTabId) => {
     setActiveTabState(tab);
     try {
-      await apiFetch('/api/bot/ui-state', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({ activeTab: tab }),
-      });
-    } catch (err) {
-      console.warn(err);
+      window.localStorage.setItem('youtra_device_active_tab', tab);
+    } catch {
+      // Ignore storage access errors
     }
   };
 
   const handleSelectEpic = async (epic: SymbolEpic) => {
     setSelectedEpicState(epic);
     try {
-      await apiFetch('/api/bot/ui-state', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({ selectedEpic: epic }),
-      });
-    } catch (err) {
-      console.warn(err);
+      window.localStorage.setItem('youtra_device_selected_epic', epic);
+    } catch {
+      // Ignore storage access errors
     }
   };
 
@@ -546,8 +564,15 @@ function TerminalWorkspace({
           <RiskEngine
             symbols={symbols}
             portfolios={portfolios}
+            positions={positions}
+            manualExternalPositions={manualExternalPositions}
             portfolioRiskSummary={portfolioRiskSummary}
             onDeployPackage={handleDeployPackage}
+            onClosePosition={handleClosePosition}
+            onSelectInstrumentForChart={handleSelectInstrumentForChart}
+            onSwitchExecutionMode={handleSwitchExecutionMode}
+            onUpdateSymbolConfig={handleUpdateSymbolConfig}
+            onRefresh={fetchBotStatus}
           />
         )}
 

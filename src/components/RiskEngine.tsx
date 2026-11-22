@@ -1,571 +1,984 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import {
-  RiskCalculationResult,
+  CORE_EPICS,
   SymbolMarket,
   SymbolEpic,
   PortfolioAccount,
   PortfolioRiskSummary,
+  Position,
+  ExternalManualPosition,
+  SymbolStrategyConfig,
 } from '../types/trading';
-import {
-  Zap,
-  Calculator,
-  ShieldAlert,
-  CheckCircle2,
-  Sliders,
-  Plus,
-  RefreshCw,
-  HelpCircle,
-  Layers,
-} from 'lucide-react';
-import { PortfolioRiskBacktest } from './PortfolioRiskBacktest';
+import { Bell, Plus, X, CheckCircle2 } from 'lucide-react';
 import { apiFetch } from '../utils/nativeBridge';
 
 interface RiskEngineProps {
   symbols: Record<string, SymbolMarket>;
   portfolios: PortfolioAccount[];
+  positions?: Position[];
+  manualExternalPositions?: ExternalManualPosition[];
   portfolioRiskSummary?: PortfolioRiskSummary | null;
-  onDeployPackage?: (epic: SymbolEpic, direction: 'BUY' | 'SELL', lot1MarginPct?: number, lot2MarginPct?: number) => Promise<void>;
+  onDeployPackage?: (
+    epic: SymbolEpic,
+    direction: 'BUY' | 'SELL',
+    lot1MarginPct?: number,
+    lot2MarginPct?: number,
+    initiationMode?: 'MANUAL' | 'CHART'
+  ) => Promise<any>;
+  onClosePosition?: (id: string) => Promise<void>;
+  onSelectInstrumentForChart?: (epic: SymbolEpic) => void;
+  onSwitchExecutionMode?: (epic: SymbolEpic, targetAuto: boolean) => Promise<void>;
+  onUpdateSymbolConfig?: (epic: SymbolEpic, config: Partial<SymbolStrategyConfig>) => Promise<void>;
+  onRefresh?: () => void;
 }
 
-export const RiskEngine: React.FC<RiskEngineProps> = ({ symbols, portfolios, portfolioRiskSummary = null, onDeployPackage }) => {
-  const [subView, setSubView] = useState<'calculator' | 'backtest'>('calculator');
-  const [epic, setEpic] = useState<SymbolEpic>('BTCUSD');
-  const activeSym = symbols[epic] || symbols['BTCUSD'] || Object.values(symbols)[0];
-  const brokerLev = activeSym?.brokerSpecs?.effectiveLeverage || 0;
-  const brokerMarginPct = activeSym?.brokerSpecs?.marginFactorPct || (brokerLev > 0 ? Number((100 / brokerLev).toFixed(2)) : 0);
+const MARKET_ICON_STYLE: Record<string, { label: string; bg: string; text: string }> = {
+  BTCUSD: { label: '₿', bg: 'bg-[#f7931a]', text: 'text-white' },
+  ETHUSD: { label: 'Ξ', bg: 'bg-[#627eea]', text: 'text-white' },
+  XAUUSD: { label: 'Au', bg: 'bg-[#d4af37]', text: 'text-slate-950' },
+  US100: { label: '100', bg: 'bg-[#0ea5e9]', text: 'text-white' },
+  USOIL: { label: 'OIL', bg: 'bg-[#10b981]', text: 'text-slate-950' },
+};
 
-  const [leverage, setLeverage] = useState<number>(brokerLev > 0 ? brokerLev : 0);
-  const [orderTab, setOrderTab] = useState<'Limit' | 'Market' | 'Maker Only'>('Market');
-  const [selectedPctPreset, setSelectedPctPreset] = useState<number>(1);
-  const [customMarginPct, setCustomMarginPct] = useState<string>('1');
-  const [showBracketTpSl, setShowBracketTpSl] = useState<boolean>(true);
+const MARKET_DISPLAY_NAME: Record<string, string> = {
+  BTCUSD: 'Bitcoin/USD',
+  ETHUSD: 'Ethereum/USD',
+  XAUUSD: 'Gold/USD',
+  US100: 'US Tech 100',
+  USOIL: 'Crude Oil/USD',
+};
 
-  const liveAcctEquity = portfolios.length > 0 && portfolios[0].equity > 0 ? portfolios[0].equity : 0;
-  const liveAcctAvail = portfolios.length > 0 && portfolios[0].availableMargin >= 0 ? portfolios[0].availableMargin : 0;
-  const liveMaxCapUsd = portfolios.length > 0 && (portfolios[0].maxMarginAllocationUsd ?? 0) > 0 ? portfolios[0].maxMarginAllocationUsd! : 100;
+const fmtPrice = (val: number, tick: number) => {
+  if (!Number.isFinite(val)) return '0.00';
+  const decimals = tick < 0.01 ? 4 : tick < 0.1 ? 2 : tick < 1 ? 2 : 2;
+  return val.toLocaleString('en-US', {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+  });
+};
 
-  const [equity, setEquity] = useState<number>(liveAcctEquity);
-  const [availableMargin, setAvailableMargin] = useState<number>(liveAcctAvail);
-  const [manualOverrideFunds, setManualOverrideFunds] = useState<boolean>(false);
-  const [riskPercent, setRiskPercent] = useState<number>(1.0);
-  const [maxMarginAllocationUsd, setMaxMarginAllocationUsd] = useState<number>(liveMaxCapUsd);
-  const [savingCap, setSavingCap] = useState<boolean>(false);
-  const [sizingMode, setSizingMode] = useState<'approved_2leg_risk' | 'percent_risk' | 'percent_capital'>('percent_capital');
+const fmtSignedToday = (val: number, tick: number) => {
+  const decimals = tick < 0.01 ? 4 : 2;
+  const absStr = Math.abs(val).toLocaleString('en-US', {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+  });
+  return `${val >= 0 ? '+' : '-'}${absStr}`;
+};
 
-  useEffect(() => {
-    if (brokerLev > 0) {
-      setLeverage(brokerLev);
-    }
-  }, [epic, brokerLev]);
+const renderMiniSparkline = (sym: SymbolMarket, isPos: boolean) => {
+  const bricks = sym.bricksHistory?.slice(-18) || [];
+  const strokeColor = isPos ? '#3b82f6' : '#f43f5e';
+  if (bricks.length < 2) {
+    return (
+      <svg width="56" height="22" viewBox="0 0 56 22" className="overflow-visible shrink-0">
+        <polyline
+          fill="none"
+          stroke={strokeColor}
+          strokeWidth="1.4"
+          points="2,16 12,13 20,17 30,9 40,11 48,6 54,8"
+        />
+      </svg>
+    );
+  }
+  const closes = bricks.map(b => b.close);
+  const minP = Math.min(...closes);
+  const maxP = Math.max(...closes);
+  const span = Math.max(0.0001, maxP - minP);
+  const pts = closes
+    .map((c, idx) => {
+      const x = Number(((idx / (closes.length - 1)) * 52 + 2).toFixed(1));
+      const y = Number((19 - ((c - minP) / span) * 15).toFixed(1));
+      return `${x},${y}`;
+    })
+    .join(' ');
+  return (
+    <svg width="56" height="22" viewBox="0 0 56 22" className="overflow-visible shrink-0">
+      <polyline fill="none" stroke={strokeColor} strokeWidth="1.4" points={pts} />
+    </svg>
+  );
+};
 
-  useEffect(() => {
-    if (!manualOverrideFunds && portfolios.length > 0) {
-      setEquity(portfolios[0].equity || 0);
-      setAvailableMargin(portfolios[0].availableMargin ?? portfolios[0].equity ?? 0);
-      if ((portfolios[0].maxMarginAllocationUsd ?? 0) > 0) {
-        setMaxMarginAllocationUsd(portfolios[0].maxMarginAllocationUsd!);
-      }
-    }
-  }, [portfolios, manualOverrideFunds]);
+// Computes authoritative Capital.com required margin & default size without fabricating leverage
+const computeAuthoritativeOrderSizing = (
+  sym: SymbolMarket,
+  portfolios: PortfolioAccount[]
+): {
+  lot1Size: number;
+  lot2Size: number;
+  requiredMarginPerUnitUsd: number;
+  marginFactorPct: number;
+  effectiveLeverage: number;
+  specsValid: boolean;
+} => {
+  const specs = sym.brokerSpecs;
+  const marginFactorPct = specs?.marginFactorPct && specs.marginFactorPct > 0 ? specs.marginFactorPct : 0;
+  const effectiveLeverage = specs?.effectiveLeverage && specs.effectiveLeverage > 0 ? specs.effectiveLeverage : 0;
+  const lotSize = specs?.lotSize && specs.lotSize > 0 ? specs.lotSize : 0;
+  const minLot = specs?.minDealSize || sym.minDealSize || 0.01;
+  const step = specs?.minSizeIncrement || sym.dealSizeIncrement || minLot;
+  const refPx = sym.ask || sym.cmp || 0;
 
-  const livePrice = activeSym?.cmp || 0;
-  const brickSize = activeSym?.brickSize || 0;
-  const slDistance = Number((brickSize * 2).toFixed(2));
-
-  const [calcResult, setCalcResult] = useState<RiskCalculationResult | null>(null);
-  const [deploying, setDeploying] = useState<boolean>(false);
-
-  useEffect(() => {
-    let active = true;
-    const totalMarginPct = Math.max(0.1, parseFloat(customMarginPct) || selectedPctPreset);
-    const compute = async () => {
-      try {
-        const res = await apiFetch('/api/bot/calculate-lot', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-          body: JSON.stringify({
-            equity,
-            availableMargin,
-            leverage,
-            riskPercent,
-            entryPrice: livePrice,
-            stopLossPrice: livePrice - slDistance,
-            epic,
-            mode: sizingMode,
-            capitalPercent: totalMarginPct,
-            maxMarginAllocationUsd,
-          }),
-        });
-        const contentType = res.headers.get('content-type') || '';
-        if (res.ok && contentType.includes('application/json')) {
-          const data = await res.json();
-          if (active) {
-            setCalcResult(data);
-          }
-        }
-      } catch (err) {
-        console.warn('Error calculating lot size:', err);
-      }
+  if (!specs || marginFactorPct <= 0 || lotSize <= 0 || refPx <= 0) {
+    return {
+      lot1Size: sym.diagnostics?.proposedQtyLeg1 || sym.config.lot1Size || minLot,
+      lot2Size: sym.diagnostics?.proposedQtyLeg2 || sym.config.lot2Size || minLot,
+      requiredMarginPerUnitUsd: 0,
+      marginFactorPct: 0,
+      effectiveLeverage: 0,
+      specsValid: false,
     };
-    compute();
-    return () => {
-      active = false;
-    };
-  }, [equity, availableMargin, leverage, riskPercent, livePrice, slDistance, epic, sizingMode, selectedPctPreset, customMarginPct, maxMarginAllocationUsd]);
+  }
 
-  const handleSaveGlobalSizingSettings = async (nextCapUsd: number, nextPct?: number) => {
-    setSavingCap(true);
+  const requiredMarginPerUnitUsd = refPx * lotSize * (marginFactorPct / 100);
+  if (sym.diagnostics && sym.diagnostics.proposedQtyLeg1 > 0) {
+    return {
+      lot1Size: sym.diagnostics.proposedQtyLeg1,
+      lot2Size: sym.diagnostics.proposedQtyLeg2 || sym.diagnostics.proposedQtyLeg1,
+      requiredMarginPerUnitUsd,
+      marginFactorPct,
+      effectiveLeverage,
+      specsValid: true,
+    };
+  }
+
+  const avail = portfolios[0]?.availableMargin ?? 0;
+  const maxCapUsd = sym.diagnostics?.maxMarginAllocationUsd ?? portfolios[0]?.maxMarginAllocationUsd ?? 100;
+  const m1Pct = sym.config.lot1MarginPct > 0 ? sym.config.lot1MarginPct : 0.5;
+  const m2Pct = sym.config.lot2MarginPct > 0 ? sym.config.lot2MarginPct : 0.5;
+  const totalPct = m1Pct + m2Pct;
+  const combinedBudget = Math.min(avail * (totalPct / 100), maxCapUsd);
+  const leg1Budget = totalPct > 0 ? combinedBudget * (m1Pct / totalPct) : combinedBudget * 0.5;
+  const leg2Budget = totalPct > 0 ? combinedBudget * (m2Pct / totalPct) : combinedBudget * 0.5;
+  const decimals = step < 0.001 ? 4 : step < 0.01 ? 3 : step < 0.1 ? 2 : step < 1 ? 1 : 0;
+
+  const snapQty = (budget: number) => {
+    const raw = budget / requiredMarginPerUnitUsd;
+    const snapped = Number((Math.floor((raw + 1e-9) / step) * step).toFixed(decimals));
+    return snapped >= minLot ? snapped : minLot;
+  };
+
+  return {
+    lot1Size: avail > 0 ? snapQty(leg1Budget) : minLot,
+    lot2Size: avail > 0 ? snapQty(leg2Budget) : minLot,
+    requiredMarginPerUnitUsd,
+    marginFactorPct,
+    effectiveLeverage,
+    specsValid: true,
+  };
+};
+
+export const RiskEngine: React.FC<RiskEngineProps> = ({
+  symbols,
+  portfolios,
+  positions = [],
+  manualExternalPositions = [],
+  onClosePosition,
+  onSelectInstrumentForChart,
+  onSwitchExecutionMode,
+  onRefresh,
+}) => {
+  const [filterMode, setFilterMode] = useState<'ALL' | 'RUNNING'>('ALL');
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [statusNotice, setStatusNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const [confirmAutoEpic, setConfirmAutoEpic] = useState<SymbolEpic | null>(null);
+  const [editModalTarget, setEditModalTarget] = useState<{
+    id: string;
+    epic: SymbolEpic;
+    direction: 'BUY' | 'SELL';
+    size: number;
+    entryPrice: number;
+    sl: number;
+    tp: number | null;
+    orderStatus?: 'FILLED' | 'WORKING';
+  } | null>(null);
+  const [editSlInput, setEditSlInput] = useState<string>('');
+  const [editTpInput, setEditTpInput] = useState<string>('');
+
+  const coreSet = new Set<string>(CORE_EPICS);
+  const allEpics: SymbolEpic[] = [
+    ...(CORE_EPICS as readonly string[]).filter(ep => Boolean(symbols[ep])),
+    ...Object.keys(symbols)
+      .filter(ep => !coreSet.has(ep))
+      .sort((a, b) => a.localeCompare(b)),
+  ];
+
+  const visibleEpics = allEpics.filter(epic => {
+    if (filterMode === 'ALL') return true;
+    const sym = symbols[epic];
+    if (!sym) return false;
+    const hasPos =
+      positions.some(p => p.epic === epic) ||
+      manualExternalPositions.some(m => m.instrumentName === epic || m.brokerEpic === sym.brokerEpic || m.brokerEpic === epic);
+    return sym.config.autoMode || hasPos || sym.activeSide !== null;
+  });
+
+  const handleQuickMarketOrder = async (sym: SymbolMarket, direction: 'BUY' | 'SELL') => {
+    const key = `${sym.epic}-${direction}`;
+    setBusyKey(key);
+    setStatusNotice(null);
     try {
-      await apiFetch('/api/bot/sizing-settings', {
+      const sizing = computeAuthoritativeOrderSizing(sym, portfolios);
+      if (!sizing.specsValid) {
+        setStatusNotice({
+          ok: false,
+          text: `${sym.epic}: Capital.com margin specification (marginFactor / lotSize) not yet synced. Cannot fabricate leverage.`,
+        });
+        return;
+      }
+      const size = sizing.lot1Size;
+      const res = await apiFetch('/api/bot/manual-order', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify({
-          maxMarginAllocationUsd: nextCapUsd,
-          riskPercent: nextPct ?? (parseFloat(customMarginPct) || 1.0),
+          epic: sym.epic,
+          direction,
+          orderType: 'MARKET',
+          size,
+          confirmed: true,
+          idempotencyKey: `portfolio-mkt-${sym.epic}-${direction}-${Date.now()}`,
         }),
       });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success !== false) {
+        const reqMargin = (size * sizing.requiredMarginPerUnitUsd).toFixed(2);
+        setStatusNotice({
+          ok: true,
+          text: `${sym.epic} ${direction} ${size} executed at Market (Capital.com Margin: $${reqMargin} @ ${sizing.marginFactorPct}% / ${sizing.effectiveLeverage}x).`,
+        });
+        if (onRefresh) onRefresh();
+      } else {
+        setStatusNotice({
+          ok: false,
+          text: data.error || data.reason || `Failed to place ${direction} order on ${sym.epic}.`,
+        });
+      }
+    } catch (err: any) {
+      setStatusNotice({
+        ok: false,
+        text: err?.message || `Order submission failed for ${sym.epic}.`,
+      });
     } finally {
-      setSavingCap(false);
+      setBusyKey(null);
     }
   };
 
-  const handlePercentageClick = (pct: number) => {
-    setSelectedPctPreset(pct);
-    setCustomMarginPct(String(pct));
-    if (sizingMode === 'percent_risk') {
-      const map: Record<number, number> = { 10: 0.25, 25: 0.5, 50: 1.0, 75: 1.75, 100: 2.5 };
-      setRiskPercent(map[pct] || 1.0);
-    }
-  };
-
-  const handleDirectExecute = async (direction: 'BUY' | 'SELL') => {
-    if (!onDeployPackage) return;
-    setDeploying(true);
+  const handleSavePositionLevels = async () => {
+    if (!editModalTarget) return;
+    setBusyKey(`edit-${editModalTarget.id}`);
     try {
-      const totalPct = Math.max(0.1, parseFloat(customMarginPct) || selectedPctPreset);
-      const halfPct = Number((totalPct / 2).toFixed(2));
-      await onDeployPackage(epic, direction, halfPct, halfPct);
+      const slNum = parseFloat(editSlInput);
+      const tpNum = parseFloat(editTpInput);
+      const res = await apiFetch(`/api/bot/positions/${encodeURIComponent(editModalTarget.id)}/levels`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({
+          stopLoss: Number.isFinite(slNum) && slNum > 0 ? slNum : null,
+          takeProfit: Number.isFinite(tpNum) && tpNum > 0 ? tpNum : null,
+          confirmed: true,
+          idempotencyKey: `portfolio-edit-${editModalTarget.id}-${Date.now()}`,
+        }),
+      });
+      if (res.ok) {
+        setStatusNotice({
+          ok: true,
+          text: `Updated protection levels for ${editModalTarget.epic} (${editModalTarget.direction} ${editModalTarget.size}).`,
+        });
+        setEditModalTarget(null);
+        if (onRefresh) onRefresh();
+      } else {
+        const data = await res.json().catch(() => ({}));
+        setStatusNotice({
+          ok: false,
+          text: data.error || 'Could not update position levels.',
+        });
+      }
     } finally {
-      setDeploying(false);
+      setBusyKey(null);
     }
   };
 
-  const effectiveLevDisplay = calcResult?.leverage || brokerLev || leverage;
-  const effectiveMarginPctDisplay =
-    calcResult?.marginFactorPct || brokerMarginPct || (effectiveLevDisplay > 0 ? Number((100 / effectiveLevDisplay).toFixed(2)) : 0);
+  const runningScriptsCount = allEpics.filter(ep => symbols[ep]?.config.autoMode).length;
+  const openDealsCount = positions.length + manualExternalPositions.length;
 
   return (
-    <div className="space-y-6">
-      {/* Top Banner + Sub-View Selector */}
-      <div className="bg-white dark:bg-[#0b0d11] border border-gray-200 dark:border-[#1f242d] rounded-2xl p-6 shadow-sm dark:shadow-xl flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
-        <div>
-          <h2 className="text-base font-bold text-gray-900 dark:text-white flex items-center gap-2">
-            <Zap className="w-5 h-5 text-amber-600 dark:text-amber-400" />
-            Broker-Authoritative Margin, Leverage ({effectiveLevDisplay}x · {effectiveMarginPctDisplay}%) &amp; Portfolio Risk Backtester
-          </h2>
-          <p className="text-xs text-gray-500 dark:text-slate-400 mt-1 max-w-3xl">
-            Uses live Capital.com <code className="text-blue-700 dark:text-cyan-300">/markets</code> marginFactor &amp; dealingRules per instrument,
-            combined two-leg margin reservation, and isolated USD 930 historical risk model backtesting.
-          </p>
+    <div className="space-y-3 select-none">
+      {/* Top Status / Filter Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#14161a] border border-[#23272f] text-xs font-mono text-slate-300">
+        <div className="flex flex-wrap items-center gap-3">
+          <span className="text-white font-extrabold text-sm tracking-tight">Portfolio</span>
+          <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-bold text-[11px]">
+            Running Scripts: {runningScriptsCount} AUTO / {allEpics.length - runningScriptsCount} MANUAL
+          </span>
+          <span className="px-2 py-0.5 rounded bg-blue-500/15 text-blue-300 border border-blue-500/30 font-bold text-[11px]">
+            Active Orders &amp; Positions: {openDealsCount}
+          </span>
+          <span className="text-[11px] text-slate-400">
+            Margin Requirement: <strong className="text-amber-300">Live Capital.com /markets Authoritative (No Assumed Leverage)</strong>
+          </span>
         </div>
 
-        <div className="flex items-center gap-1 p-1 bg-gray-100 dark:bg-[#050608] border border-gray-200 dark:border-[#1f242d] rounded-lg shrink-0">
+        <div className="flex items-center gap-1.5">
           <button
             type="button"
-            onClick={() => setSubView('calculator')}
-            className={`px-3.5 py-2 rounded-md text-xs font-semibold whitespace-nowrap transition-colors ${
-              subView === 'calculator'
-                ? 'bg-white dark:bg-[#1a1f29] text-gray-900 dark:text-white shadow-sm'
-                : 'text-gray-600 dark:text-slate-400 hover:text-gray-900 dark:hover:text-slate-200'
+            onClick={() => setFilterMode('ALL')}
+            className={`px-2.5 py-1 rounded text-[11px] font-bold transition cursor-pointer ${
+              filterMode === 'ALL'
+                ? 'bg-[#2a2f3a] text-white border border-slate-600'
+                : 'text-slate-400 hover:text-white'
             }`}
           >
-            Live Margin &amp; Sizing
+            All Markets ({allEpics.length})
           </button>
           <button
             type="button"
-            onClick={() => setSubView('backtest')}
-            className={`px-3.5 py-2 rounded-md text-xs font-semibold whitespace-nowrap transition-colors ${
-              subView === 'backtest'
-                ? 'bg-white dark:bg-[#1a1f29] text-gray-900 dark:text-white shadow-sm'
-                : 'text-gray-600 dark:text-slate-400 hover:text-gray-900 dark:hover:text-slate-200'
+            onClick={() => setFilterMode('RUNNING')}
+            className={`px-2.5 py-1 rounded text-[11px] font-bold transition cursor-pointer ${
+              filterMode === 'RUNNING'
+                ? 'bg-[#2a2f3a] text-white border border-slate-600'
+                : 'text-slate-400 hover:text-white'
             }`}
           >
-            Risk Backtest ($930)
+            Running Scripts &amp; Positions
           </button>
         </div>
       </div>
 
-      {portfolioRiskSummary && (
-        <div className="bg-white dark:bg-[#0b0d11] border border-gray-200 dark:border-[#1f242d] rounded-2xl p-4 space-y-2.5 shadow-sm">
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span className="font-bold text-gray-900 dark:text-white">
-              Portfolio Risk Restrictions ($15/$50 Wave, 3% Daily Halt, 4% Open Risk, 80% Margin Cap): <span className="text-gray-500 dark:text-slate-400">ALL OFF (Removed)</span> · Broker Available Margin &amp; Dealing Rules: <span className="text-emerald-600 dark:text-emerald-400">ACTIVE</span>
-            </span>
-            <span className="font-mono text-gray-600 dark:text-slate-400">
-              Open Risk Telemetry: <strong className="text-emerald-700 dark:text-emerald-400">${portfolioRiskSummary.totalOpenRiskUsd.toFixed(2)} ({portfolioRiskSummary.totalOpenRiskPct}% · Uncapped)</strong>
-              {' · '}
-              Margin Util Telemetry: <strong className="text-blue-700 dark:text-cyan-400">{portfolioRiskSummary.marginUtilizationPct}% (Broker Avail: ${portfolioRiskSummary.effectiveAvailableMarginUsd.toFixed(2)})</strong>
-              {' · '}
-              Daily UTC Telemetry: <strong className="text-gray-900 dark:text-slate-200">{portfolioRiskSummary.dailyPnlUsd >= 0 ? '+' : ''}${portfolioRiskSummary.dailyPnlUsd.toFixed(2)} (No Daily Halt)</strong>
-            </span>
+      {statusNotice && (
+        <div
+          className={`px-3.5 py-2 rounded-xl border text-xs font-mono flex items-center justify-between gap-2 ${
+            statusNotice.ok
+              ? 'bg-emerald-950/60 border-emerald-500/50 text-emerald-200'
+              : 'bg-rose-950/60 border-rose-500/50 text-rose-200'
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            <span>{statusNotice.text}</span>
           </div>
-          {portfolioRiskSummary.unprotectedManualExposure && (
-            <div className="text-xs text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 rounded-lg px-3 py-2">
-              <strong>UNPROTECTED_MANUAL_EXPOSURE:</strong>{' '}
-              {portfolioRiskSummary.unprotectedManualPositions.map(m => `${m.instrument} (${m.direction} ${m.size})`).join(', ')}{' '}
-              has no broker stopLevel. New autonomous entries remain blocked while manual positions stay untouched.
+          <button
+            type="button"
+            onClick={() => setStatusNotice(null)}
+            className="text-slate-400 hover:text-white px-1.5"
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
+      {/* Exact Capital.com Portfolio Watchlist & Running Script Sub-Row Table (Matches image_b928e018.png) */}
+      <div className="rounded-xl bg-[#16171a] border border-[#262930] overflow-x-auto shadow-2xl">
+        <table className="w-full border-collapse text-left font-sans text-xs text-slate-200 min-w-[920px]">
+          <thead>
+            <tr className="border-b border-[#262930] text-[11px] font-medium text-[#8e929c] bg-[#1a1c20]">
+              <th className="py-2.5 pl-4 pr-3 font-medium w-[24%]">Market</th>
+              <th className="py-2.5 px-3 font-medium text-right w-[10%]">Today</th>
+              <th className="py-2.5 px-3 font-medium w-[14%]">Change %</th>
+              <th className="py-2.5 px-3 font-medium text-center w-[17%]">Sell</th>
+              <th className="py-2.5 px-3 font-medium text-center w-[17%]">Buy</th>
+              <th className="py-2.5 pl-3 pr-4 font-medium w-[18%]">
+                <div className="flex items-center justify-between pr-12">
+                  <span>Low</span>
+                  <span>High</span>
+                </div>
+              </th>
+            </tr>
+          </thead>
+
+          <tbody className="divide-y divide-[#22252b]">
+            {visibleEpics.map(epic => {
+              const sym = symbols[epic];
+              if (!sym) return null;
+
+              const iconMeta = MARKET_ICON_STYLE[epic] || {
+                label: epic.slice(0, 2),
+                bg: 'bg-indigo-600',
+                text: 'text-white',
+              };
+              const marketTitle = MARKET_DISPLAY_NAME[epic] || sym.name || epic;
+              const bid = sym.bid || sym.cmp;
+              const ask = sym.ask || sym.cmp;
+              const cmp = sym.cmp || bid;
+              const changePct = sym.change24h || 0;
+              const isPosChange = changePct >= 0;
+              const todayPts =
+                Math.abs(changePct) > 0 && cmp > 0
+                  ? (cmp * changePct) / 100
+                  : sym.bricksHistory && sym.bricksHistory.length > 1
+                  ? cmp - sym.bricksHistory[0].open
+                  : 0;
+
+              const low23 = sym.low23h > 0 ? sym.low23h : cmp * 0.985;
+              const high23 = sym.high23h > 0 ? sym.high23h : cmp * 1.015;
+              const rangeSpan = Math.max(0.0001, high23 - low23);
+              const markerPct = Math.min(98, Math.max(2, ((cmp - low23) / rangeSpan) * 100));
+
+              const sizing = computeAuthoritativeOrderSizing(sym, portfolios);
+              const symPositions = positions.filter(p => p.epic === epic);
+              const symExternal = manualExternalPositions.filter(
+                m => m.instrumentName === epic || m.brokerEpic === sym.brokerEpic || m.brokerEpic === epic
+              );
+
+              return (
+                <React.Fragment key={epic}>
+                  {/* Main Instrument Market Row */}
+                  <tr
+                    onClick={() => onSelectInstrumentForChart && onSelectInstrumentForChart(epic)}
+                    className="bg-[#1b2230]/75 hover:bg-[#212b3d] transition-colors cursor-pointer group"
+                  >
+                    {/* Market Icon & Title */}
+                    <td className="py-2.5 pl-4 pr-3">
+                      <div className="flex items-center gap-2.5">
+                        <span
+                          className={`w-6 h-6 rounded-full flex items-center justify-center text-[11px] font-extrabold shrink-0 shadow ${iconMeta.bg} ${iconMeta.text}`}
+                        >
+                          {iconMeta.label}
+                        </span>
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="font-bold text-white text-[13px] truncate">
+                            {marketTitle}
+                          </span>
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-extrabold border ${
+                              sym.config.autoMode
+                                ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                                : 'bg-[#2b241d] text-[#d4a373] border-[#b07d56]/40'
+                            }`}
+                          >
+                            {sym.config.autoMode ? 'AUTO' : 'MANUAL'}
+                          </span>
+                          {sizing.specsValid && (
+                            <span
+                              className="text-[10px] font-mono text-slate-400 hidden xl:inline"
+                              title={`Authoritative Capital.com Margin Factor: ${sizing.marginFactorPct}% (${sizing.effectiveLeverage}x)`}
+                            >
+                              {sizing.marginFactorPct}% ({sizing.effectiveLeverage}x)
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </td>
+
+                    {/* Today Points Change */}
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                      <span className={todayPts >= 0 ? 'text-[#3b82f6] font-semibold' : 'text-rose-400 font-semibold'}>
+                        {fmtSignedToday(todayPts, sym.tick)}
+                      </span>
+                    </td>
+
+                    {/* Change % + Mini Sparkline */}
+                    <td className="py-2.5 px-3">
+                      <div className="flex items-center gap-2.5 font-mono tabular-nums">
+                        <span className={isPosChange ? 'text-[#3b82f6] font-semibold' : 'text-rose-400 font-semibold'}>
+                          {isPosChange ? '↑' : '↓'} {Math.abs(changePct).toFixed(2)}%
+                        </span>
+                        {renderMiniSparkline(sym, isPosChange)}
+                      </div>
+                    </td>
+
+                    {/* Sell Price Pill + Sell Button */}
+                    <td className="py-2.5 px-3" onClick={e => e.stopPropagation()}>
+                      <div className="flex items-center justify-center gap-2">
+                        <span className="px-2 py-1 rounded bg-[#4c232e] text-white font-mono font-bold text-xs tabular-nums min-w-[76px] text-center">
+                          {fmtPrice(bid, sym.tick)}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={busyKey === `${epic}-SELL`}
+                          onClick={() => void handleQuickMarketOrder(sym, 'SELL')}
+                          title={
+                            sizing.specsValid
+                              ? `Sell ${sizing.lot1Size} ${epic} @ Market (Capital.com Margin: $${(
+                                  sizing.lot1Size * sizing.requiredMarginPerUnitUsd
+                                ).toFixed(2)} @ ${sizing.marginFactorPct}%)`
+                              : 'Waiting for Capital.com margin spec sync'
+                          }
+                          className="px-6 py-1 rounded border border-[#c68b59] text-[#e6ccb2] hover:bg-[#c68b59]/20 font-medium text-xs transition cursor-pointer disabled:opacity-40"
+                        >
+                          {busyKey === `${epic}-SELL` ? '...' : 'Sell'}
+                        </button>
+                      </div>
+                    </td>
+
+                    {/* Buy Price Pill + Buy Button */}
+                    <td className="py-2.5 px-3" onClick={e => e.stopPropagation()}>
+                      <div className="flex items-center justify-center gap-2">
+                        <span className="px-2 py-1 rounded bg-[#4c232e] text-white font-mono font-bold text-xs tabular-nums min-w-[76px] text-center">
+                          {fmtPrice(ask, sym.tick)}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={busyKey === `${epic}-BUY`}
+                          onClick={() => void handleQuickMarketOrder(sym, 'BUY')}
+                          title={
+                            sizing.specsValid
+                              ? `Buy ${sizing.lot1Size} ${epic} @ Market (Capital.com Margin: $${(
+                                  sizing.lot1Size * sizing.requiredMarginPerUnitUsd
+                                ).toFixed(2)} @ ${sizing.marginFactorPct}%)`
+                              : 'Waiting for Capital.com margin spec sync'
+                          }
+                          className="px-6 py-1 rounded border border-[#c68b59] text-[#e6ccb2] hover:bg-[#c68b59]/20 font-medium text-xs transition cursor-pointer disabled:opacity-40"
+                        >
+                          {busyKey === `${epic}-BUY` ? '...' : 'Buy'}
+                        </button>
+                      </div>
+                    </td>
+
+                    {/* Low / High Range Slider + Action Icons */}
+                    <td className="py-2.5 pl-3 pr-4" onClick={e => e.stopPropagation()}>
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="flex-1 min-w-[130px]">
+                          {/* Horizontal Range Track with Triangle Marker */}
+                          <div className="relative h-2 flex items-center">
+                            <div className="w-full h-[2px] bg-[#363b47] rounded-full" />
+                            <span
+                              style={{ left: `${markerPct}%` }}
+                              className="absolute -top-1 -translate-x-1/2 text-[8px] text-[#d4a373] leading-none"
+                            >
+                              ▼
+                            </span>
+                          </div>
+                          <div className="flex items-center justify-between text-[11px] font-mono font-semibold text-white tabular-nums mt-0.5">
+                            <span>{fmtPrice(low23, sym.tick)}</span>
+                            <span>{fmtPrice(high23, sym.tick)}</span>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 text-[#d4a373] shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => onSelectInstrumentForChart && onSelectInstrumentForChart(epic)}
+                            title={`Open ${epic} Trading Chart & Order Ticket`}
+                            className="w-5 h-5 rounded-full border border-[#c68b59]/70 flex items-center justify-center hover:bg-[#c68b59]/20 transition cursor-pointer"
+                          >
+                            <Plus className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!sym.config.autoMode) {
+                                setConfirmAutoEpic(epic);
+                              } else if (onSwitchExecutionMode) {
+                                void onSwitchExecutionMode(epic, false);
+                              }
+                            }}
+                            title={
+                              sym.config.autoMode
+                                ? `AUTO Script Active on ${epic} — Click to switch to MANUAL`
+                                : `Click to activate AUTO Script on ${epic}`
+                            }
+                            className={`w-5 h-5 rounded flex items-center justify-center transition cursor-pointer ${
+                              sym.config.autoMode
+                                ? 'text-emerald-400 hover:bg-emerald-500/20'
+                                : 'text-[#d4a373] hover:bg-[#c68b59]/20'
+                            }`}
+                          >
+                            <Bell className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    </td>
+                  </tr>
+
+                  {/* Indented Sub-Rows for Active Positions / Working Orders (Exact image_b928e018.png format) */}
+                  {symPositions.map(pos => {
+                    const signedQty = `${pos.direction === 'BUY' ? '+' : '-'}${pos.size}`;
+                    const pnlVal = pos.unrealizedPnl || 0;
+                    const isPnlPos = pnlVal >= 0;
+                    const reqMarginUsd = sizing.specsValid
+                      ? Number((pos.size * sizing.requiredMarginPerUnitUsd).toFixed(2))
+                      : 0;
+
+                    return (
+                      <tr
+                        key={pos.id}
+                        className="bg-[#18191d] hover:bg-[#1e2026] transition-colors text-xs font-mono"
+                      >
+                        <td colSpan={6} className="py-2 pl-9 pr-4">
+                          <div className="flex items-center justify-between gap-4">
+                            <div className="flex flex-wrap items-center gap-6">
+                              {/* Signed Size Badge (+0.01 / -0.01) */}
+                              <span
+                                className={`px-2 py-0.5 rounded font-extrabold text-[11px] tabular-nums ${
+                                  pos.direction === 'BUY'
+                                    ? 'bg-[#3b82f6] text-white'
+                                    : 'bg-rose-600 text-white'
+                                }`}
+                              >
+                                {signedQty}
+                              </span>
+
+                              {/* Entry Price */}
+                              <div className="flex items-center gap-2">
+                                <span className="text-[#8e929c] font-sans">Entry</span>
+                                <strong className="text-white tabular-nums">
+                                  {fmtPrice(pos.entryPrice, sym.tick)}
+                                </strong>
+                              </div>
+
+                              {/* Unrealized P&L */}
+                              <div className="flex items-center gap-2">
+                                <span className="text-[#8e929c] font-sans">P&amp;L</span>
+                                <strong
+                                  className={`tabular-nums ${
+                                    pos.orderStatus === 'WORKING'
+                                      ? 'text-amber-300'
+                                      : isPnlPos
+                                      ? 'text-[#3b82f6]'
+                                      : 'text-rose-400'
+                                  }`}
+                                >
+                                  {pos.orderStatus === 'WORKING'
+                                    ? 'WORKING LIMIT'
+                                    : `${isPnlPos ? '+' : '-'}$${Math.abs(pnlVal).toFixed(2)}`}
+                                </strong>
+                              </div>
+
+                              {/* Execution Category & Capital.com Authoritative Margin */}
+                              <div className="hidden md:flex items-center gap-3 text-[11px] text-[#8e929c]">
+                                <span>
+                                  Mode:{' '}
+                                  <strong className="text-slate-300">
+                                    {pos.executionCategory || pos.origin || 'AUTO'}
+                                  </strong>
+                                </span>
+                                {sizing.specsValid && (
+                                  <span>
+                                    Margin:{' '}
+                                    <strong className="text-slate-300">
+                                      ${reqMarginUsd.toFixed(2)} ({sizing.marginFactorPct}%)
+                                    </strong>
+                                  </span>
+                                )}
+                                {pos.sl > 0 && (
+                                  <span>
+                                    SL: <strong className="text-rose-400">{fmtPrice(pos.sl, sym.tick)}</strong>
+                                  </span>
+                                )}
+                                {pos.tp && pos.tp > 0 && (
+                                  <span>
+                                    TP: <strong className="text-emerald-400">{fmtPrice(pos.tp, sym.tick)}</strong>
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+
+                            {/* Right-Aligned Edit & Close (X) Buttons matching image_b928e018.png */}
+                            <div className="flex items-center gap-2.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditModalTarget({
+                                    id: pos.id,
+                                    epic: pos.epic,
+                                    direction: pos.direction,
+                                    size: pos.size,
+                                    entryPrice: pos.entryPrice,
+                                    sl: pos.sl,
+                                    tp: pos.tp,
+                                    orderStatus: pos.orderStatus,
+                                  });
+                                  setEditSlInput(pos.sl > 0 ? String(pos.sl) : '');
+                                  setEditTpInput(pos.tp && pos.tp > 0 ? String(pos.tp) : '');
+                                }}
+                                className="px-3.5 py-1 rounded bg-[#352a21] hover:bg-[#46372b] text-[#d4a373] font-sans font-semibold text-xs transition cursor-pointer"
+                              >
+                                Edit
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onClosePosition && void onClosePosition(pos.id)}
+                                title={
+                                  pos.orderStatus === 'WORKING'
+                                    ? 'Cancel Working Order'
+                                    : 'Close Position'
+                                }
+                                className="w-5 h-5 rounded-full bg-[#3a3d45] hover:bg-rose-600 text-[#18191d] hover:text-white flex items-center justify-center transition cursor-pointer"
+                              >
+                                <X className="w-3.5 h-3.5 stroke-[2.5]" />
+                              </button>
+                            </div>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+
+                  {/* External Broker / Chart Positions Sub-Rows */}
+                  {symExternal.map(ext => {
+                    const signedQty = `${ext.direction === 'BUY' ? '+' : '-'}${ext.size}`;
+                    const pnlVal = ext.unrealizedPnl || 0;
+                    const isPnlPos = pnlVal >= 0;
+                    return (
+                      <tr
+                        key={ext.dealId}
+                        className="bg-[#18191d] hover:bg-[#1e2026] transition-colors text-xs font-mono"
+                      >
+                        <td colSpan={6} className="py-2 pl-9 pr-4">
+                          <div className="flex items-center justify-between gap-4">
+                            <div className="flex flex-wrap items-center gap-6">
+                              <span
+                                className={`px-2 py-0.5 rounded font-extrabold text-[11px] tabular-nums ${
+                                  ext.direction === 'BUY'
+                                    ? 'bg-[#3b82f6] text-white'
+                                    : 'bg-rose-600 text-white'
+                                }`}
+                              >
+                                {signedQty}
+                              </span>
+                              <div className="flex items-center gap-2">
+                                <span className="text-[#8e929c] font-sans">Entry</span>
+                                <strong className="text-white tabular-nums">
+                                  {fmtPrice(ext.entryPrice, sym.tick)}
+                                </strong>
+                              </div>
+                              <div className="flex items-center gap-2">
+                                <span className="text-[#8e929c] font-sans">P&amp;L</span>
+                                <strong
+                                  className={`tabular-nums ${
+                                    isPnlPos ? 'text-[#3b82f6]' : 'text-rose-400'
+                                  }`}
+                                >
+                                  {isPnlPos ? '+' : '-'}${Math.abs(pnlVal).toFixed(2)}
+                                </strong>
+                              </div>
+                              <span className="text-[11px] text-[#8e929c]">
+                                Mode: <strong className="text-slate-300">CHART / BROKER</strong>
+                              </span>
+                            </div>
+
+                            <div className="flex items-center gap-2.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => onSelectInstrumentForChart && onSelectInstrumentForChart(epic)}
+                                className="px-3.5 py-1 rounded bg-[#352a21] hover:bg-[#46372b] text-[#d4a373] font-sans font-semibold text-xs transition cursor-pointer"
+                              >
+                                Edit
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onClosePosition && void onClosePosition(ext.dealId)}
+                                title="Close Position"
+                                className="w-5 h-5 rounded-full bg-[#3a3d45] hover:bg-rose-600 text-[#18191d] hover:text-white flex items-center justify-center transition cursor-pointer"
+                              >
+                                <X className="w-3.5 h-3.5 stroke-[2.5]" />
+                              </button>
+                            </div>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+
+                  {/* Running Strategy Script Sub-Row (Shown when no open deal yet so presently running scripts are always visible in the exact sub-row format) */}
+                  {symPositions.length === 0 && symExternal.length === 0 && (
+                    <tr className="bg-[#18191d]/90 hover:bg-[#1e2026] transition-colors text-xs font-mono">
+                      <td colSpan={6} className="py-2 pl-9 pr-4">
+                        <div className="flex items-center justify-between gap-4">
+                          <div className="flex flex-wrap items-center gap-6">
+                            <span
+                              className={`px-2 py-0.5 rounded font-extrabold text-[11px] tabular-nums ${
+                                sym.trend === 1
+                                  ? 'bg-[#3b82f6] text-white'
+                                  : 'bg-rose-600 text-white'
+                              }`}
+                            >
+                              {sym.trend === 1 ? `+${sizing.lot1Size}` : `-${sizing.lot1Size}`}
+                            </span>
+
+                            <div className="flex items-center gap-2">
+                              <span className="text-[#8e929c] font-sans">Entry</span>
+                              <strong className="text-white tabular-nums">
+                                {fmtPrice(sym.trend === 1 ? sym.buy1Stop || ask : sym.sell1Stop || bid, sym.tick)}
+                              </strong>
+                            </div>
+
+                            <div className="flex items-center gap-2">
+                              <span className="text-[#8e929c] font-sans">P&amp;L</span>
+                              <strong className="text-[#3b82f6] tabular-nums">+$0.00</strong>
+                            </div>
+
+                            <div className="hidden md:flex items-center gap-3 text-[11px] text-[#8e929c]">
+                              <span>
+                                Script:{' '}
+                                <strong className={sym.config.autoMode ? 'text-emerald-400' : 'text-[#d4a373]'}>
+                                  {sym.config.autoMode
+                                    ? `AUTO RUNNING (${sym.config.useSupertrend ? 'Renko + ST' : '2-Brick Renko'})`
+                                    : 'MANUAL STANDBY'}
+                                </strong>
+                              </span>
+                              <span>
+                                State:{' '}
+                                <strong className="text-slate-300">
+                                  {sym.isQualified
+                                    ? `QUALIFIED (${sym.trend === 1 ? '2G LONG' : '2R SHORT'})`
+                                    : `WAITING (${sym.trend === 1 ? `${sym.greenRun || 1}G/2` : `${sym.redRun || 1}R/2`})`}
+                                </strong>
+                              </span>
+                              {sizing.specsValid && (
+                                <span>
+                                  Capital.com Req Margin (2-Lot):{' '}
+                                  <strong className="text-slate-300">
+                                    ${((sizing.lot1Size + sizing.lot2Size) * sizing.requiredMarginPerUnitUsd).toFixed(2)} ({sizing.marginFactorPct}%)
+                                  </strong>
+                                </span>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-2.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => onSelectInstrumentForChart && onSelectInstrumentForChart(epic)}
+                              className="px-3.5 py-1 rounded bg-[#352a21] hover:bg-[#46372b] text-[#d4a373] font-sans font-semibold text-xs transition cursor-pointer"
+                            >
+                              Edit
+                            </button>
+                            {sym.config.autoMode && (
+                              <button
+                                type="button"
+                                onClick={() => onSwitchExecutionMode && void onSwitchExecutionMode(epic, false)}
+                                title={`Stop AUTO script on ${epic} (Switch to MANUAL)`}
+                                className="w-5 h-5 rounded-full bg-[#3a3d45] hover:bg-rose-600 text-[#18191d] hover:text-white flex items-center justify-center transition cursor-pointer"
+                              >
+                                <X className="w-3.5 h-3.5 stroke-[2.5]" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </td>
+                    </tr>
+                  )}
+                </React.Fragment>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+
+      {/* Clean AUTO Mode Confirmation Modal */}
+      {confirmAutoEpic && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs">
+          <div className="bg-[#16181d] border border-emerald-500/50 rounded-2xl max-w-md w-full p-5 shadow-2xl space-y-4 font-mono text-xs text-slate-200">
+            <div className="flex items-center justify-between border-b border-[#262930] pb-2.5">
+              <span className="text-sm font-extrabold text-white">
+                Activate AUTO Mode ({confirmAutoEpic})
+              </span>
+              <button
+                type="button"
+                onClick={() => setConfirmAutoEpic(null)}
+                className="text-slate-400 hover:text-white"
+              >
+                ✕
+              </button>
             </div>
-          )}
-          <div className="text-[11px] text-gray-500 dark:text-slate-400">
-            {portfolioRiskSummary.nonGuaranteedStopNote}
+            <p className="text-slate-300 leading-relaxed">
+              Auto mode will be activated for <strong className="text-emerald-400">{confirmAutoEpic}</strong>. Please confirm to enable autonomous Renko strategy execution.
+            </p>
+            <div className="flex justify-end gap-2 pt-2 border-t border-[#262930]">
+              <button
+                type="button"
+                onClick={() => setConfirmAutoEpic(null)}
+                className="px-3.5 py-1.5 rounded-lg bg-[#262930] hover:bg-[#323640] text-slate-300 font-bold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const target = confirmAutoEpic;
+                  setConfirmAutoEpic(null);
+                  if (onSwitchExecutionMode) {
+                    await onSwitchExecutionMode(target, true);
+                  }
+                  setStatusNotice({
+                    ok: true,
+                    text: `AUTO mode is activated for ${target}.`,
+                  });
+                }}
+                className="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold shadow cursor-pointer"
+              >
+                Confirm AUTO Mode
+              </button>
+            </div>
           </div>
         </div>
       )}
 
-      {subView === 'backtest' ? (
-        <PortfolioRiskBacktest />
-      ) : (
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* LEFT COLUMN (5 cols): ORDER & LOT TICKET */}
-        <div className="lg:col-span-5 bg-white dark:bg-[#0b0d11] border border-gray-200 dark:border-[#1f242d] rounded-2xl p-5 space-y-5 shadow-sm dark:shadow-2xl">
-          {/* Instrument & Broker Leverage Top Row */}
-          <div className="grid grid-cols-2 gap-3">
-            <div className="bg-gray-50 dark:bg-[#12161f] border border-gray-200 dark:border-[#2a3140] rounded-xl px-3.5 py-2.5 flex items-center justify-between">
-              <span className="text-xs text-gray-500 dark:text-slate-400 font-medium">Instrument</span>
-              <select
-                value={epic}
-                onChange={e => setEpic(e.target.value as SymbolEpic)}
-                className="bg-transparent text-gray-900 dark:text-white font-mono font-extrabold text-sm focus:outline-none cursor-pointer"
-              >
-                <option value="XAUUSD" className="bg-white dark:bg-slate-900 text-gray-900 dark:text-white">XAUUSD</option>
-                <option value="US100" className="bg-white dark:bg-slate-900 text-gray-900 dark:text-white">US100</option>
-                <option value="ETHUSD" className="bg-white dark:bg-slate-900 text-gray-900 dark:text-white">ETHUSD</option>
-                <option value="BTCUSD" className="bg-white dark:bg-slate-900 text-gray-900 dark:text-white">BTCUSD</option>
-                <option value="USOIL" className="bg-white dark:bg-slate-900 text-gray-900 dark:text-white">USOIL</option>
-              </select>
-            </div>
-
-            <div className="bg-gray-50 dark:bg-[#12161f] border border-gray-200 dark:border-[#2a3140] rounded-xl px-3.5 py-2.5 flex items-center justify-between">
-              <span className="text-xs text-gray-500 dark:text-slate-400 font-medium">Broker Tier</span>
-              <span className="text-amber-700 dark:text-amber-400 font-mono font-extrabold text-sm tabular-nums">
-                {effectiveLevDisplay > 0 ? `${effectiveLevDisplay}x (${effectiveMarginPctDisplay}%)` : 'Syncing...'}
-              </span>
-            </div>
-          </div>
-
-          {/* Order Type Tabs: Limit | Market | Maker Only */}
-          <div className="flex items-center gap-6 border-b border-gray-200 dark:border-[#1f242d] pb-2 text-xs font-semibold">
-            {(['Limit', 'Market', 'Maker Only'] as const).map(tab => {
-              const active = orderTab === tab;
-              return (
-                <button
-                  key={tab}
-                  type="button"
-                  onClick={() => setOrderTab(tab)}
-                  className={`pb-2 -mb-2.5 flex items-center gap-1 transition ${
-                    active
-                      ? 'text-gray-900 dark:text-white font-bold border-b-2 border-amber-500'
-                      : 'text-gray-500 dark:text-slate-400 hover:text-gray-900 dark:hover:text-slate-200'
-                  }`}
-                >
-                  <span>{tab}</span>
-                  {tab === 'Maker Only' && <HelpCircle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />}
-                </button>
-              );
-            })}
-          </div>
-
-          {/* Enter Percentage of Available Margin Input Box + Percentage Allocation Bar (1% | 2% | 5% | 10% | 25%) */}
-          <div className="space-y-1">
-            <div className="bg-gray-50 dark:bg-[#12161f] border border-gray-200 dark:border-[#2a3140] rounded-t-xl px-4 py-3 flex items-center justify-between gap-2">
-              <input
-                type="number"
-                step="0.1"
-                min="0.1"
-                max="100"
-                value={customMarginPct}
-                onChange={e => setCustomMarginPct(e.target.value)}
-                placeholder="Enter % of Available Margin"
-                className="bg-transparent text-gray-900 dark:text-white font-mono text-base font-bold w-full focus:outline-none"
-              />
-              <span className="shrink-0 flex items-center gap-1 text-blue-700 dark:text-cyan-300 font-mono font-bold text-xs px-2.5 py-1 rounded bg-blue-50 dark:bg-cyan-500/15 border border-blue-200 dark:border-cyan-500/40">
-                % Avail. Margin
-              </span>
-            </div>
-
-            {/* 1% | 2% | 5% | 10% | 25% Quick Percentage Bar */}
-            <div className="grid grid-cols-5 bg-gray-100 dark:bg-[#080a0f] border-x border-b border-gray-200 dark:border-[#1f242d] rounded-b-xl overflow-hidden">
-              {[1, 2, 5, 10, 25].map(pct => {
-                const isSelected = Number(customMarginPct) === pct;
-                return (
-                  <button
-                    key={pct}
-                    type="button"
-                    onClick={() => handlePercentageClick(pct)}
-                    className={`py-2 text-xs font-mono font-bold transition ${
-                      isSelected
-                        ? 'bg-amber-100 dark:bg-amber-500/25 text-amber-800 dark:text-amber-300 border-b-2 border-amber-500 dark:border-amber-400'
-                        : 'text-gray-600 dark:text-slate-300 hover:bg-gray-200/70 dark:hover:bg-slate-800/70'
-                    }`}
-                  >
-                    {pct}%
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Allocation Breakdown Caption */}
-            <div className="flex items-center justify-between text-xs font-mono text-gray-500 dark:text-slate-400 pt-1 px-1">
-              <span>2-Lot Split: {(Number(customMarginPct || 10) / 2).toFixed(1)}% + {(Number(customMarginPct || 10) / 2).toFixed(1)}% Margin</span>
-              <span>Est. Contracts: {calcResult ? `${calcResult.lot1} + ${calcResult.lot2}` : '—'}</span>
-            </div>
-          </div>
-
-          {/* Bracket Order (+ Add TP/SL) */}
-          <div className="pt-1 space-y-3">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-gray-700 dark:text-slate-300 border-b border-dashed border-gray-300 dark:border-slate-600 pb-0.5">
-                Bracket Order (2-Lot Renko Guard)
+      {/* Edit Position Stop Loss / Take Profit Modal */}
+      {editModalTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs">
+          <div className="bg-[#16181d] border border-[#352a21] rounded-2xl max-w-md w-full p-5 shadow-2xl space-y-4 font-mono text-xs text-slate-200">
+            <div className="flex items-center justify-between border-b border-[#262930] pb-2.5">
+              <span className="text-sm font-extrabold text-white">
+                Edit {editModalTarget.epic} ({editModalTarget.direction} {editModalTarget.size})
               </span>
               <button
                 type="button"
-                onClick={() => setShowBracketTpSl(!showBracketTpSl)}
-                className="px-3.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 dark:bg-[#1a2235] dark:hover:bg-slate-800 border border-amber-200 dark:border-slate-700 text-amber-700 dark:text-amber-400 font-mono text-xs font-bold flex items-center gap-1.5 transition"
+                onClick={() => setEditModalTarget(null)}
+                className="text-slate-400 hover:text-white"
               >
-                <Plus className="w-3.5 h-3.5" />
-                <span>{showBracketTpSl ? 'Active TP/SL' : 'Add TP/SL'}</span>
+                ✕
               </button>
             </div>
 
-            {showBracketTpSl && activeSym && (
-              <div className="grid grid-cols-2 gap-3 p-3 rounded-xl bg-gray-50 dark:bg-[#050608] border border-gray-200 dark:border-[#1f242d] font-mono text-xs">
-                <div>
-                  <span className="text-[10px] text-gray-500 dark:text-slate-400 block">Auto Stop Loss (1-Rev Exit)</span>
-                  <span className="text-rose-600 dark:text-rose-400 font-bold">
-                    ${activeSym.trend === 1 ? activeSym.longRevExit : activeSym.shortRevExit}
-                  </span>
-                </div>
-                <div>
-                  <span className="text-[10px] text-gray-500 dark:text-slate-400 block">Auto Take Profit (5 Bricks)</span>
-                  <span className="text-emerald-600 dark:text-emerald-400 font-bold">
-                    ${activeSym.trend === 1 ? activeSym.longTp : activeSym.shortTp}
-                  </span>
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* Funds Required & Available Margin */}
-          <div className="space-y-2.5 pt-2 border-t border-gray-200 dark:border-[#1f242d] text-xs font-mono">
-            <div className="flex items-center justify-between">
-              <span className="text-gray-500 dark:text-slate-400 border-b border-dashed border-gray-300 dark:border-slate-600 pb-0.5 flex items-center gap-1.5">
-                <span>Funds req.</span>
-                <RefreshCw className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-              </span>
-              <span className="text-gray-900 dark:text-white font-extrabold text-sm tabular-nums">
-                ~{calcResult ? calcResult.fundsRequired.toLocaleString('en-US', { minimumFractionDigits: 2 }) : '0.00'} USD
-              </span>
-            </div>
-
-            <div className="flex items-center justify-between">
-              <span className="text-gray-500 dark:text-slate-400">Available Margin</span>
-              <span className="text-gray-900 dark:text-white font-extrabold text-sm tabular-nums">
-                {availableMargin.toLocaleString('en-US', { minimumFractionDigits: 2 })} USD
-              </span>
-            </div>
-          </div>
-
-          {/* Direct 2-Lot Live Execution Buttons (MANUAL Mode Only — Mutually Exclusive with AUTO) */}
-          <div className="space-y-2 pt-2">
-            {activeSym?.config.autoMode && (
-              <div className="px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-500/40 text-[11px] font-mono text-amber-800 dark:text-amber-300">
-                AUTO mode is active on <strong>{epic}</strong>. Switch {epic} to MANUAL mode to deploy manual 2-lot strategy packages (CHART trading remains active at all times).
-              </div>
-            )}
             <div className="grid grid-cols-2 gap-3">
-              <button
-                type="button"
-                disabled={deploying || Boolean(activeSym?.config.autoMode)}
-                onClick={() => handleDirectExecute('BUY')}
-                className="py-3 px-4 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-500 hover:from-emerald-500 hover:to-teal-400 disabled:opacity-45 disabled:cursor-not-allowed text-white font-mono text-xs font-extrabold shadow-sm dark:shadow-lg dark:shadow-emerald-950/50 transition"
-              >
-                BUY / LONG 2-LOT
-              </button>
-              <button
-                type="button"
-                disabled={deploying || Boolean(activeSym?.config.autoMode)}
-                onClick={() => handleDirectExecute('SELL')}
-                className="py-3 px-4 rounded-xl bg-gradient-to-r from-rose-600 to-pink-600 hover:from-rose-500 hover:to-pink-500 disabled:opacity-45 disabled:cursor-not-allowed text-white font-mono text-xs font-extrabold shadow-sm dark:shadow-lg dark:shadow-rose-950/50 transition"
-              >
-                SELL / SHORT 2-LOT
-              </button>
-            </div>
-          </div>
-        </div>
-
-        {/* RIGHT COLUMN (7 cols): DYNAMIC LOT SIZING & CAPITAL RESOLUTION */}
-        <div className="lg:col-span-7 bg-white dark:bg-[#0b0d11] border border-gray-200 dark:border-[#1f242d] rounded-2xl p-6 space-y-5 shadow-sm dark:shadow-xl">
-          <div className="flex items-center justify-between border-b border-gray-200 dark:border-[#1f242d] pb-3">
-            <h3 className="text-sm font-bold text-gray-900 dark:text-white flex items-center gap-2">
-              <Calculator className="w-4 h-4 text-blue-600 dark:text-cyan-400" />
-              Live Percentage-of-Capital Lot Sizing Breakdown ({epic})
-            </h3>
-            <span className="text-xs font-mono text-amber-700 dark:text-amber-400 font-bold">
-              Live CMP: ${livePrice.toLocaleString()}
-            </span>
-          </div>
-
-          {/* Sizing Model Toggle & Inputs */}
-          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-            <div>
-              <label className="block text-xs text-gray-500 dark:text-slate-400 mb-1">Sizing Mode</label>
-              <select
-                value={sizingMode}
-                onChange={e => setSizingMode(e.target.value as 'approved_2leg_risk' | 'percent_risk' | 'percent_capital')}
-                className="w-full bg-gray-50 dark:bg-[#050608] border border-gray-300 dark:border-[#2a3140] rounded-lg px-3 py-2 text-gray-900 dark:text-white font-mono text-xs font-bold"
-              >
-                <option value="percent_capital">MIN(1% Free Margin, Cap)</option>
-                <option value="percent_risk">% Equity Risk</option>
-                <option value="approved_2leg_risk">2-Leg Margin Allocation</option>
-              </select>
-            </div>
-
-            <div>
-              <div className="flex items-center justify-between mb-1">
-                <label className="block text-xs text-gray-500 dark:text-slate-400">Available Margin (USD)</label>
-                {manualOverrideFunds && (
-                  <button
-                    type="button"
-                    onClick={() => setManualOverrideFunds(false)}
-                    className="text-[10px] font-mono text-blue-600 dark:text-cyan-400 hover:underline"
-                  >
-                    Reset Live
-                  </button>
-                )}
-              </div>
-              <input
-                type="number"
-                step="500"
-                value={availableMargin}
-                onChange={e => {
-                  const val = parseFloat(e.target.value) || 0;
-                  setManualOverrideFunds(true);
-                  setEquity(val);
-                  setAvailableMargin(val);
-                }}
-                className="w-full bg-gray-50 dark:bg-[#050608] border border-gray-300 dark:border-[#2a3140] rounded-lg px-3 py-2 text-gray-900 dark:text-white font-mono text-xs font-bold"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs text-gray-500 dark:text-slate-400 mb-1">Max Margin Cap (USD)</label>
-              <div className="flex items-center gap-1.5">
+              <div>
+                <label className="block text-[11px] text-rose-300 mb-1">Stop Loss Price</label>
                 <input
                   type="number"
-                  step="10"
-                  min="1"
-                  max="100000"
-                  value={maxMarginAllocationUsd}
-                  onChange={e => setMaxMarginAllocationUsd(Math.max(1, parseFloat(e.target.value) || 100))}
-                  className="w-full bg-gray-50 dark:bg-[#050608] border border-blue-300 dark:border-cyan-500/50 rounded-lg px-2.5 py-2 text-blue-700 dark:text-cyan-400 font-mono text-xs font-bold"
+                  step={symbols[editModalTarget.epic]?.tick || 0.01}
+                  value={editSlInput}
+                  onChange={e => setEditSlInput(e.target.value)}
+                  placeholder="None"
+                  className="w-full px-2.5 py-1.5 rounded-lg bg-[#0d0f13] border border-rose-500/50 text-white font-bold"
                 />
+              </div>
+              <div>
+                <label className="block text-[11px] text-emerald-300 mb-1">Take Profit Price</label>
+                <input
+                  type="number"
+                  step={symbols[editModalTarget.epic]?.tick || 0.01}
+                  value={editTpInput}
+                  onChange={e => setEditTpInput(e.target.value)}
+                  placeholder="None"
+                  className="w-full px-2.5 py-1.5 rounded-lg bg-[#0d0f13] border border-emerald-500/50 text-white font-bold"
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between pt-2 border-t border-[#262930]">
+              <button
+                type="button"
+                onClick={() => {
+                  const ep = editModalTarget.epic;
+                  setEditModalTarget(null);
+                  if (onSelectInstrumentForChart) onSelectInstrumentForChart(ep);
+                }}
+                className="text-[#d4a373] hover:underline font-bold cursor-pointer"
+              >
+                Open on Chart →
+              </button>
+              <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  disabled={savingCap}
-                  onClick={() => handleSaveGlobalSizingSettings(maxMarginAllocationUsd)}
-                  className="px-2.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-mono text-[11px] font-bold shrink-0"
+                  onClick={() => setEditModalTarget(null)}
+                  className="px-3 py-1.5 rounded-lg bg-[#262930] hover:bg-[#323640] text-slate-300 font-bold cursor-pointer"
                 >
-                  {savingCap ? '...' : 'Save'}
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={busyKey === `edit-${editModalTarget.id}`}
+                  onClick={() => void handleSavePositionLevels()}
+                  className="px-4 py-1.5 rounded-lg bg-[#c68b59] hover:bg-[#d4a373] text-slate-950 font-extrabold cursor-pointer"
+                >
+                  Save Levels
                 </button>
               </div>
             </div>
-
-            <div>
-              <label className="block text-xs text-gray-500 dark:text-slate-400 mb-1">Target Margin Allocation</label>
-              <div className="w-full bg-emerald-50 dark:bg-[#050608] border border-emerald-300 dark:border-emerald-500/40 rounded-lg px-3 py-2 text-emerald-700 dark:text-emerald-400 font-mono text-xs font-extrabold">
-                ${(calcResult?.targetMarginBudgetUsd ?? Math.min(availableMargin * ((parseFloat(customMarginPct) || 1) / 100), maxMarginAllocationUsd)).toFixed(2)} USD
-              </div>
-            </div>
           </div>
-
-          {calcResult && (
-            <div className="space-y-4">
-              {/* Mathematical Resolution Card */}
-              <div className="p-4 rounded-xl bg-gray-50 dark:bg-[#050608] border border-gray-200 dark:border-[#1f242d] font-mono text-xs space-y-2">
-                <div className="text-[11px] text-gray-500 dark:text-slate-400 uppercase tracking-wider font-bold">
-                  Real-Time 2-Lot Risk Resolution
-                </div>
-                <div className="flex justify-between text-gray-700 dark:text-slate-300">
-                  <span>1. Live Instrument Price &amp; 23h Brick Size:</span>
-                  <span className="text-gray-900 dark:text-white font-bold">
-                    ${livePrice.toLocaleString()} (Brick: ${brickSize})
-                  </span>
-                </div>
-                <div className="flex justify-between text-gray-700 dark:text-slate-300">
-                  <span>2. Stop Loss Distance (2 Renko Bricks):</span>
-                  <span className="text-blue-700 dark:text-cyan-400 font-bold">${calcResult.slDistance} pts</span>
-                </div>
-                <div className="flex justify-between text-gray-700 dark:text-slate-300">
-                  <span>3. Combined 2-Leg Risk Budget (Min Lot ${calcResult.minLot2LegRiskUsd?.toFixed(2) ?? '—'}):</span>
-                  <span className="text-emerald-700 dark:text-emerald-400 font-bold">${calcResult.riskCash.toFixed(2)} USD</span>
-                </div>
-                <div className="flex justify-between text-gray-700 dark:text-slate-300">
-                  <span>4. Snapped Broker Increment ({calcResult.dealSizeIncrement}) &amp; Caps:</span>
-                  <span className="text-amber-700 dark:text-amber-400 font-bold">
-                    {calcResult.lot1} + {calcResult.lot2} = {calcResult.totalContracts} Lots (Util {calcResult.marginUtilizationAfterPct ?? '—'}% · OpenRisk {calcResult.openRiskAfterPct ?? '—'}%)
-                  </span>
-                </div>
-              </div>
-
-              {/* 3 Result Metric Boxes */}
-              <div className="grid grid-cols-3 gap-3">
-                <div className="bg-emerald-50/60 dark:bg-[#050608] p-3.5 rounded-xl border border-emerald-200 dark:border-emerald-500/30 text-center">
-                  <div className="text-[10px] text-gray-500 dark:text-slate-400 uppercase font-mono">Lot 1 (Edge Stop)</div>
-                  <div className="text-lg font-mono font-extrabold text-emerald-700 dark:text-emerald-400 tabular-nums mt-0.5">
-                    {calcResult.lot1}
-                  </div>
-                  <div className="text-[10px] text-gray-500 dark:text-slate-500 font-mono">50% Allocation</div>
-                </div>
-
-                <div className="bg-blue-50/60 dark:bg-[#050608] p-3.5 rounded-xl border border-blue-200 dark:border-cyan-500/30 text-center">
-                  <div className="text-[10px] text-gray-500 dark:text-slate-400 uppercase font-mono">Lot 2 (50% Limit)</div>
-                  <div className="text-lg font-mono font-extrabold text-blue-700 dark:text-cyan-400 tabular-nums mt-0.5">
-                    {calcResult.lot2}
-                  </div>
-                  <div className="text-[10px] text-gray-500 dark:text-slate-500 font-mono">50% Allocation</div>
-                </div>
-
-                <div className="bg-rose-50/60 dark:bg-[#050608] p-3.5 rounded-xl border border-rose-200 dark:border-rose-500/30 text-center">
-                  <div className="text-[10px] text-gray-500 dark:text-slate-400 uppercase font-mono">Protected Max Risk</div>
-                  <div className="text-lg font-mono font-extrabold text-rose-700 dark:text-rose-400 tabular-nums mt-0.5">
-                    -${calcResult.maxLoss.toFixed(2)}
-                  </div>
-                  <div className="text-[10px] text-gray-500 dark:text-slate-500 font-mono">
-                    {((calcResult.maxLoss / Math.max(1, equity)) * 100).toFixed(2)}% Equity
-                  </div>
-                </div>
-              </div>
-
-              {calcResult.marginValid === false ? (
-                <div className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/40 text-xs text-rose-700 dark:text-rose-300 flex items-center gap-2.5">
-                  <ShieldAlert className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
-                  <span>
-                    Margin Check Blocked: {calcResult.reason || `Required margin ($${calcResult.fundsRequired} at ${effectiveLevDisplay}x / ${effectiveMarginPctDisplay}%) exceeds available ($${availableMargin.toLocaleString()}) or minimum size.`}{' '}
-                    Combined 2-Leg Margin: <strong>${calcResult.fundsRequired.toFixed(2)}</strong> vs Available <strong>${availableMargin.toLocaleString('en-US', { minimumFractionDigits: 2 })}</strong>.
-                  </span>
-                </div>
-              ) : (
-                <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/30 text-xs text-emerald-700 dark:text-emerald-300 flex items-center gap-2.5">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                  <span>
-                    Live Margin Check Passed: Combined 2-leg required margin (${calcResult.fundsRequired.toFixed(2)} at {effectiveLevDisplay}x / {effectiveMarginPctDisplay}%) is covered by available margin (${availableMargin.toLocaleString('en-US', { minimumFractionDigits: 2 })}).
-                  </span>
-                </div>
-              )}
-            </div>
-          )}
         </div>
-      </div>
       )}
     </div>
   );

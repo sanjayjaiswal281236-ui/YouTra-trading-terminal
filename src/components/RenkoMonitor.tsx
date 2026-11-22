@@ -175,7 +175,10 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
   confirmedBrickTracker,
 }) => {
   const [switchingMode, setSwitchingMode] = useState<boolean>(false);
-  const handleSlideExecutionMode = async (targetAuto: boolean) => {
+  const [confirmAutoModalOpen, setConfirmAutoModalOpen] = useState<boolean>(false);
+  const [autoActivatedBannerEpic, setAutoActivatedBannerEpic] = useState<SymbolEpic | null>(null);
+
+  const executeModeSwitch = async (targetAuto: boolean) => {
     if (switchingMode) return;
     setSwitchingMode(true);
     try {
@@ -184,9 +187,23 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
       } else {
         await onUpdateSymbolConfig(activeSymbol.epic, { autoMode: targetAuto });
       }
+      if (targetAuto) {
+        setAutoActivatedBannerEpic(activeSymbol.epic);
+      } else {
+        setAutoActivatedBannerEpic(null);
+      }
     } finally {
       setSwitchingMode(false);
     }
+  };
+
+  const handleSlideExecutionMode = async (targetAuto: boolean) => {
+    if (switchingMode) return;
+    if (targetAuto) {
+      setConfirmAutoModalOpen(true);
+      return;
+    }
+    await executeModeSwitch(false);
   };
 
   const [chartFullscreen, setChartFullscreen] = useState<boolean>(false);
@@ -326,6 +343,35 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
   const [editingMarginEpic, setEditingMarginEpic] = useState<SymbolEpic | null>(null);
   const [tempMargin1, setTempMargin1] = useState<string>('0.5');
   const [tempMargin2, setTempMargin2] = useState<string>('0.5');
+  const liveMaxCapFromProps =
+    symbols[selectedEpic]?.diagnostics?.maxMarginAllocationUsd ??
+    portfolios[0]?.maxMarginAllocationUsd ??
+    100;
+  const [maxCapInput, setMaxCapInput] = useState<string>(() => String(liveMaxCapFromProps));
+  const isEditingCapRef = useRef<boolean>(false);
+  useEffect(() => {
+    if (!isEditingCapRef.current && liveMaxCapFromProps > 0) {
+      setMaxCapInput(String(liveMaxCapFromProps));
+    }
+  }, [liveMaxCapFromProps]);
+
+  const commitMaxMarginCapUsd = async (rawVal: string, currentTotalPct: number) => {
+    const parsed = Math.max(1, Math.round(parseFloat(rawVal) || 100));
+    setMaxCapInput(String(parsed));
+    try {
+      await apiFetch('/api/bot/sizing-settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({
+          maxMarginAllocationUsd: parsed,
+          riskPercent: currentTotalPct > 0 ? currentTotalPct : 1.0,
+        }),
+      });
+    } catch {
+      // Handled by next state poll
+    }
+  };
+
   const [deployingEpic, setDeployingEpic] = useState<string | null>(null);
   const [orderLifecycleState, setOrderLifecycleState] = useState<{
     epic: SymbolEpic;
@@ -3003,88 +3049,6 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
             </button>
           </div>
 
-          {/* Center: Data-Source Status + Current Price + Renko Direction + Brick Size + ATR Config + Wave/Signal Status */}
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[11px] tabular-nums">
-            <span className="text-[11px] font-extrabold text-gray-900 dark:text-white tracking-tight whitespace-nowrap hidden xl:inline">
-              {activeMeta.display}
-            </span>
-            {activeSymbol.dataSourceLabel === 'DATA STALE' ? (
-              <span
-                title="DATA STALE — Capital.com market quote timestamp exceeds freshness threshold or market is paused"
-                className="px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-500/20 border border-amber-300 dark:border-amber-400/70 text-amber-800 dark:text-amber-300 text-[10px] font-extrabold whitespace-nowrap"
-              >
-                DATA STALE
-              </span>
-            ) : activeSymbol.dataSource === 'YAHOO' ? (
-              <span
-                title={
-                  activeSymbol.dataSourceLabel ||
-                  'FALLBACK DATA (Yahoo Finance) — Prices and bricks may differ from Capital.com Spot CFDs'
-                }
-                className="px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-500/20 border border-amber-300 dark:border-amber-400/70 text-amber-800 dark:text-amber-300 text-[10px] font-extrabold whitespace-nowrap"
-              >
-                FALLBACK DATA · Yahoo
-              </span>
-            ) : activeSymbol.dataSource === 'CACHED_SEED' ? (
-              <span
-                title={
-                  activeSymbol.dataSourceLabel ||
-                  'CACHED SEED DATA — Offline historical seed dataset (Not live Capital.com broker feed)'
-                }
-                className="px-1.5 py-0.5 rounded bg-blue-50 dark:bg-cyan-500/15 border border-blue-300 dark:border-cyan-400/60 text-blue-700 dark:text-cyan-300 text-[10px] font-extrabold whitespace-nowrap"
-              >
-                CACHED SEED DATA
-              </span>
-            ) : activeSymbol.dataSource === 'CAPITAL' ? (
-              <span
-                title="CAPITAL.COM LIVE DATA — Genuine live Capital.com Spot CFD candles and fresh broker quotes (Read-Only)"
-                className="px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-300 dark:border-emerald-500/40 text-[10px] font-extrabold text-emerald-700 dark:text-emerald-300 whitespace-nowrap"
-              >
-                CAPITAL.COM LIVE DATA
-              </span>
-            ) : (
-              <span className="text-[10px] font-bold text-gray-500 dark:text-slate-400 whitespace-nowrap">
-                Syncing Feed
-              </span>
-            )}
-            <span
-              className={`inline-flex items-center gap-1 px-1 rounded whitespace-nowrap ${
-                flashDir === 'up' ? 'animate-flash-up' : flashDir === 'down' ? 'animate-flash-down' : ''
-              }`}
-            >
-              <span className="text-gray-500 dark:text-slate-400">CMP</span>
-              <strong className="text-xs text-amber-700 dark:text-amber-400">${fmtPrice(activeSymbol.cmp, activeSymbol.tick)}</strong>
-              <span className="hidden md:inline text-[10px] text-gray-500 dark:text-slate-400">
-                ({fmtPrice(activeSymbol.bid, activeSymbol.tick)}/{fmtPrice(activeSymbol.ask, activeSymbol.tick)})
-              </span>
-              {lastTick === 'up' ? (
-                <ArrowUpRight className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
-              ) : lastTick === 'down' ? (
-                <ArrowDownRight className="w-3 h-3 text-rose-600 dark:text-rose-400" />
-              ) : null}
-            </span>
-            <span className="text-gray-300 dark:text-slate-700 hidden sm:inline">·</span>
-            <span className={`font-bold whitespace-nowrap ${isBullTrend ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
-              {isBullTrend ? `↗ BULL (${activeSymbol.greenRun}G)` : `↘ BEAR (${activeSymbol.redRun}R)`}
-            </span>
-            <span className="text-gray-300 dark:text-slate-700 hidden sm:inline">·</span>
-            <span className="text-gray-500 dark:text-slate-400 hidden sm:inline whitespace-nowrap">
-              Brick <strong className="text-blue-700 dark:text-cyan-400">${fmtPrice(activeSymbol.brickSize, activeSymbol.tick)}</strong>
-            </span>
-            <span className="text-gray-300 dark:text-slate-700 hidden md:inline">·</span>
-            <span className="text-gray-500 dark:text-slate-400 hidden md:inline whitespace-nowrap">
-              ATR({activeSymbol.config.atrLen})/{activeSymbol.config.atrDiv}{' '}
-              <strong className="text-gray-900 dark:text-slate-200">${fmtPrice(activeSymbol.atr23h, activeSymbol.tick)}</strong>
-            </span>
-            <span className="text-gray-300 dark:text-slate-700 hidden lg:inline">·</span>
-            <span className="text-gray-500 dark:text-slate-400 hidden lg:inline whitespace-nowrap">
-              Signal{' '}
-              <strong className={isQualified ? 'text-emerald-600 dark:text-emerald-400' : 'text-blue-700 dark:text-cyan-300'}>
-                {isQualified ? `QUALIFIED (${isBullTrend ? 'BUY' : 'SELL'})` : waveLifecycle}
-              </strong>
-            </span>
-          </div>
-
           {/* Right: Indicators, Go to Latest, Scripts, Panel Toggle & Fullscreen */}
           <div className="flex flex-wrap items-center gap-1 ml-auto">
             <button
@@ -3199,55 +3163,25 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
           />
         </div>
 
-        {/* OPTIONAL CONTEXTUAL BANNERS (Rendered only when AUTO has an actual blocker or Emergency Stop is active) */}
-        {!emergencyStop &&
-          isAuto &&
-          (globalPaused ||
-            !workerEnabled ||
-            !workerLeaseIsLeader ||
-            (activeSymbol.diagnostics &&
-              (activeSymbol.diagnostics.rejectionCategory !== 'NONE' ||
-                activeSymbol.diagnostics.orderValidationResult === 'INVALID'))) && (
-            <div className="bg-amber-50 dark:bg-amber-950/30 border-b border-amber-300 dark:border-amber-500/35 px-3 py-1 font-mono text-[11px] text-amber-900 dark:text-amber-200 flex items-center justify-between gap-2 shrink-0">
-              <span className="truncate">
-                <strong className="text-amber-800 dark:text-amber-300">AUTO Status ({activeSymbol.epic}):</strong>{' '}
-                {workerLeaseDenialReason?.includes('REVISION_NOT_AUTHORIZED')
-                  ? 'New Cloud Run revision needs one-click authorization to send AUTO trades.'
-                  : !workerEnabled
-                  ? 'Trading worker env is off (set ENABLE_TRADING_WORKER=true in Cloud Run).'
-                  : globalPaused
-                  ? 'AUTO engine is paused.'
-                  : !workerLeaseIsLeader
-                  ? `Waiting for worker lease${workerLeaseDenialReason ? ` (${workerLeaseDenialReason})` : ''}`
-                  : activeSymbol.diagnostics?.blockingCondition || 'AUTO standby'}
+        {/* CLEAN AUTO MODE CONFIRMATION BANNER (Replaces confusing yellow AUTO Status alarm bar) */}
+        {!emergencyStop && isAuto && autoActivatedBannerEpic === activeSymbol.epic && (
+          <div className="bg-emerald-50 dark:bg-emerald-950/40 border-b border-emerald-300 dark:border-emerald-500/40 px-3 py-1 font-mono text-[11px] text-emerald-900 dark:text-emerald-200 flex items-center justify-between gap-2 shrink-0">
+            <span className="flex items-center gap-1.5 truncate">
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <span>
+                <strong className="text-emerald-800 dark:text-emerald-300">AUTO Mode Confirmed ({activeSymbol.epic}):</strong>{' '}
+                Auto mode is activated for {activeSymbol.epic}.
               </span>
-              <div className="flex items-center gap-2 shrink-0">
-                {activeSymbol.brokerSpecs && activeSymbol.diagnostics && (
-                  <span className="text-gray-600 dark:text-slate-400 shrink-0 tabular-nums hidden sm:inline">
-                    Req: ${activeSymbol.diagnostics.totalRequiredMargin.toFixed(2)} / Avail: $
-                    {activeSymbol.diagnostics.availableMargin.toFixed(2)} ({activeSymbol.brokerSpecs.effectiveLeverage}x)
-                  </span>
-                )}
-                {!workerLeaseIsLeader && workerEnabled && onAuthorizeRevision ? (
-                  <button
-                    type="button"
-                    onClick={() => void onAuthorizeRevision()}
-                    className="px-2.5 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-[10px] transition shrink-0 shadow-sm cursor-pointer"
-                  >
-                    Activate Worker
-                  </button>
-                ) : globalPaused && onToggleGlobalPause ? (
-                  <button
-                    type="button"
-                    onClick={() => onToggleGlobalPause(false)}
-                    className="px-2.5 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-[10px] transition shrink-0 shadow-sm cursor-pointer"
-                  >
-                    Activate Auto
-                  </button>
-                ) : null}
-              </div>
-            </div>
-          )}
+            </span>
+            <button
+              type="button"
+              onClick={() => setAutoActivatedBannerEpic(null)}
+              className="px-2 py-0.5 rounded bg-emerald-100 hover:bg-emerald-200 dark:bg-emerald-500/20 dark:hover:bg-emerald-500/30 text-emerald-800 dark:text-emerald-200 font-bold text-[10px] shrink-0 cursor-pointer"
+            >
+              OK ✓
+            </button>
+          </div>
+        )}
 
         {emergencyStop && (
           <div className="bg-rose-50 dark:bg-rose-950/70 border-b border-rose-300 dark:border-rose-500/60 px-3 py-1.5 font-mono text-[11px] text-rose-900 dark:text-rose-100 flex items-center justify-between gap-2 shrink-0">
@@ -5048,41 +4982,13 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                     </div>
                   </div>
 
-                  {/* Section 7: Open Positions, Pending Orders & Unrealized P&L */}
-                  <div className="grid grid-cols-3 pt-2 border-t border-gray-200 dark:border-[#1f242d] text-[11px]">
-                    <div>
-                      <div className="text-[10.5px] text-gray-500 dark:text-slate-300">Open Positions</div>
-                      <div className={`font-extrabold ${symOpenPos.length > 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-gray-900 dark:text-white'}`}>
-                        {symOpenPos.length} {symOpenPos.length === 1 ? 'Deal' : 'Deals'}
+                  {/* Section 7 & 8: Margin Allocation Card (User-Editable Presets, Maximum Margin Cap USD & Order Allocation) */}
+                  <div className="rounded-xl border border-indigo-200/90 dark:border-indigo-500/30 bg-indigo-50/35 dark:bg-[#0f131d] p-2.5 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 text-indigo-950 dark:text-indigo-200 font-extrabold text-xs">
+                        <Sliders className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                        <span>Margin Allocation</span>
                       </div>
-                    </div>
-                    <div>
-                      <div className="text-[10.5px] text-gray-500 dark:text-slate-300">Pending Orders</div>
-                      <div className={`font-extrabold ${symPendingOrders.length > 0 ? 'text-blue-700 dark:text-cyan-300' : 'text-gray-900 dark:text-white'}`}>
-                        {symPendingOrders.length} {symPendingOrders.length === 1 ? 'Limit' : 'Limits'}
-                      </div>
-                    </div>
-                    <div className="text-right">
-                      <div className="text-[10.5px] text-gray-500 dark:text-slate-300">Unrealized P&amp;L</div>
-                      <div
-                        className={`font-extrabold tabular-nums ${
-                          symOpenPos.length === 0
-                            ? 'text-gray-900 dark:text-white'
-                            : symUnrealizedPnl >= 0
-                            ? 'text-emerald-600 dark:text-emerald-400'
-                            : 'text-rose-600 dark:text-rose-400'
-                        }`}
-                      >
-                        {symOpenPos.length === 0
-                          ? '$0.00'
-                          : `${symUnrealizedPnl >= 0 ? '+' : '-'}$${Math.abs(symUnrealizedPnl).toFixed(2)}`}
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Section 8: Margin Allocation & Position Size (Lower Right-Side Control) */}
-                  <div className="space-y-1.5 text-[11px] pt-1.5 border-t border-gray-200 dark:border-[#1f242d]">
-                    <div className="flex items-center justify-between gap-1.5">
                       <button
                         type="button"
                         onClick={() => {
@@ -5090,25 +4996,97 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                           setTempMargin1(String(m1));
                           setTempMargin2(String(m2));
                         }}
-                        className="px-2 py-1 rounded-lg bg-gray-50 hover:bg-gray-100 dark:bg-[#12161f] dark:hover:bg-slate-800/90 border border-gray-300 dark:border-[#2a3140] text-gray-900 dark:text-white font-bold flex items-center gap-1 transition shrink-0"
+                        title="Click to customize Leg 1 + Leg 2 margin percentage split"
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:hover:bg-emerald-500/25 border border-emerald-300 dark:border-emerald-500/40 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold transition cursor-pointer"
                       >
-                        <Percent className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                        <span>
-                          Margin: {m1}%+{m2}% ({totalMarginPct}% · Cap ${activeSymbol.diagnostics?.maxMarginAllocationUsd ?? portfolios[0]?.maxMarginAllocationUsd ?? 100})
-                        </span>
+                        <span>✓ Editable</span>
                       </button>
+                    </div>
 
-                      <div className="text-gray-600 dark:text-slate-300 text-[11px] tabular-nums truncate">
-                        Lots:{' '}
-                        <span className="text-gray-900 dark:text-white font-semibold">
-                          {activeSymbol.diagnostics?.proposedQtyLeg1 || activeSymbol.config.lot1Size || 0} +{' '}
-                          {activeSymbol.diagnostics?.proposedQtyLeg2 || activeSymbol.config.lot2Size || 0}
-                        </span>
+                    {/* 5 Quick-Select Margin Presets: 1%, 2%, 5%, 10%, 25% */}
+                    <div className="grid grid-cols-5 gap-1.5 text-[11px] tabular-nums">
+                      {[1, 2, 5, 10, 25].map(preset => {
+                        const isSelected = Math.abs(totalMarginPct - preset) < 0.01;
+                        return (
+                          <button
+                            key={preset}
+                            type="button"
+                            onClick={() => {
+                              const half = Number((preset / 2).toFixed(2));
+                              setTempMargin1(String(half));
+                              setTempMargin2(String(half));
+                              onUpdateSymbolConfig(activeSymbol.epic, {
+                                lot1MarginPct: half,
+                                lot2MarginPct: half,
+                              });
+                              void commitMaxMarginCapUsd(maxCapInput, preset);
+                            }}
+                            className={`py-1.5 rounded-lg text-center transition cursor-pointer ${
+                              isSelected
+                                ? 'bg-amber-100/90 dark:bg-amber-500/20 border-2 border-amber-400 dark:border-amber-400 text-amber-900 dark:text-amber-300 font-extrabold shadow-2xs'
+                                : 'bg-white hover:bg-gray-50 dark:bg-[#151a26] dark:hover:bg-[#1b2232] border border-gray-200 dark:border-[#262e3f] text-gray-800 dark:text-slate-200 font-bold'
+                            }`}
+                          >
+                            {preset}%
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {/* Maximum Margin Cap (USD) & Order Allocation Row */}
+                    <div className="grid grid-cols-2 gap-2 pt-0.5">
+                      <div>
+                        <label className="block text-[10.5px] text-gray-600 dark:text-slate-300 font-medium mb-1">
+                          Maximum Margin Cap (USD)
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          step={1}
+                          value={maxCapInput}
+                          onFocus={() => {
+                            isEditingCapRef.current = true;
+                          }}
+                          onChange={e => setMaxCapInput(e.target.value)}
+                          onBlur={e => {
+                            isEditingCapRef.current = false;
+                            void commitMaxMarginCapUsd(e.target.value, totalMarginPct);
+                          }}
+                          onKeyDown={e => {
+                            if (e.key === 'Enter') {
+                              isEditingCapRef.current = false;
+                              void commitMaxMarginCapUsd((e.target as HTMLInputElement).value, totalMarginPct);
+                              (e.target as HTMLInputElement).blur();
+                            }
+                          }}
+                          className="w-full px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#0b0e14] border border-gray-300 dark:border-[#283042] text-gray-900 dark:text-white font-extrabold text-xs tabular-nums focus:outline-none focus:border-indigo-500"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-[10.5px] text-gray-600 dark:text-slate-300 font-medium mb-1">
+                          Order Allocation
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingMarginEpic(editingMarginEpic === activeSymbol.epic ? null : activeSymbol.epic);
+                            setTempMargin1(String(m1));
+                            setTempMargin2(String(m2));
+                          }}
+                          title="Click to edit custom Leg 1 + Leg 2 margin percentage"
+                          className="w-full px-2.5 py-1.5 rounded-lg bg-indigo-100/70 hover:bg-indigo-100 dark:bg-indigo-950/45 dark:hover:bg-indigo-900/50 border border-indigo-200 dark:border-indigo-500/35 text-indigo-950 dark:text-indigo-200 font-extrabold text-xs text-left tabular-nums transition cursor-pointer"
+                        >
+                          {totalMarginPct > 0
+                            ? `${Math.round((m1 / totalMarginPct) * 100)}% + ${Math.round((m2 / totalMarginPct) * 100)}%`
+                            : '50% + 50%'}
+                        </button>
                       </div>
                     </div>
 
+                    {/* Optional Custom Leg 1 + Leg 2 % Editor when Order Allocation / Editable is clicked */}
                     {editingMarginEpic === activeSymbol.epic && (
-                      <div className="flex items-center justify-between gap-1.5 bg-gray-50 dark:bg-[#050608] border border-blue-300 dark:border-cyan-500/50 rounded-lg px-2 py-1.5 text-[11px] font-mono">
+                      <div className="flex items-center justify-between gap-1.5 bg-white dark:bg-[#080a0f] border border-indigo-300 dark:border-indigo-500/50 rounded-lg px-2 py-1.5 text-[11px] font-mono">
                         <span className="text-gray-700 dark:text-slate-300">Leg1 + Leg2 %:</span>
                         <div className="flex items-center gap-1">
                           <input
@@ -5118,7 +5096,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                             max="50"
                             value={tempMargin1}
                             onChange={e => setTempMargin1(e.target.value)}
-                            className="w-12 bg-white dark:bg-[#12161f] border border-gray-300 dark:border-[#2a3140] rounded px-1 py-0.5 text-emerald-700 dark:text-emerald-400 font-bold text-center"
+                            className="w-12 bg-gray-50 dark:bg-[#12161f] border border-gray-300 dark:border-[#2a3140] rounded px-1 py-0.5 text-emerald-700 dark:text-emerald-400 font-bold text-center"
                           />
                           <span className="text-gray-500 dark:text-slate-400">+</span>
                           <input
@@ -5128,103 +5106,126 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                             max="50"
                             value={tempMargin2}
                             onChange={e => setTempMargin2(e.target.value)}
-                            className="w-12 bg-white dark:bg-[#12161f] border border-gray-300 dark:border-[#2a3140] rounded px-1 py-0.5 text-blue-700 dark:text-cyan-400 font-bold text-center"
+                            className="w-12 bg-gray-50 dark:bg-[#12161f] border border-gray-300 dark:border-[#2a3140] rounded px-1 py-0.5 text-blue-700 dark:text-cyan-400 font-bold text-center"
                           />
                           <button
                             type="button"
                             onClick={() => {
+                              const nextM1 = Math.max(0.1, parseFloat(tempMargin1) || 0.5);
+                              const nextM2 = Math.max(0.1, parseFloat(tempMargin2) || 0.5);
                               onUpdateSymbolConfig(activeSymbol.epic, {
-                                lot1MarginPct: Math.max(0.1, parseFloat(tempMargin1) || 0.5),
-                                lot2MarginPct: Math.max(0.1, parseFloat(tempMargin2) || 0.5),
+                                lot1MarginPct: nextM1,
+                                lot2MarginPct: nextM2,
                               });
+                              void commitMaxMarginCapUsd(maxCapInput, Number((nextM1 + nextM2).toFixed(2)));
                               setEditingMarginEpic(null);
                             }}
-                            className="px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px]"
+                            className="px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px] cursor-pointer"
                           >
                             Save
                           </button>
                         </div>
                       </div>
                     )}
+
+                    {/* Summary Pill: Margin: 0.5% + 0.5% (1% · Cap $100) | Lots: 0.0001 + 0.0001 */}
+                    {(() => {
+                      const fallbackLot = computeDefaultAuthoritativeQty(activeSymbol);
+                      const l1Qty =
+                        activeSymbol.diagnostics?.proposedQtyLeg1 ||
+                        activeSymbol.config.lot1Size ||
+                        fallbackLot;
+                      const l2Qty =
+                        activeSymbol.diagnostics?.proposedQtyLeg2 ||
+                        activeSymbol.config.lot2Size ||
+                        fallbackLot;
+                      const displayCap =
+                        Number(maxCapInput) > 0
+                          ? Number(maxCapInput)
+                          : activeSymbol.diagnostics?.maxMarginAllocationUsd ??
+                            portfolios[0]?.maxMarginAllocationUsd ??
+                            100;
+                      return (
+                        <div className="rounded-lg bg-emerald-50/90 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-500/35 px-2.5 py-1.5 flex items-center justify-between gap-1.5 text-[11px] tabular-nums">
+                          <div className="flex items-center gap-1.5 text-emerald-800 dark:text-emerald-300 font-extrabold truncate">
+                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                            <span className="truncate">
+                              Margin: {m1}% + {m2}% ({totalMarginPct}% · Cap ${displayCap})
+                            </span>
+                          </div>
+                          <div className="text-gray-700 dark:text-slate-200 font-semibold whitespace-nowrap shrink-0">
+                            <span className="text-gray-300 dark:text-slate-600 mr-1.5">|</span>
+                            Lots: <strong className="text-gray-900 dark:text-white">{l1Qty} + {l2Qty}</strong>
+                          </div>
+                        </div>
+                      );
+                    })()}
                   </div>
 
-                  {/* Section 9 Action Banner: Manual / Autonomous Execution Status */}
-                  <div>
-                    {emergencyStop ? (
-                      <button
-                        type="button"
-                        onClick={onResumeEmergency}
-                        className="w-full py-2 px-2.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 shadow transition cursor-pointer"
-                      >
-                        <ShieldAlert className="w-4 h-4 shrink-0" />
-                        <span>Emergency Stop Active · Click to Resume</span>
-                      </button>
-                    ) : hasActivePos || isFrozen ? (
-                      <div className="w-full py-1.5 px-2.5 rounded-lg border border-amber-300 dark:border-amber-500/45 bg-amber-50 dark:bg-amber-950/20 text-amber-800 dark:text-amber-300 text-[11px] font-bold flex items-center justify-center gap-1.5">
-                        <Lock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
-                        <span className="truncate">{activeSymbol.activeSide || 'WAVE'} Package Active · Locked</span>
-                      </div>
-                    ) : isQualified && !isAuto ? (
-                      <button
-                        type="button"
-                        disabled={deployingEpic !== null}
-                        onClick={() => handleDeploy(activeSymbol, isBullTrend ? 'BUY' : 'SELL')}
-                        className={`w-full py-2 px-2.5 rounded-lg text-xs font-extrabold flex items-center justify-center gap-1.5 shadow transition cursor-pointer ${
-                          isBullTrend
-                            ? 'bg-[#00b894] hover:bg-[#00a884] text-white'
-                            : 'bg-[#f43f5e] hover:bg-[#e11d48] text-white'
-                        }`}
-                      >
-                        <CheckCircle2 className="w-4 h-4 shrink-0" />
-                        <span>
-                          {deployingEpic === `${activeSymbol.epic}-${isBullTrend ? 'BUY' : 'SELL'}`
-                            ? 'Submitting...'
-                            : isBullTrend
-                            ? `Deploy Qualified Long (${totalMarginPct}%)`
-                            : `Deploy Qualified Short (${totalMarginPct}%)`}
-                        </span>
-                      </button>
-                    ) : isAuto && workerEnabled && !workerLeaseIsLeader && onAuthorizeRevision ? (
-                      <button
-                        type="button"
-                        onClick={() => void onAuthorizeRevision()}
-                        title={workerLeaseDenialReason || 'Click to hydrate state, authorize revision, and acquire worker lease'}
-                        className="w-full py-2 px-2.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 shadow transition cursor-pointer"
-                      >
-                        <Zap className="w-4 h-4 shrink-0" />
-                        <span>Activate Worker Lease for AUTO</span>
-                      </button>
-                    ) : isAuto && globalPaused && onToggleGlobalPause ? (
-                      <button
-                        type="button"
-                        onClick={() => onToggleGlobalPause(false)}
-                        className="w-full py-2 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 shadow transition cursor-pointer"
-                      >
-                        <CheckCircle2 className="w-4 h-4 shrink-0" />
-                        <span>Activate AUTO Engine</span>
-                      </button>
-                    ) : isAuto && (!workerEnabled || !workerLeaseIsLeader) ? (
-                      <div
-                        title={workerLeaseDenialReason || 'Waiting for distributed worker lease'}
-                        className="w-full py-1.5 px-2.5 rounded-lg border border-amber-300 dark:border-amber-500/45 bg-amber-50 dark:bg-amber-950/20 text-amber-800 dark:text-amber-300 text-[11px] font-bold flex items-center justify-center gap-1.5"
-                      >
-                        <Lock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
-                        <span className="truncate">
-                          {!workerEnabled ? 'AUTO Offline · Worker Env Off' : 'AUTO Standby · Acquiring Lease'}
-                        </span>
-                      </div>
-                    ) : isAuto ? (
-                      <div className="w-full py-1.5 px-2.5 rounded-lg border border-emerald-300 dark:border-emerald-500/45 bg-emerald-50 dark:bg-emerald-950/25 text-emerald-800 dark:text-emerald-300 text-[11px] font-bold flex items-center justify-center gap-1.5">
-                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                        <span className="truncate">AUTO Active · Monitoring Renko Signals</span>
-                      </div>
-                    ) : (
-                      <div className="w-full py-1.5 px-2.5 rounded-lg border border-gray-200 dark:border-[#1f242d] bg-gray-100 dark:bg-[#12161f] text-gray-700 dark:text-slate-200 text-[11px] font-bold flex items-center justify-center gap-1.5">
-                        <CheckCircle2 className="w-3.5 h-3.5 text-[#b07d56] shrink-0" />
-                        <span className="truncate">MANUAL Active · Chart &amp; Ticket Ready</span>
-                      </div>
-                    )}
-                  </div>
+                  {/* Section 9 Action Banner (Shown only when an explicit action/unlock/deploy button is needed) */}
+                  {(emergencyStop ||
+                    hasActivePos ||
+                    isFrozen ||
+                    (isQualified && !isAuto) ||
+                    (isAuto && workerEnabled && !workerLeaseIsLeader && onAuthorizeRevision) ||
+                    (isAuto && globalPaused && onToggleGlobalPause)) && (
+                    <div>
+                      {emergencyStop ? (
+                        <button
+                          type="button"
+                          onClick={onResumeEmergency}
+                          className="w-full py-2 px-2.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 shadow transition cursor-pointer"
+                        >
+                          <ShieldAlert className="w-4 h-4 shrink-0" />
+                          <span>Emergency Stop Active · Click to Resume</span>
+                        </button>
+                      ) : hasActivePos || isFrozen ? (
+                        <div className="w-full py-1.5 px-2.5 rounded-lg border border-amber-300 dark:border-amber-500/45 bg-amber-50 dark:bg-amber-950/20 text-amber-800 dark:text-amber-300 text-[11px] font-bold flex items-center justify-center gap-1.5">
+                          <Lock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                          <span className="truncate">{activeSymbol.activeSide || 'WAVE'} Package Active · Locked</span>
+                        </div>
+                      ) : isQualified && !isAuto ? (
+                        <button
+                          type="button"
+                          disabled={deployingEpic !== null}
+                          onClick={() => handleDeploy(activeSymbol, isBullTrend ? 'BUY' : 'SELL')}
+                          className={`w-full py-2 px-2.5 rounded-lg text-xs font-extrabold flex items-center justify-center gap-1.5 shadow transition cursor-pointer ${
+                            isBullTrend
+                              ? 'bg-[#00b894] hover:bg-[#00a884] text-white'
+                              : 'bg-[#f43f5e] hover:bg-[#e11d48] text-white'
+                          }`}
+                        >
+                          <CheckCircle2 className="w-4 h-4 shrink-0" />
+                          <span>
+                            {deployingEpic === `${activeSymbol.epic}-${isBullTrend ? 'BUY' : 'SELL'}`
+                              ? 'Submitting...'
+                              : isBullTrend
+                              ? `Deploy Qualified Long (${totalMarginPct}%)`
+                              : `Deploy Qualified Short (${totalMarginPct}%)`}
+                          </span>
+                        </button>
+                      ) : isAuto && workerEnabled && !workerLeaseIsLeader && onAuthorizeRevision ? (
+                        <button
+                          type="button"
+                          onClick={() => void onAuthorizeRevision()}
+                          title={workerLeaseDenialReason || 'Click to hydrate state, authorize revision, and acquire worker lease'}
+                          className="w-full py-2 px-2.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 shadow transition cursor-pointer"
+                        >
+                          <Zap className="w-4 h-4 shrink-0" />
+                          <span>Activate Worker Lease for AUTO</span>
+                        </button>
+                      ) : isAuto && globalPaused && onToggleGlobalPause ? (
+                        <button
+                          type="button"
+                          onClick={() => onToggleGlobalPause(false)}
+                          className="w-full py-2 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 shadow transition cursor-pointer"
+                        >
+                          <CheckCircle2 className="w-4 h-4 shrink-0" />
+                          <span>Activate AUTO Engine</span>
+                        </button>
+                      ) : null}
+                    </div>
+                  )}
                 </div>
 
                 {/* CARD B: SECTION 10 — COLLAPSIBLE RENKO STRATEGY SETTINGS */}
@@ -5529,6 +5530,64 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                 className="px-4 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-extrabold shadow-lg"
               >
                 {confirmCloseTarget.orderStatus === 'WORKING' ? 'Confirm Cancel Order' : 'Confirm Close Position'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* CLEAN AUTO MODE ACTIVATION CONFIRMATION MODAL */}
+      {confirmAutoModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 dark:bg-black/80 backdrop-blur-sm">
+          <div className="bg-white dark:bg-[#0b0d11] border border-emerald-400 dark:border-emerald-500/50 rounded-2xl max-w-md w-full p-5 shadow-2xl space-y-4 font-mono text-xs">
+            <div className="flex items-center justify-between border-b border-gray-200 dark:border-[#1f242d] pb-2.5">
+              <span className="font-extrabold text-gray-900 dark:text-white text-sm flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                <span>Activate AUTO Mode ({activeSymbol.epic})</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setConfirmAutoModalOpen(false)}
+                className="text-gray-500 hover:text-gray-900 dark:text-slate-400 dark:hover:text-white"
+              >
+                ✕
+              </button>
+            </div>
+            <div className="space-y-2 text-gray-700 dark:text-slate-300 leading-relaxed">
+              <p>
+                Auto mode is being activated for <strong className="text-emerald-600 dark:text-emerald-400">{activeSymbol.epic}</strong>. Please confirm.
+              </p>
+              {activeSymbol.brokerSpecs && activeSymbol.brokerSpecs.marginFactorPct > 0 && (
+                <div className="p-2.5 rounded-lg bg-gray-50 dark:bg-[#12161f] border border-gray-200 dark:border-[#1f242d] text-[11px] tabular-nums">
+                  Capital.com Margin Requirement:{' '}
+                  <strong className="text-gray-900 dark:text-white">
+                    {activeSymbol.brokerSpecs.marginFactorPct}% ({activeSymbol.brokerSpecs.effectiveLeverage}x)
+                  </strong>{' '}
+                  · Allocation:{' '}
+                  <strong className="text-emerald-600 dark:text-emerald-400">
+                    {(activeSymbol.config.lot1MarginPct ?? 0.5) + (activeSymbol.config.lot2MarginPct ?? 0.5)}% (Cap ${maxCapInput})
+                  </strong>
+                </div>
+              )}
+            </div>
+            <div className="flex justify-end gap-2 pt-3 border-t border-gray-200 dark:border-[#1f242d]">
+              <button
+                type="button"
+                onClick={() => setConfirmAutoModalOpen(false)}
+                className="px-3.5 py-1.5 rounded-lg bg-gray-100 hover:bg-gray-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-gray-800 dark:text-slate-300 font-bold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={switchingMode}
+                onClick={async () => {
+                  setConfirmAutoModalOpen(false);
+                  await executeModeSwitch(true);
+                }}
+                className="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold shadow-lg cursor-pointer"
+              >
+                Confirm AUTO Mode
               </button>
             </div>
           </div>
