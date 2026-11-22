@@ -3569,9 +3569,9 @@ export class PersistentSecurityStore {
       const ttlMs =
         targetAdapter.kind === 'firestore'
           ? this.cachedHealth.status.available
-            ? 300_000 // 5-minute cache when healthy to preserve Firestore daily quota
+            ? 15 * 60_000 // 15-minute cache when healthy to preserve Firestore daily free-tier quota
             : this.cachedHealth.status.errorCode === 'QUOTA_EXCEEDED'
-            ? 120_000 // 2-minute backoff on daily quota exhaustion so page loads/polls do not hammer Firestore
+            ? 5 * 60_000 // 5-minute backoff on daily quota exhaustion so page loads/polls do not hammer Firestore
             : 15_000 // 15-second retry for transient connectivity/IAM issues
           : 15_000;
       if (now - this.cachedHealth.fetchedAt < ttlMs) {
@@ -3619,7 +3619,7 @@ export class PersistentSecurityStore {
     if (
       targetAdapter.kind === 'firestore' &&
       this.cachedVaultDoc &&
-      Date.now() - this.cachedVaultDoc.fetchedAt < 5 * 60_000
+      Date.now() - this.cachedVaultDoc.fetchedAt < 15 * 60_000
     ) {
       return this.cachedVaultDoc.result;
     }
@@ -3989,7 +3989,7 @@ export class PersistentSecurityStore {
     const isFirestore = this.adapter.kind === 'firestore';
     if (isFirestore) {
       const cached = this.cachedSessions.get(tokenHash);
-      if (cached && now - cached.fetchedAt < 5 * 60_000) {
+      if (cached && now - cached.fetchedAt < 15 * 60_000) {
         const rec = cached.session;
         if (rec.status === 'revoked' || rec.revokedAtMs) {
           this.cachedSessions.delete(tokenHash);
@@ -4021,7 +4021,7 @@ export class PersistentSecurityStore {
         }
         return { valid: false, reason: 'SESSION_EXPIRED' };
       }
-      const lastSeenIntervalMs = isFirestore ? 15 * 60_000 : 60_000;
+      const lastSeenIntervalMs = isFirestore ? 30 * 60_000 : 60_000;
       if (now - rec.lastSeenAtMs > lastSeenIntervalMs) {
         rec.lastSeenAtMs = now;
         await this.adapter.updateSessionDoc(tokenHash, { lastSeenAtMs: now }).catch(() => {});
@@ -4279,13 +4279,21 @@ export class PersistentSecurityStore {
   async getSafetyControlState(): Promise<
     { ok: true; exists: boolean; data: SafetyControlStateRecord | null } | { ok: false; errorCode: string; message: string }
   > {
-    return this.adapter.getSafetyControlState();
+    const res = await this.adapter.getSafetyControlState();
+    if (res.ok && this.adapter.kind === 'firestore' && this.cachedHealth?.status.available) {
+      this.cachedHealth.fetchedAt = Date.now();
+    }
+    return res;
   }
 
   async saveSafetyControlState(
     state: SafetyControlStateRecord
   ): Promise<{ ok: true; record: SafetyControlStateRecord } | { ok: false; reason: string }> {
-    return this.adapter.saveSafetyControlState(state);
+    const res = await this.adapter.saveSafetyControlState(state);
+    if (res.ok && this.adapter.kind === 'firestore' && this.cachedHealth?.status.available) {
+      this.cachedHealth.fetchedAt = Date.now();
+    }
+    return res;
   }
 
   async resolveExecutionIntentTransactionally(params: {

@@ -65,8 +65,8 @@ export const securityStore = new PersistentSecurityStore();
 // Distributed Singleton Worker Identity & Fencing Token State
 export const WORKER_ID = `worker-${process.env.K_REVISION || 'node'}-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
 export const WORKER_HOSTNAME = os.hostname();
-export const LEASE_DURATION_MS = 180_000; // 180-second distributed lease TTL (renewed every ~135s for minimal Firestore quota usage)
-export const LEASE_RENEW_THRESHOLD_MS = 45_000; // Renew lease in Firestore once <= 45s remains
+export const LEASE_DURATION_MS = 300_000; // 5-minute distributed lease TTL (renewed every ~240s = ~360 writes/day on Spark free tier)
+export const LEASE_RENEW_THRESHOLD_MS = 60_000; // Renew lease in Firestore once <= 60s remains
 export const LEASE_EXECUTION_SAFETY_BUFFER_MS = 3_000; // 3-second remaining lease buffer required for order dispatch
 export let isLeaderWorker = false;
 export let leaderFencingToken = 0;
@@ -78,6 +78,7 @@ let lastSafetyRecoveryAttemptAtMs = 0;
 let lastSafetyHydrationError: string | null = null;
 let lastDurableHydrationAttemptAtMs = 0;
 let lastDurableMirrorDigest: string | null = null;
+let lastRenkoVaultDigest: string | null = null;
 let lastForcedSetupProbeAtMs = 0;
 let lastIntentCacheMissRefreshAtMs = 0;
 export let inFlightMutatingRequests = 0;
@@ -3730,8 +3731,19 @@ export function buildDurableTradingStateRecord(
 }
 
 function computeDurableTradingStateDigest(rec: DurableTradingStateRecord): string {
+  const waveStatesWithoutTimestamps: Record<string, any> = {};
+  if (rec.waveStates && typeof rec.waveStates === 'object') {
+    for (const [ep, wsVal] of Object.entries(rec.waveStates)) {
+      if (wsVal && typeof wsVal === 'object') {
+        const { updatedAt: _ignoredUpdatedAt, ...restWs } = wsVal as Record<string, any>;
+        waveStatesWithoutTimestamps[ep] = restWs;
+      } else {
+        waveStatesWithoutTimestamps[ep] = wsVal;
+      }
+    }
+  }
   const normalized = {
-    waveStates: rec.waveStates,
+    waveStates: waveStatesWithoutTimestamps,
     autoDealRegistry: rec.autoDealRegistry,
     consumedSignalKeys: rec.consumedSignalKeys,
     firstCrossoverWaitSignalKey: rec.firstCrossoverWaitSignalKey,
@@ -4821,7 +4833,7 @@ export async function hydrateSafetyControlState(): Promise<{
 
 let lastRenkoVaultPersistAtMs = 0;
 let renkoVaultPersistInFlight = false;
-const RENKO_VAULT_PERSIST_MIN_INTERVAL_MS = 15 * 60 * 1000; // Coalesce Renko checkpoint writes to max 1 per 15 min
+const RENKO_VAULT_PERSIST_MIN_INTERVAL_MS = 30 * 60 * 1000; // Coalesce Renko checkpoint writes to max 1 per 30 min when changed
 
 async function persistRenkoCheckpointsToVault(force: boolean = false): Promise<void> {
   const now = Date.now();
@@ -4832,10 +4844,12 @@ async function persistRenkoCheckpointsToVault(force: boolean = false): Promise<v
   lastRenkoVaultPersistAtMs = now;
   try {
     const compact: Record<string, any> = {};
+    const digestInput: Record<string, any> = {};
     for (const ep of getActiveEpics()) {
       const epMap = renkoCheckpoints[ep];
       if (!epMap) continue;
       compact[ep] = {};
+      digestInput[ep] = {};
       for (const src of ['CAPITAL', 'YAHOO'] as RenkoDataSourceKey[]) {
         const cp = epMap[src];
         if (cp) {
@@ -4843,10 +4857,17 @@ async function persistRenkoCheckpointsToVault(force: boolean = false): Promise<v
             ...cp,
             recentBricks: Array.isArray(cp.recentBricks) ? cp.recentBricks.slice(-10) : [],
           };
+          const { updatedAt: _ignoredCpUpdatedAt, ...cpCore } = compact[ep][src];
+          digestInput[ep][src] = cpCore;
         }
       }
     }
+    const nextDigest = crypto.createHash('sha256').update(JSON.stringify(digestInput)).digest('hex');
+    if (!force && nextDigest === lastRenkoVaultDigest) {
+      return;
+    }
     await securityStore.writeVaultPatch({ renkoCheckpoints: compact });
+    lastRenkoVaultDigest = nextDigest;
   } catch {
     // Non-blocking best-effort Firestore checkpoint mirror
   } finally {
@@ -12837,7 +12858,7 @@ export async function syncCapitalBrokerState(): Promise<boolean> {
       }
 
       let recentAutonomousIntents = await securityStore
-        .listRecentExecutionIntents(40, { maxAgeMs: 30 * 60_000 })
+        .listRecentExecutionIntents(25, { maxAgeMs: 60 * 60_000 })
         .catch(() => []);
       const activeEpicsSet = new Set(getActiveEpics());
       const knownCachedCreateIds = new Set(
@@ -12847,7 +12868,7 @@ export async function syncCapitalBrokerState(): Promise<boolean> {
       );
       const hasUnrecognizedBrokerDeal =
         securityStore.getAdapter().kind === 'firestore' &&
-        Date.now() - lastIntentCacheMissRefreshAtMs >= 30_000 &&
+        Date.now() - lastIntentCacheMissRefreshAtMs >= 60_000 &&
         ([
           ...(posData.positions || []).map((item: any) => ({
             epic: REVERSE_BROKER_EPIC_MAP[String(item?.market?.epic || '')],
@@ -12869,7 +12890,7 @@ export async function syncCapitalBrokerState(): Promise<boolean> {
       if (hasUnrecognizedBrokerDeal) {
         lastIntentCacheMissRefreshAtMs = Date.now();
         recentAutonomousIntents = await securityStore
-          .listRecentExecutionIntents(40, { bypassCache: true })
+          .listRecentExecutionIntents(25, { bypassCache: true })
           .catch(() => recentAutonomousIntents);
       }
       const activeCreateIntentByDealId = new Map<string, ExecutionIntentRecord>();
@@ -13693,19 +13714,18 @@ export function startTradingWorkerBackgroundLoops(): void {
         lastWorkerLeaseDenialReason &&
         lastWorkerLeaseDenialReason.includes('QUOTA_EXCEEDED')
     );
-    const leaseBackoffMs = isQuotaExceededDenial ? 120_000 : 60_000;
-    const isQuotaOrStoreBackoff = Boolean(
+    const leaseBackoffMs = isQuotaExceededDenial ? 300_000 : 60_000;
+    const isStandbyLeaseDenialBackoff = Boolean(
       !isLeaderWorker &&
         lastWorkerLeaseDenialReason &&
-        (lastWorkerLeaseDenialReason.includes('QUOTA_EXCEEDED') ||
-          lastWorkerLeaseDenialReason.includes('FIRESTORE_LEASE_ERROR_FAIL_CLOSED')) &&
+        lastLeaseAttemptAtMs > 0 &&
         now - lastLeaseAttemptAtMs < leaseBackoffMs
     );
-    if (isQuotaOrStoreBackoff) {
+    if (isStandbyLeaseDenialBackoff) {
       return;
     }
     const shouldRenewLease =
-      (!isLeaderWorker && !isQuotaOrStoreBackoff) ||
+      (!isLeaderWorker && !isStandbyLeaseDenialBackoff) ||
       (isLeaderWorker && leaseRemainingMs <= LEASE_RENEW_THRESHOLD_MS);
     if (shouldRenewLease) {
       lastLeaseAttemptAtMs = now;
@@ -18346,6 +18366,7 @@ app.post('/api/bot/resume-emergency', async (req: Request, res: Response) => {
   // Strictly preserve globalPaused and all 5 instruments' MANUAL setting (autoMode: false)
   botRunning = !emergencyStop && !globalPaused;
   if (isTradingWorkerEnabled() && !activeTestBrokerAdapter && !isLeaderWorker) {
+    lastLeaseAttemptAtMs = 0;
     await maintainWorkerLease().catch(() => false);
   }
   if (isTradingWorkerEnabled() || activeTestBrokerAdapter) {
@@ -18425,6 +18446,7 @@ app.post('/api/bot/authorize-current-revision', async (req: Request, res: Respon
     }
     let leaseAcquired = isLeaderWorker;
     if (isTradingWorkerEnabled() && !emergencyStop && !activeTestBrokerAdapter) {
+      lastLeaseAttemptAtMs = 0;
       leaseAcquired = await maintainWorkerLease().catch(() => false);
     }
 
