@@ -65,8 +65,8 @@ export const securityStore = new PersistentSecurityStore();
 // Distributed Singleton Worker Identity & Fencing Token State
 export const WORKER_ID = `worker-${process.env.K_REVISION || 'node'}-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
 export const WORKER_HOSTNAME = os.hostname();
-export const LEASE_DURATION_MS = 90_000; // 90-second distributed lease TTL (renewed every ~55s for 11x lower Firestore quota usage)
-export const LEASE_RENEW_THRESHOLD_MS = 35_000; // Renew lease in Firestore once <= 35s remains
+export const LEASE_DURATION_MS = 180_000; // 180-second distributed lease TTL (renewed every ~135s for minimal Firestore quota usage)
+export const LEASE_RENEW_THRESHOLD_MS = 45_000; // Renew lease in Firestore once <= 45s remains
 export const LEASE_EXECUTION_SAFETY_BUFFER_MS = 3_000; // 3-second remaining lease buffer required for order dispatch
 export let isLeaderWorker = false;
 export let leaderFencingToken = 0;
@@ -75,6 +75,11 @@ export let currentKnownLeader = 'initializing';
 export let lastWorkerLeaseDenialReason: string | null = null;
 let lastLeaseAttemptAtMs = 0;
 let lastSafetyRecoveryAttemptAtMs = 0;
+let lastSafetyHydrationError: string | null = null;
+let lastDurableHydrationAttemptAtMs = 0;
+let lastDurableMirrorDigest: string | null = null;
+let lastForcedSetupProbeAtMs = 0;
+let lastIntentCacheMissRefreshAtMs = 0;
 export let inFlightMutatingRequests = 0;
 export let pendingFailedTelemetryDecrements = 0;
 export let lastTelemetryDecrementError: string | null = null;
@@ -574,9 +579,20 @@ app.post('/api/auth/logout', async (req: Request, res: Response) => {
 
 // Friendly Setup & Connection Status (Public endpoint returning booleans/metadata ONLY — zero secrets or account numbers)
 app.get('/api/setup/status', async (req: Request, res: Response) => {
-  const [readiness, setupCheck, runtimeIdentity] = await Promise.all([
-    securityStore.isProductionStorageReady(false),
-    securityStore.isInitialSetupCompleted(),
+  const nowForceCheck = Date.now();
+  const wantsForceProbe = req.query?.force === '1' && nowForceCheck - lastForcedSetupProbeAtMs >= 3000;
+  if (wantsForceProbe) {
+    lastForcedSetupProbeAtMs = nowForceCheck;
+  }
+  const readiness = await securityStore.isProductionStorageReady(wantsForceProbe);
+  const [setupCheck, runtimeIdentity] = await Promise.all([
+    readiness.firestore.available
+      ? securityStore.isInitialSetupCompleted()
+      : Promise.resolve({
+          completed: true,
+          storageAvailable: false,
+          errorCode: readiness.firestore.errorCode || 'FIRESTORE_UNAVAILABLE',
+        }),
     securityStore.getCloudRuntimeIdentity(),
   ]);
 
@@ -613,12 +629,26 @@ app.get('/api/setup/status', async (req: Request, res: Response) => {
     if (vRes.ok) {
       vaultData = vRes.data;
     }
-  }
-  const eff = await securityStore.getEffectiveBrokerCreds();
-  effectiveCredSource = eff.source;
-  decryptionErrorCode = eff.errorCode || null;
-  if (eff.source === 'ephemeral_preview_memory' && eff.expiresAtMs) {
-    ephemeralPreviewSessionExpiresAt = new Date(eff.expiresAtMs).toISOString();
+    const eff = await securityStore.getEffectiveBrokerCreds();
+    effectiveCredSource = eff.source;
+    decryptionErrorCode = eff.errorCode || null;
+    if (eff.source === 'ephemeral_preview_memory' && eff.expiresAtMs) {
+      ephemeralPreviewSessionExpiresAt = new Date(eff.expiresAtMs).toISOString();
+    }
+  } else {
+    const hasEnvCreds =
+      Boolean((process.env.CAPITAL_IDENTIFIER || '').trim()) &&
+      Boolean(process.env.CAPITAL_PASSWORD || '') &&
+      Boolean((process.env.CAPITAL_API_KEY || '').trim());
+    const ephem = securityStore.getEphemeralPreviewBrokerCreds();
+    if (hasEnvCreds) {
+      effectiveCredSource = 'environment';
+    } else if (ephem.ok) {
+      effectiveCredSource = 'ephemeral_preview_memory';
+      ephemeralPreviewSessionExpiresAt = new Date(ephem.expiresAtMs).toISOString();
+    } else {
+      effectiveCredSource = 'locked_unavailable';
+    }
   }
 
   const isCloudRun = runtimeIdentity.isCloudRun;
@@ -653,7 +683,7 @@ app.get('/api/setup/status', async (req: Request, res: Response) => {
     needsSetup: readiness.ready && !setupCheck.completed,
     productionStorageReady: isDevPreview ? true : readiness.ready,
     terminalLockedFailClosed: isDevPreview ? false : !readiness.ready,
-    persistenceMode: eff.source === 'ephemeral_preview_memory' ? 'ephemeral_preview_memory' : 'firestore',
+    persistenceMode: effectiveCredSource === 'ephemeral_preview_memory' ? 'ephemeral_preview_memory' : 'firestore',
     firestoreAvailable: readiness.firestore.available,
     firestoreProjectId: readiness.firestore.projectId,
     firestoreDatabaseId: readiness.firestore.databaseId,
@@ -1955,6 +1985,7 @@ export async function maintainWorkerLease(): Promise<boolean> {
     return false;
   }
   try {
+    lastLeaseAttemptAtMs = Date.now();
     const res = await securityStore.acquireOrRenewWorkerLease(
       WORKER_ID,
       LEASE_DURATION_MS,
@@ -3698,6 +3729,26 @@ export function buildDurableTradingStateRecord(
   };
 }
 
+function computeDurableTradingStateDigest(rec: DurableTradingStateRecord): string {
+  const normalized = {
+    waveStates: rec.waveStates,
+    autoDealRegistry: rec.autoDealRegistry,
+    consumedSignalKeys: rec.consumedSignalKeys,
+    firstCrossoverWaitSignalKey: rec.firstCrossoverWaitSignalKey,
+    completedWaveDir: rec.completedWaveDir,
+    completedWaveIds: rec.completedWaveIds,
+    symbolConfigs: rec.symbolConfigs,
+    customInstruments: rec.customInstruments,
+    maxMarginAllocationUsd: rec.maxMarginAllocationUsd,
+    riskPercent: rec.riskPercent,
+    modeVersions: rec.modeVersions,
+    intentLinks: rec.intentLinks,
+    workerId: rec.workerId,
+    fencingToken: rec.fencingToken,
+  };
+  return crypto.createHash('sha256').update(JSON.stringify(normalized)).digest('hex');
+}
+
 export async function persistDurableTradingState(options?: {
   allowOperatorRecoveryWithoutLease?: boolean;
   source?: 'WORKER' | 'OPERATOR_RECOVERY';
@@ -3710,6 +3761,7 @@ export async function persistDurableTradingState(options?: {
     return { ok: false, reason: 'NOT_ACTIVE_LEADER_SKIPPED' };
   }
   const rec = buildDurableTradingStateRecord(options?.source || 'WORKER', wid, token);
+  const digest = computeDurableTradingStateDigest(rec);
   const res = await securityStore.saveDurableTradingState(rec, {
     workerId: wid,
     fencingToken: token,
@@ -3718,6 +3770,7 @@ export async function persistDurableTradingState(options?: {
   if (!res.ok) {
     return { ok: false, reason: res.reason };
   }
+  lastDurableMirrorDigest = digest;
   return { ok: true };
 }
 
@@ -4065,7 +4118,7 @@ export async function restoreDurableTradingStateBeforeExecution(): Promise<{
   // before a crash/restart are recovered in autoDealRegistry & waveStates even if terminal_trading_state missed the flush.
   let recoveredConfirmedIntents = 0;
   try {
-    const recentIntents = await securityStore.listRecentExecutionIntents(200);
+    const recentIntents = await securityStore.listRecentExecutionIntents(200, { bypassCache: true });
     const orderedCreateIntents = [...recentIntents]
       .filter(
         intent =>
@@ -4293,12 +4346,20 @@ export function savePersistentStateLocalOnly() {
 
 /**
  * Save local diagnostic backup cache (secondary only; authoritative production state lives in Firestore terminal_trading_state)
+ * Background Firestore mirror is diff-gated so non-durable updates (Renko checkpoints, session tokens, UI tabs, logs)
+ * never burn Firestore write quota when durable trading fields are unchanged.
  */
 function savePersistentState() {
   if (isLeaderWorker && leaderFencingToken > 0 && !isShuttingDown) {
-    void persistDurableTradingState().catch(err => {
-      console.error('[DurableState] Failed background Firestore state mirror:', err);
-    });
+    const rec = buildDurableTradingStateRecord('WORKER', WORKER_ID, leaderFencingToken);
+    const digest = computeDurableTradingStateDigest(rec);
+    if (digest !== lastDurableMirrorDigest) {
+      lastDurableMirrorDigest = digest;
+      void persistDurableTradingState().catch(err => {
+        lastDurableMirrorDigest = null;
+        console.error('[DurableState] Failed background Firestore state mirror:', err);
+      });
+    }
   }
   savePersistentStateLocalOnly();
 }
@@ -4679,6 +4740,7 @@ export async function hydrateSafetyControlState(): Promise<{
   const res = await securityStore.getSafetyControlState();
   const isProd = await isProductionExecutionEnvironment();
   if (!res.ok) {
+    lastSafetyHydrationError = `${res.errorCode}: ${res.message}`;
     if (isProd) {
       emergencyStop = true;
       globalPaused = true;
@@ -4689,7 +4751,7 @@ export async function hydrateSafetyControlState(): Promise<{
         emergencyStop: true,
         globalPaused: true,
         source: 'fail_safe',
-        reason: `${res.errorCode}: ${res.message}`,
+        reason: lastSafetyHydrationError,
       };
     }
     return {
@@ -4697,7 +4759,7 @@ export async function hydrateSafetyControlState(): Promise<{
       emergencyStop,
       globalPaused,
       source: safetyPersistenceDegraded ? 'fail_safe' : 'local_file',
-      reason: `${res.errorCode}: ${res.message}`,
+      reason: lastSafetyHydrationError,
     };
   }
 
@@ -4705,6 +4767,7 @@ export async function hydrateSafetyControlState(): Promise<{
     const rec = res.data;
     if (!rec || typeof rec.emergencyStop !== 'boolean' || typeof rec.globalPaused !== 'boolean') {
       // Corrupted durable safety state -> fail closed
+      lastSafetyHydrationError = 'CORRUPTED_SAFETY_CONTROL_STATE';
       emergencyStop = true;
       globalPaused = true;
       botRunning = false;
@@ -4718,6 +4781,7 @@ export async function hydrateSafetyControlState(): Promise<{
       };
     }
     // Accurately read valid durable safety state while never automatically resuming botRunning on startup
+    lastSafetyHydrationError = null;
     emergencyStop = rec.emergencyStop;
     globalPaused = rec.globalPaused;
     botRunning = false;
@@ -4793,7 +4857,7 @@ async function persistRenkoCheckpointsToVault(force: boolean = false): Promise<v
 async function hydrateBrokerCredsFromVault(): Promise<void> {
   try {
     const [readiness, creds] = await Promise.all([
-      securityStore.isProductionStorageReady(true),
+      securityStore.isProductionStorageReady(false),
       securityStore.getEffectiveBrokerCreds(),
     ]);
 
@@ -6418,6 +6482,9 @@ export function setWorkerLeaderForTest(isLeader: boolean, token: number, expires
   isLeaderWorker = isLeader;
   leaderFencingToken = token;
   leaderLeaseExpiresAtMs = expiresAtMs;
+  lastLeaseAttemptAtMs = 0;
+  lastDurableHydrationAttemptAtMs = 0;
+  lastSafetyRecoveryAttemptAtMs = 0;
 }
 
 export function isValidAutonomousIntentId(intentId: string | undefined | null): boolean {
@@ -12769,7 +12836,42 @@ export async function syncCapitalBrokerState(): Promise<boolean> {
         }
       }
 
-      const recentAutonomousIntents = await securityStore.listRecentExecutionIntents(150).catch(() => []);
+      let recentAutonomousIntents = await securityStore
+        .listRecentExecutionIntents(40, { maxAgeMs: 30 * 60_000 })
+        .catch(() => []);
+      const activeEpicsSet = new Set(getActiveEpics());
+      const knownCachedCreateIds = new Set(
+        recentAutonomousIntents
+          .filter(i => i.brokerDealId)
+          .map(i => String(i.brokerDealId))
+      );
+      const hasUnrecognizedBrokerDeal =
+        securityStore.getAdapter().kind === 'firestore' &&
+        Date.now() - lastIntentCacheMissRefreshAtMs >= 30_000 &&
+        ([
+          ...(posData.positions || []).map((item: any) => ({
+            epic: REVERSE_BROKER_EPIC_MAP[String(item?.market?.epic || '')],
+            dealId: String(item?.position?.dealId || ''),
+          })),
+          ...(woData.workingOrders || []).map((item: any) => ({
+            epic: REVERSE_BROKER_EPIC_MAP[String(item?.workingOrderData?.epic || item?.marketData?.epic || '')],
+            dealId: String(item?.workingOrderData?.dealId || ''),
+          })),
+        ].some(
+          d =>
+            Boolean(d.dealId) &&
+            Boolean(d.epic) &&
+            activeEpicsSet.has(d.epic as SymbolEpic) &&
+            !autoDealRegistry[d.dealId] &&
+            !observedManualDealIds[d.dealId] &&
+            !knownCachedCreateIds.has(d.dealId)
+        ));
+      if (hasUnrecognizedBrokerDeal) {
+        lastIntentCacheMissRefreshAtMs = Date.now();
+        recentAutonomousIntents = await securityStore
+          .listRecentExecutionIntents(40, { bypassCache: true })
+          .catch(() => recentAutonomousIntents);
+      }
       const activeCreateIntentByDealId = new Map<string, ExecutionIntentRecord>();
       const unresolvedCreateIntentsByEpic = new Map<string, ExecutionIntentRecord[]>();
       for (const intent of recentAutonomousIntents) {
@@ -13279,15 +13381,23 @@ async function syncAllLiveMarkets() {
       }
     }
     if (isTradingWorkerEnabled() && !activeTestBrokerAdapter) {
-      const leaseVerified = await maintainWorkerLease();
-      if (!leaseVerified || !isLeaderWorker) {
-        addLog(
-          'WARN',
-          'Leader-Election',
-          'ALL',
-          '[MARKET_SYNC_BLOCKED] Worker could not verify execution lease; autonomous market synchronization/evaluation skipped.'
-        );
-        return;
+      const nowLeaseMs = Date.now();
+      const leaseRemainingMs = leaderLeaseExpiresAtMs - nowLeaseMs;
+      const needsLeaseRenewal =
+        !isLeaderWorker ||
+        leaderFencingToken <= 0 ||
+        leaseRemainingMs <= LEASE_RENEW_THRESHOLD_MS;
+      if (needsLeaseRenewal) {
+        const leaseVerified = await maintainWorkerLease();
+        if (!leaseVerified || !isLeaderWorker) {
+          addLog(
+            'WARN',
+            'Leader-Election',
+            'ALL',
+            '[MARKET_SYNC_BLOCKED] Worker could not verify execution lease; autonomous market synchronization/evaluation skipped.'
+          );
+          return;
+        }
       }
     }
 
@@ -13498,8 +13608,10 @@ export function startTradingWorkerBackgroundLoops(): void {
     return;
   }
 
+  lastDurableHydrationAttemptAtMs = Date.now();
   void ensureDurableStateReadyBeforeExecution().then(async hydration => {
     if (!hydration.ok) {
+      lastDurableHydrationAttemptAtMs = Date.now();
       addLog(
         'ERROR',
         'Durable-State',
@@ -13514,8 +13626,11 @@ export function startTradingWorkerBackgroundLoops(): void {
       }
     }
     if (!emergencyStop) {
-      await maintainWorkerLease();
-      await syncAllLiveMarkets();
+      lastLeaseAttemptAtMs = Date.now();
+      const leaseOk = await maintainWorkerLease();
+      if (leaseOk) {
+        await syncAllLiveMarkets();
+      }
     } else {
       addLog(
         'WARN',
@@ -13539,8 +13654,12 @@ export function startTradingWorkerBackgroundLoops(): void {
       return;
     }
     const now = Date.now();
-    // Auto-recover if startup hit a transient Firestore outage (never overrides an explicit persisted emergencyStop=true)
-    if (emergencyStop && safetyPersistenceDegraded && now - lastSafetyRecoveryAttemptAtMs >= 30_000) {
+    // Auto-recover if startup hit a transient Firestore outage (back off 5 min on QUOTA_EXCEEDED)
+    const safetyRetryCooldownMs =
+      lastSafetyHydrationError && lastSafetyHydrationError.includes('QUOTA_EXCEEDED')
+        ? 300_000
+        : 60_000;
+    if (emergencyStop && safetyPersistenceDegraded && now - lastSafetyRecoveryAttemptAtMs >= safetyRetryCooldownMs) {
       lastSafetyRecoveryAttemptAtMs = now;
       await hydrateSafetyControlState().catch(() => {});
     }
@@ -13557,23 +13676,41 @@ export function startTradingWorkerBackgroundLoops(): void {
       return;
     }
     if (!durableTradingStateHydrated) {
+      const hydrationCooldownMs =
+        durableTradingStateHydrationError && durableTradingStateHydrationError.includes('QUOTA_EXCEEDED')
+          ? 120_000
+          : 30_000;
+      if (now - lastDurableHydrationAttemptAtMs < hydrationCooldownMs) {
+        return;
+      }
+      lastDurableHydrationAttemptAtMs = now;
       const hydration = await ensureDurableStateReadyBeforeExecution();
       if (!hydration.ok) return;
     }
     const leaseRemainingMs = leaderLeaseExpiresAtMs - now;
+    const isQuotaExceededDenial = Boolean(
+      !isLeaderWorker &&
+        lastWorkerLeaseDenialReason &&
+        lastWorkerLeaseDenialReason.includes('QUOTA_EXCEEDED')
+    );
+    const leaseBackoffMs = isQuotaExceededDenial ? 120_000 : 60_000;
     const isQuotaOrStoreBackoff = Boolean(
       !isLeaderWorker &&
         lastWorkerLeaseDenialReason &&
         (lastWorkerLeaseDenialReason.includes('QUOTA_EXCEEDED') ||
           lastWorkerLeaseDenialReason.includes('FIRESTORE_LEASE_ERROR_FAIL_CLOSED')) &&
-        now - lastLeaseAttemptAtMs < 30_000
+        now - lastLeaseAttemptAtMs < leaseBackoffMs
     );
+    if (isQuotaOrStoreBackoff) {
+      return;
+    }
     const shouldRenewLease =
       (!isLeaderWorker && !isQuotaOrStoreBackoff) ||
       (isLeaderWorker && leaseRemainingMs <= LEASE_RENEW_THRESHOLD_MS);
     if (shouldRenewLease) {
       lastLeaseAttemptAtMs = now;
-      await maintainWorkerLease();
+      const ok = await maintainWorkerLease();
+      if (!ok) return;
     }
     await syncAllLiveMarkets();
   }, 5000);
@@ -21578,7 +21715,7 @@ app.get('/api/admin/recovery/status', requireOperatorRecoveryAuth, async (req: R
     const [workerLease, unresolvedIntents, recentIntents, operatorAuditLogs, deploymentAuthority] = await Promise.all([
       securityStore.getWorkerLeaseRecord(),
       securityStore.listUnresolvedExecutionIntents(),
-      securityStore.listRecentExecutionIntents(25),
+      securityStore.listRecentExecutionIntents(25, { bypassCache: true }),
       securityStore.listOperatorAuditLogs(50),
       securityStore.getDeploymentAuthority(),
     ]);
@@ -22154,7 +22291,7 @@ app.post('/api/admin/recovery/live-reconcile', requireOperatorRecoveryAuth, asyn
     brokerGet,
     getWorkerLeaseRecord: () => securityStore.getWorkerLeaseRecord(),
     listUnresolvedExecutionIntents: () => securityStore.listUnresolvedExecutionIntents(),
-    listRecentExecutionIntents: limit => securityStore.listRecentExecutionIntents(limit ?? 200),
+    listRecentExecutionIntents: limit => securityStore.listRecentExecutionIntents(limit ?? 200, { bypassCache: true }),
     listAllOperatorAuditLogs: () => securityStore.listAllOperatorAuditLogs(),
     knownRegistries: {
       autoDealIds: new Set(Object.keys(autoDealRegistry)),

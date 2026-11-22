@@ -3169,12 +3169,22 @@ export class PersistentSecurityStore {
     fetchedAt: number;
   } | null = null;
   private cachedHealth: { status: FirestoreHealthStatus; fetchedAt: number } | null = null;
+  private healthProbeInFlight: Promise<FirestoreHealthStatus> | null = null;
   private cachedRuntimeIdentity: { identity: CloudRuntimeIdentity; fetchedAt: number } | null = null;
   private cachedVaultDoc: {
     result: { ok: true; exists: boolean; data: TerminalVaultData };
     fetchedAt: number;
   } | null = null;
+  private vaultReadInFlight: Promise<
+    { ok: true; exists: boolean; data: TerminalVaultData } | { ok: false; errorCode: string; message: string }
+  > | null = null;
   private cachedSessions: Map<string, { session: AuthSessionRecord; fetchedAt: number }> = new Map();
+  private cachedRecentIntents: {
+    limit: number;
+    records: ExecutionIntentRecord[];
+    fetchedAt: number;
+  } | null = null;
+  private recentIntentsInFlight: Promise<ExecutionIntentRecord[]> | null = null;
 
   constructor(options: PersistentSecurityStoreOptions = {}) {
     this.adapter = options.adapter || new RealFirestoreAdapter();
@@ -3184,8 +3194,12 @@ export class PersistentSecurityStore {
   setAdapterForTest(adapter: BackingStoreAdapter): void {
     (this as any).adapter = adapter;
     this.cachedHealth = null;
+    this.healthProbeInFlight = null;
     this.cachedVaultDoc = null;
+    this.vaultReadInFlight = null;
     this.cachedSessions.clear();
+    this.cachedRecentIntents = null;
+    this.recentIntentsInFlight = null;
   }
 
   getAdapter(): BackingStoreAdapter {
@@ -3556,17 +3570,30 @@ export class PersistentSecurityStore {
         targetAdapter.kind === 'firestore'
           ? this.cachedHealth.status.available
             ? 300_000 // 5-minute cache when healthy to preserve Firestore daily quota
-            : 10_000 // 10-second fast retry when unhealthy
+            : this.cachedHealth.status.errorCode === 'QUOTA_EXCEEDED'
+            ? 120_000 // 2-minute backoff on daily quota exhaustion so page loads/polls do not hammer Firestore
+            : 15_000 // 15-second retry for transient connectivity/IAM issues
           : 15_000;
       if (now - this.cachedHealth.fetchedAt < ttlMs) {
         return this.cachedHealth.status;
       }
     }
-    const status = await targetAdapter.getHealth();
-    if (this.adapter === targetAdapter) {
-      this.cachedHealth = { status, fetchedAt: Date.now() };
+    if (this.healthProbeInFlight) {
+      return this.healthProbeInFlight;
     }
-    return status;
+    const probePromise = (async () => {
+      const status = await targetAdapter.getHealth();
+      if (this.adapter === targetAdapter) {
+        this.cachedHealth = { status, fetchedAt: Date.now() };
+      }
+      return status;
+    })().finally(() => {
+      if (this.healthProbeInFlight === probePromise) {
+        this.healthProbeInFlight = null;
+      }
+    });
+    this.healthProbeInFlight = probePromise;
+    return probePromise;
   }
 
   async isProductionStorageReady(forceProbe: boolean = false): Promise<{
@@ -3592,18 +3619,31 @@ export class PersistentSecurityStore {
     if (
       targetAdapter.kind === 'firestore' &&
       this.cachedVaultDoc &&
-      Date.now() - this.cachedVaultDoc.fetchedAt < 60_000
+      Date.now() - this.cachedVaultDoc.fetchedAt < 5 * 60_000
     ) {
       return this.cachedVaultDoc.result;
     }
-    const res = await targetAdapter.getVaultDoc();
-    if (res.ok && targetAdapter.kind === 'firestore' && this.adapter === targetAdapter) {
-      this.cachedVaultDoc = { result: res, fetchedAt: Date.now() };
-      if (this.cachedHealth?.status.available) {
-        this.cachedHealth.fetchedAt = Date.now();
-      }
+    if (this.vaultReadInFlight && targetAdapter.kind === 'firestore') {
+      return this.vaultReadInFlight;
     }
-    return res;
+    const readPromise = (async () => {
+      const res = await targetAdapter.getVaultDoc();
+      if (res.ok && targetAdapter.kind === 'firestore' && this.adapter === targetAdapter) {
+        this.cachedVaultDoc = { result: res, fetchedAt: Date.now() };
+        if (this.cachedHealth?.status.available) {
+          this.cachedHealth.fetchedAt = Date.now();
+        }
+      }
+      return res;
+    })().finally(() => {
+      if (this.vaultReadInFlight === readPromise) {
+        this.vaultReadInFlight = null;
+      }
+    });
+    if (targetAdapter.kind === 'firestore') {
+      this.vaultReadInFlight = readPromise;
+    }
+    return readPromise;
   }
 
   async writeVaultPatch(patch: Partial<TerminalVaultData>): Promise<void> {
@@ -3949,7 +3989,7 @@ export class PersistentSecurityStore {
     const isFirestore = this.adapter.kind === 'firestore';
     if (isFirestore) {
       const cached = this.cachedSessions.get(tokenHash);
-      if (cached && now - cached.fetchedAt < 60_000) {
+      if (cached && now - cached.fetchedAt < 5 * 60_000) {
         const rec = cached.session;
         if (rec.status === 'revoked' || rec.revokedAtMs) {
           this.cachedSessions.delete(tokenHash);
@@ -4102,7 +4142,18 @@ export class PersistentSecurityStore {
     nowMs: number = Date.now(),
     inFlightMutatingRequests: number = 0
   ): Promise<WorkerLeaseAcquisitionResult> {
-    return this.adapter.acquireOrRenewWorkerLease(workerId, leaseDurationMs, revision, hostname, nowMs, inFlightMutatingRequests);
+    const res = await this.adapter.acquireOrRenewWorkerLease(
+      workerId,
+      leaseDurationMs,
+      revision,
+      hostname,
+      nowMs,
+      inFlightMutatingRequests
+    );
+    if (res.isLeader && this.adapter.kind === 'firestore' && this.cachedHealth?.status.available) {
+      this.cachedHealth.fetchedAt = Date.now();
+    }
+    return res;
   }
 
   async releaseWorkerLease(workerId: string, nowMs: number = Date.now()): Promise<boolean> {
@@ -4125,11 +4176,49 @@ export class PersistentSecurityStore {
     return this.adapter.listUnresolvedExecutionIntents();
   }
 
-  async listRecentExecutionIntents(limit: number = 100): Promise<ExecutionIntentRecord[]> {
-    return this.adapter.listRecentExecutionIntents(limit);
+  invalidateRecentIntentsCache(): void {
+    this.cachedRecentIntents = null;
+  }
+
+  async listRecentExecutionIntents(
+    limit: number = 100,
+    options?: { bypassCache?: boolean; maxAgeMs?: number }
+  ): Promise<ExecutionIntentRecord[]> {
+    const targetAdapter = this.adapter;
+    const isFirestore = targetAdapter.kind === 'firestore';
+    const maxAgeMs = options?.maxAgeMs ?? 10 * 60_000;
+    if (
+      isFirestore &&
+      !options?.bypassCache &&
+      this.cachedRecentIntents &&
+      this.cachedRecentIntents.limit >= limit &&
+      Date.now() - this.cachedRecentIntents.fetchedAt < maxAgeMs
+    ) {
+      return this.cachedRecentIntents.records.slice(0, limit);
+    }
+    if (isFirestore && !options?.bypassCache && this.recentIntentsInFlight) {
+      const records = await this.recentIntentsInFlight;
+      return records.slice(0, limit);
+    }
+    const fetchPromise = (async () => {
+      const records = await targetAdapter.listRecentExecutionIntents(limit);
+      if (isFirestore && this.adapter === targetAdapter) {
+        this.cachedRecentIntents = { limit, records, fetchedAt: Date.now() };
+      }
+      return records;
+    })().finally(() => {
+      if (this.recentIntentsInFlight === fetchPromise) {
+        this.recentIntentsInFlight = null;
+      }
+    });
+    if (isFirestore && !options?.bypassCache) {
+      this.recentIntentsInFlight = fetchPromise;
+    }
+    return fetchPromise;
   }
 
   async saveExecutionIntent(intent: ExecutionIntentRecord): Promise<void> {
+    this.cachedRecentIntents = null;
     return this.adapter.saveExecutionIntent(intent);
   }
 
@@ -4137,6 +4226,7 @@ export class PersistentSecurityStore {
     params: ClaimExecutionIntentParams,
     nowMs: number = Date.now()
   ): Promise<ClaimExecutionIntentResult> {
+    this.cachedRecentIntents = null;
     return this.adapter.claimExecutionIntent(params, nowMs);
   }
 
@@ -4145,6 +4235,7 @@ export class PersistentSecurityStore {
     status: ExecutionIntentStatus,
     metadata?: Partial<ExecutionIntentRecord>
   ): Promise<void> {
+    this.cachedRecentIntents = null;
     return this.adapter.updateExecutionIntentStatus(intentId, status, metadata);
   }
 
@@ -4162,7 +4253,11 @@ export class PersistentSecurityStore {
       allowOperatorRecoveryWithoutLease?: boolean;
     }
   ): Promise<{ ok: true; record: DurableTradingStateRecord } | { ok: false; reason: string }> {
-    return this.adapter.saveDurableTradingState(state, options);
+    const res = await this.adapter.saveDurableTradingState(state, options);
+    if (res.ok && this.adapter.kind === 'firestore' && this.cachedHealth?.status.available) {
+      this.cachedHealth.fetchedAt = Date.now();
+    }
+    return res;
   }
 
   async appendOperatorAuditLog(entry: OperatorAuditLogRecord): Promise<void> {
@@ -4207,6 +4302,7 @@ export class PersistentSecurityStore {
     reason?: string;
     intent?: ExecutionIntentRecord | null;
   }> {
+    this.cachedRecentIntents = null;
     return this.adapter.resolveExecutionIntentTransactionally({
       ...params,
       nowMs: params.nowMs ?? Date.now(),

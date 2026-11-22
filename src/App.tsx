@@ -616,10 +616,11 @@ function TerminalAuthGate() {
   const [setupStatus, setSetupStatus] = useState<SetupStatusPayload | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
 
-  const loadGateState = async () => {
+  const loadGateState = async (forceCheck: boolean = false) => {
     try {
+      const statusUrl = forceCheck ? '/api/setup/status?force=1' : '/api/setup/status';
       const [setupRes, sessionRes] = await Promise.all([
-        apiFetch('/api/setup/status', { headers: { Accept: 'application/json' } }),
+        apiFetch(statusUrl, { headers: { Accept: 'application/json' } }),
         apiFetch('/api/auth/session', { headers: { Accept: 'application/json' } }),
       ]);
       if (setupRes.ok) {
@@ -703,7 +704,7 @@ function TerminalAuthGate() {
       setupStatus.terminalLockedFailClosed ||
       !setupStatus.productionStorageReady)
   ) {
-    return <FailClosedStorageScreen setupStatus={setupStatus} onRetryCheck={loadGateState} />;
+    return <FailClosedStorageScreen setupStatus={setupStatus} onRetryCheck={() => loadGateState(true)} />;
   }
 
   if (setupStatus?.needsSetup && !authenticated && !isDevPreview) {
