@@ -26,6 +26,7 @@ interface HeaderProps {
   onToggleGlobalPause?: (paused: boolean) => void;
   onPanicStop: () => void;
   onResumeEmergency: () => void;
+  onAuthorizeRevision?: () => Promise<boolean> | void;
   portfolios: PortfolioAccount[];
   positions: Position[];
   symbols: Record<string, SymbolMarket>;
@@ -49,6 +50,7 @@ export const Header: React.FC<HeaderProps> = ({
   lastAuthError = null,
   onToggleGlobalPause,
   onResumeEmergency,
+  onAuthorizeRevision,
   portfolios,
   positions,
   symbols,
@@ -322,66 +324,62 @@ export const Header: React.FC<HeaderProps> = ({
           </div>
         </div>
 
-        {/* RIGHT ZONE: Execution Mode Status, One-Click Resume/Pause Auto, Live Connection & Share */}
+        {/* RIGHT ZONE: Clean Execution Mode Indicator, Live Connection & Share */}
         <div className={`pl-3 pr-3 h-full flex items-center gap-2 shrink-0 border-l ${borderClass}`}>
           {emergencyStop ? (
             <button
               type="button"
               onClick={onResumeEmergency}
-              title="Emergency stop is active. Click to unlock manual trading (AUTO remains disabled)."
-              className="h-7 px-2.5 rounded-md bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-bold flex items-center gap-1 whitespace-nowrap shrink-0 transition"
+              title="Emergency stop is active. Click to resume trading."
+              className="h-7 px-2.5 rounded-md bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-bold flex items-center gap-1 whitespace-nowrap shrink-0 transition cursor-pointer"
             >
               <ShieldAlert className="w-3.5 h-3.5" />
-              <span>Unlock Manual</span>
+              <span>Resume Trading</span>
+            </button>
+          ) : workerLeaseDenialReason?.includes('REVISION_NOT_AUTHORIZED') && onAuthorizeRevision ? (
+            <button
+              type="button"
+              onClick={() => void onAuthorizeRevision()}
+              title={workerLeaseDenialReason}
+              className="h-7 px-2.5 rounded-md bg-amber-600 hover:bg-amber-500 text-white text-[11px] font-bold flex items-center gap-1 whitespace-nowrap shrink-0 transition cursor-pointer"
+            >
+              <Zap className="w-3 h-3" />
+              <span>Authorize Live Revision</span>
             </button>
           ) : (
             <div className="hidden md:flex items-center gap-1.5 shrink-0">
-              <span
-                title={autoTooltipText}
-                className={`text-[11px] font-medium whitespace-nowrap ${textMuted}`}
-              >
-                <span className={isLight ? 'text-emerald-700 font-semibold' : 'text-emerald-400 font-semibold'}>
-                  MANUAL
-                </span>
-                <span className="mx-1 opacity-50">·</span>
-                <span
-                  className={
-                    autoArmedConfirmed
-                      ? isLight
-                        ? 'text-emerald-700 font-semibold'
-                        : 'text-emerald-400 font-semibold'
-                      : isLight
-                      ? 'text-amber-700 font-semibold'
-                      : 'text-amber-400 font-semibold'
-                  }
-                >
-                  AUTO: {autoStatusText}
-                </span>
-              </span>
-              {globalPaused && onToggleGlobalPause ? (
+              {autoCount > 0 && globalPaused && onToggleGlobalPause ? (
                 <button
                   type="button"
                   onClick={() => onToggleGlobalPause(false)}
-                  title="Resume Global Autonomous Execution"
-                  className="h-7 px-2.5 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition"
+                  title="Activate AUTO engine for instruments switched to AUTO"
+                  className="h-7 px-2.5 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition cursor-pointer"
                 >
                   <Zap className="w-3 h-3" />
-                  <span>Resume Auto</span>
+                  <span>Activate Auto ({autoCount})</span>
                 </button>
-              ) : !globalPaused && onToggleGlobalPause && autoCount > 0 ? (
-                <button
-                  type="button"
-                  onClick={() => onToggleGlobalPause(true)}
-                  title="Pause Global Autonomous Execution"
-                  className={`h-7 px-2 rounded-md border text-[11px] font-medium whitespace-nowrap shrink-0 transition ${
-                    isLight
-                      ? 'border-gray-300 text-gray-700 hover:bg-gray-100'
-                      : 'border-[#2d3440] text-gray-300 hover:bg-white/10'
+              ) : (
+                <span
+                  title={autoTooltipText}
+                  className={`text-[11px] font-semibold whitespace-nowrap ${
+                    autoArmedConfirmed
+                      ? isLight
+                        ? 'text-emerald-700'
+                        : 'text-emerald-400'
+                      : autoCount > 0
+                      ? isLight
+                        ? 'text-amber-700'
+                        : 'text-amber-400'
+                      : textMuted
                   }`}
                 >
-                  Pause Auto
-                </button>
-              ) : null}
+                  {autoArmedConfirmed
+                    ? `AUTO Active (${autoCount})`
+                    : autoCount > 0
+                    ? `AUTO · ${autoStatusText}`
+                    : 'MANUAL'}
+                </span>
+              )}
             </div>
           )}
 

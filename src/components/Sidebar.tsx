@@ -157,7 +157,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             }`}
           >
             <ShieldAlert className="w-[17px] h-[17px] shrink-0" />
-            <span>Stop</span>
+            <span>Emergency Stop</span>
           </button>
         ) : (
           <button
@@ -166,11 +166,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
               onResumeEmergency();
               if (onCloseMobile) onCloseMobile();
             }}
-            title="Unlock manual trading (keeps AUTO disabled)"
+            title="Resume trading and clear emergency stop"
             className="w-full h-9 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[12px] font-semibold flex items-center gap-2 transition-colors whitespace-nowrap"
           >
             <Shield className="w-4 h-4 shrink-0" />
-            <span>Unlock Manual</span>
+            <span>Resume Trading</span>
           </button>
         )}
 

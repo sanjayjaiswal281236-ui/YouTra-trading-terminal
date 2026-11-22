@@ -658,7 +658,7 @@ export class RealFirestoreAdapter implements BackingStoreAdapter {
     try {
       await Promise.race([
         this.db.collection(VAULT_COLLECTION).doc(VAULT_DOC_ID).get(),
-        new Promise((_, reject) => setTimeout(() => reject(new Error('Firestore probe timeout')), 3500)),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('Firestore probe timeout')), 8000)),
       ]);
       return {
         available: true,
@@ -3158,6 +3158,11 @@ export class PersistentSecurityStore {
   } | null = null;
   private cachedHealth: { status: FirestoreHealthStatus; fetchedAt: number } | null = null;
   private cachedRuntimeIdentity: { identity: CloudRuntimeIdentity; fetchedAt: number } | null = null;
+  private cachedVaultDoc: {
+    result: { ok: true; exists: boolean; data: TerminalVaultData };
+    fetchedAt: number;
+  } | null = null;
+  private cachedSessions: Map<string, { session: AuthSessionRecord; fetchedAt: number }> = new Map();
 
   constructor(options: PersistentSecurityStoreOptions = {}) {
     this.adapter = options.adapter || new RealFirestoreAdapter();
@@ -3167,6 +3172,8 @@ export class PersistentSecurityStore {
   setAdapterForTest(adapter: BackingStoreAdapter): void {
     (this as any).adapter = adapter;
     this.cachedHealth = null;
+    this.cachedVaultDoc = null;
+    this.cachedSessions.clear();
   }
 
   getAdapter(): BackingStoreAdapter {
@@ -3531,8 +3538,17 @@ export class PersistentSecurityStore {
 
   async getFirestoreHealth(forceProbe: boolean = false): Promise<FirestoreHealthStatus> {
     const targetAdapter = this.adapter;
-    if (!forceProbe && this.cachedHealth && Date.now() - this.cachedHealth.fetchedAt < 15_000) {
-      return this.cachedHealth.status;
+    const now = Date.now();
+    if (!forceProbe && this.cachedHealth) {
+      const ttlMs =
+        targetAdapter.kind === 'firestore'
+          ? this.cachedHealth.status.available
+            ? 300_000 // 5-minute cache when healthy to preserve Firestore daily quota
+            : 10_000 // 10-second fast retry when unhealthy
+          : 15_000;
+      if (now - this.cachedHealth.fetchedAt < ttlMs) {
+        return this.cachedHealth.status;
+      }
     }
     const status = await targetAdapter.getHealth();
     if (this.adapter === targetAdapter) {
@@ -3560,12 +3576,32 @@ export class PersistentSecurityStore {
   async readVault(): Promise<
     { ok: true; exists: boolean; data: TerminalVaultData } | { ok: false; errorCode: string; message: string }
   > {
-    return this.adapter.getVaultDoc();
+    const targetAdapter = this.adapter;
+    if (
+      targetAdapter.kind === 'firestore' &&
+      this.cachedVaultDoc &&
+      Date.now() - this.cachedVaultDoc.fetchedAt < 60_000
+    ) {
+      return this.cachedVaultDoc.result;
+    }
+    const res = await targetAdapter.getVaultDoc();
+    if (res.ok && targetAdapter.kind === 'firestore' && this.adapter === targetAdapter) {
+      this.cachedVaultDoc = { result: res, fetchedAt: Date.now() };
+      if (this.cachedHealth?.status.available) {
+        this.cachedHealth.fetchedAt = Date.now();
+      }
+    }
+    return res;
   }
 
   async writeVaultPatch(patch: Partial<TerminalVaultData>): Promise<void> {
     await this.adapter.mergeVaultDoc(patch);
-    this.cachedHealth = null;
+    this.cachedVaultDoc = null;
+    if (this.adapter.kind === 'firestore' && this.cachedHealth?.status.available) {
+      this.cachedHealth.fetchedAt = Date.now();
+    } else {
+      this.cachedHealth = null;
+    }
   }
 
   async encryptBrokerCreds(creds: {
@@ -3886,6 +3922,9 @@ export class PersistentSecurityStore {
 
   async createSession(record: AuthSessionRecord): Promise<void> {
     await this.adapter.setSessionDoc(record.tokenHash, record);
+    if (this.adapter.kind === 'firestore') {
+      this.cachedSessions.set(record.tokenHash, { session: record, fetchedAt: Date.now() });
+    }
   }
 
   async validateSession(
@@ -3894,22 +3933,53 @@ export class PersistentSecurityStore {
     | { valid: true; session: AuthSessionRecord }
     | { valid: false; reason: 'INVALID_SESSION' | 'SESSION_REVOKED' | 'SESSION_EXPIRED' | 'STORE_UNAVAILABLE' }
   > {
+    const now = Date.now();
+    const isFirestore = this.adapter.kind === 'firestore';
+    if (isFirestore) {
+      const cached = this.cachedSessions.get(tokenHash);
+      if (cached && now - cached.fetchedAt < 60_000) {
+        const rec = cached.session;
+        if (rec.status === 'revoked' || rec.revokedAtMs) {
+          this.cachedSessions.delete(tokenHash);
+          return { valid: false, reason: 'SESSION_REVOKED' };
+        }
+        if (rec.status === 'expired' || now >= rec.expiresAtMs) {
+          this.cachedSessions.delete(tokenHash);
+          await this.adapter.updateSessionDoc(tokenHash, { status: 'expired' }).catch(() => {});
+          return { valid: false, reason: 'SESSION_EXPIRED' };
+        }
+        return { valid: true, session: rec };
+      }
+    }
+
     try {
       const rec = await this.adapter.getSessionDoc(tokenHash);
-      if (!rec) return { valid: false, reason: 'INVALID_SESSION' };
+      if (!rec) {
+        this.cachedSessions.delete(tokenHash);
+        return { valid: false, reason: 'INVALID_SESSION' };
+      }
       if (rec.status === 'revoked' || rec.revokedAtMs) {
+        this.cachedSessions.delete(tokenHash);
         return { valid: false, reason: 'SESSION_REVOKED' };
       }
-      const now = Date.now();
       if (rec.status === 'expired' || now >= rec.expiresAtMs) {
+        this.cachedSessions.delete(tokenHash);
         if (rec.status !== 'expired') {
           await this.adapter.updateSessionDoc(tokenHash, { status: 'expired' }).catch(() => {});
         }
         return { valid: false, reason: 'SESSION_EXPIRED' };
       }
-      if (now - rec.lastSeenAtMs > 60_000) {
+      const lastSeenIntervalMs = isFirestore ? 15 * 60_000 : 60_000;
+      if (now - rec.lastSeenAtMs > lastSeenIntervalMs) {
         rec.lastSeenAtMs = now;
         await this.adapter.updateSessionDoc(tokenHash, { lastSeenAtMs: now }).catch(() => {});
+      }
+      if (isFirestore) {
+        this.cachedSessions.set(tokenHash, { session: rec, fetchedAt: now });
+        if (this.cachedSessions.size > 100) {
+          const oldestKey = this.cachedSessions.keys().next().value;
+          if (oldestKey) this.cachedSessions.delete(oldestKey);
+        }
       }
       return { valid: true, session: rec };
     } catch {
@@ -3918,6 +3988,7 @@ export class PersistentSecurityStore {
   }
 
   async revokeSessionByTokenHash(tokenHash: string): Promise<boolean> {
+    this.cachedSessions.delete(tokenHash);
     const now = Date.now();
     const existing = await this.adapter.getSessionDoc(tokenHash);
     if (!existing) {
@@ -3953,12 +4024,16 @@ export class PersistentSecurityStore {
     let count = 0;
     for (const s of active) {
       if (revokeAll || (targetSessionId && s.sessionId === targetSessionId)) {
+        this.cachedSessions.delete(s.tokenHash);
         await this.adapter.updateSessionDoc(s.tokenHash, {
           status: 'revoked',
           revokedAtMs: now,
         });
         count += 1;
       }
+    }
+    if (revokeAll) {
+      this.cachedSessions.clear();
     }
     return count;
   }

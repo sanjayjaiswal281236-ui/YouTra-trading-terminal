@@ -274,7 +274,7 @@ accounts:
             </pre>
           )}
           {selectedFile === 'bot' && (
-            <pre className="text-slate-300 leading-relaxed">
+            <pre className="text-gray-800 dark:text-slate-300 leading-relaxed">
 {`# LIVE Capital.com Endpoint Configuration in capital_renko_bot.py:
 LIVE_REST = "https://api-capital.backend-capital.com/api/v1"
 STREAM_WS = "wss://api-streaming-capital.backend-capital.com/connect"

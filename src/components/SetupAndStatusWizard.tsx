@@ -271,15 +271,63 @@ export const FailClosedStorageScreen: React.FC<FailClosedStorageScreenProps> = (
       </div>
     );
   } else if (!fsOk) {
-    nextStepTitle = 'Current Step: Grant Firestore Database Access';
-    nextStepInstruction = (
-      <p className="text-gray-700 dark:text-slate-200 leading-relaxed">
-        In Google Cloud Console → <strong className="text-gray-900 dark:text-white">IAM &amp; Admin → IAM</strong> for Firebase project{' '}
-        <code className="text-blue-700 dark:text-cyan-300">{firebaseProject}</code>, click <strong className="text-gray-900 dark:text-white">Grant Access</strong>,
-        paste <code className="text-blue-700 dark:text-cyan-300">{runtimeSa}</code>, and assign the{' '}
-        <strong className="text-gray-900 dark:text-white">Cloud Datastore User</strong> role.
-      </p>
-    );
+    const fsErrCode = setupStatus?.firestoreErrorCode || '';
+    const fsDbId = setupStatus?.firestoreDatabaseId || '(default)';
+    if (fsErrCode === 'QUOTA_EXCEEDED') {
+      const upgradeUrl = `https://console.firebase.google.com/project/${encodeURIComponent(firebaseProject)}/firestore/databases/${encodeURIComponent(fsDbId)}/data?openUpgradeDialog=true`;
+      nextStepTitle = 'Current Step: Firestore Daily Free-Tier Quota Reached';
+      nextStepInstruction = (
+        <div className="space-y-2 text-gray-700 dark:text-slate-200 leading-relaxed">
+          <p>
+            Your Firebase project <code className="text-blue-700 dark:text-cyan-300">{firebaseProject}</code> has
+            reached its daily free-tier Firestore read/write limit (not an IAM permission issue). Your{' '}
+            <code className="text-blue-700 dark:text-cyan-300">{runtimeSa}</code> permissions are fine.
+          </p>
+          <p>
+            Free-tier quota resets automatically each day (midnight Pacific Time). For uninterrupted 24/7 AUTO trading,
+            upgrade the project to Firebase Blaze (pay-as-you-go) in the{' '}
+            <a
+              href={upgradeUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="text-blue-700 dark:text-cyan-300 underline font-semibold"
+            >
+              Firebase Console Firestore Database
+            </a>
+            , then click <strong className="text-gray-900 dark:text-white">Re-Check Readiness</strong>.
+          </p>
+        </div>
+      );
+    } else if (fsErrCode === 'PERMISSION_DENIED' || fsErrCode === 'UNAUTHENTICATED') {
+      nextStepTitle = 'Current Step: Grant Firestore Database Access';
+      nextStepInstruction = (
+        <p className="text-gray-700 dark:text-slate-200 leading-relaxed">
+          In Google Cloud Console → <strong className="text-gray-900 dark:text-white">IAM &amp; Admin → IAM</strong> for Firebase project{' '}
+          <code className="text-blue-700 dark:text-cyan-300">{firebaseProject}</code>, click <strong className="text-gray-900 dark:text-white">Grant Access</strong>,
+          paste <code className="text-blue-700 dark:text-cyan-300">{runtimeSa}</code>, and assign the{' '}
+          <strong className="text-gray-900 dark:text-white">Cloud Datastore User</strong> role.
+        </p>
+      );
+    } else if (fsErrCode === 'DATABASE_NOT_FOUND') {
+      nextStepTitle = 'Current Step: Verify Firestore Database ID';
+      nextStepInstruction = (
+        <p className="text-gray-700 dark:text-slate-200 leading-relaxed">
+          Firestore database <code className="text-blue-700 dark:text-cyan-300">{fsDbId}</code> was not found in project{' '}
+          <code className="text-blue-700 dark:text-cyan-300">{firebaseProject}</code>. Confirm the database exists in
+          Firebase Console, then click <strong className="text-gray-900 dark:text-white">Re-Check Readiness</strong>.
+        </p>
+      );
+    } else {
+      nextStepTitle = 'Current Step: Waiting for Firestore Connection';
+      nextStepInstruction = (
+        <p className="text-gray-700 dark:text-slate-200 leading-relaxed">
+          Firestore returned a temporary connectivity error (
+          <code className="text-amber-700 dark:text-amber-300">{fsErrCode || 'FIRESTORE_UNAVAILABLE'}</code>:{' '}
+          {setupStatus?.firestoreErrorMessage || 'Unable to reach persistent Firestore storage right now.'}). Wait a few
+          seconds and click <strong className="text-gray-900 dark:text-white">Re-Check Readiness</strong>.
+        </p>
+      );
+    }
   }
 
   return (
@@ -1077,14 +1125,14 @@ export const ConnectionStatusDashboard: React.FC<ConnectionStatusDashboardProps>
   }
 
   return (
-    <div className="bg-[#0b101b] border border-slate-800/90 rounded-2xl p-5 sm:p-6 shadow-xl space-y-5">
+    <div className="bg-white dark:bg-[#0b0d11] border border-gray-200 dark:border-[#1f242d] rounded-2xl p-5 sm:p-6 shadow-sm dark:shadow-xl space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h2 className="text-base font-bold text-white flex items-center gap-2">
-            <ShieldCheck className="w-5 h-5 text-emerald-400" />
+          <h2 className="text-base font-bold text-gray-900 dark:text-white flex items-center gap-2">
+            <ShieldCheck className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
             <span>Connection &amp; Security Overview</span>
           </h2>
-          <p className="text-xs text-slate-400 mt-1">
+          <p className="text-xs text-gray-500 dark:text-slate-400 mt-1">
             Plain-English health check for your Capital.com login, server protection, and automatic 60-minute session
             lock.
           </p>
@@ -1093,7 +1141,7 @@ export const ConnectionStatusDashboard: React.FC<ConnectionStatusDashboardProps>
           <button
             type="button"
             onClick={() => setShowCredForm(!showCredForm)}
-            className="px-3.5 py-2 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-300 text-xs font-bold transition"
+            className="px-3.5 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-600/20 dark:hover:bg-emerald-600/30 border border-emerald-300 dark:border-emerald-500/40 text-emerald-700 dark:text-emerald-300 text-xs font-bold transition"
           >
             {credsComplete ? 'Update Capital.com Login' : 'Connect Capital.com'}
           </button>
@@ -1101,7 +1149,7 @@ export const ConnectionStatusDashboard: React.FC<ConnectionStatusDashboardProps>
             type="button"
             onClick={handleRetestBroker}
             disabled={retestingBroker || !credsComplete}
-            className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-200 text-xs font-semibold flex items-center gap-1.5 transition"
+            className="px-3.5 py-2 rounded-xl bg-gray-100 hover:bg-gray-200 dark:bg-slate-800 dark:hover:bg-slate-700 disabled:opacity-50 text-gray-800 dark:text-slate-200 text-xs font-semibold flex items-center gap-1.5 transition"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${retestingBroker ? 'animate-spin' : ''}`} />
             <span>Test Connection</span>
@@ -1114,21 +1162,21 @@ export const ConnectionStatusDashboard: React.FC<ConnectionStatusDashboardProps>
         {indicators.map(item => (
           <div
             key={item.label}
-            className="rounded-xl bg-[#070b14] border border-slate-800 p-3.5 flex items-start justify-between gap-3"
+            className="rounded-xl bg-gray-50 dark:bg-[#050608] border border-gray-200 dark:border-[#1f242d] p-3.5 flex items-start justify-between gap-3"
           >
             <div className="space-y-1 min-w-0">
-              <div className="text-[11px] text-slate-400 flex items-center gap-1.5">
-                <span className={item.ok ? 'text-emerald-400' : 'text-amber-400'}>{item.icon}</span>
+              <div className="text-[11px] text-gray-500 dark:text-slate-400 flex items-center gap-1.5">
+                <span className={item.ok ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}>{item.icon}</span>
                 <span className="truncate">{item.label}</span>
               </div>
-              <div className={`text-xs font-bold truncate ${item.ok ? 'text-white' : 'text-amber-300'}`}>
+              <div className={`text-xs font-bold truncate ${item.ok ? 'text-gray-900 dark:text-white' : 'text-amber-700 dark:text-amber-300'}`}>
                 {item.value}
               </div>
             </div>
             {item.ok ? (
-              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
             ) : (
-              <AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+              <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
             )}
           </div>
         ))}
@@ -1136,16 +1184,16 @@ export const ConnectionStatusDashboard: React.FC<ConnectionStatusDashboardProps>
 
       {/* Single Clear Next Action Banner */}
       {nextActionAction && (
-        <div className="rounded-xl bg-amber-500/10 border border-amber-500/35 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="text-xs text-amber-100 leading-relaxed">
-            <strong className="text-amber-300 block mb-0.5">Recommended Next Step</strong>
+        <div className="rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-300 dark:border-amber-500/35 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="text-xs text-amber-900 dark:text-amber-100 leading-relaxed">
+            <strong className="text-amber-800 dark:text-amber-300 block mb-0.5">Recommended Next Step</strong>
             {nextActionTitle}
           </div>
           <button
             type="button"
             onClick={nextActionAction}
             disabled={retestingBroker}
-            className="px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-xs shrink-0 transition"
+            className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 dark:bg-amber-400 dark:hover:bg-amber-300 text-white dark:text-slate-950 font-extrabold text-xs shrink-0 transition"
           >
             {nextActionButtonLabel}
           </button>
@@ -1156,14 +1204,14 @@ export const ConnectionStatusDashboard: React.FC<ConnectionStatusDashboardProps>
         <div
           className={`rounded-xl px-3.5 py-2.5 text-xs flex items-start gap-2 border ${
             feedback.type === 'success'
-              ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-200'
-              : 'bg-rose-500/10 border-rose-500/40 text-rose-200'
+              ? 'bg-emerald-50 dark:bg-emerald-500/10 border-emerald-300 dark:border-emerald-500/40 text-emerald-800 dark:text-emerald-200'
+              : 'bg-rose-50 dark:bg-rose-500/10 border-rose-300 dark:border-rose-500/40 text-rose-800 dark:text-rose-200'
           }`}
         >
           {feedback.type === 'success' ? (
-            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
           ) : (
-            <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+            <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
           )}
           <span>{feedback.message}</span>
         </div>
@@ -1173,14 +1221,14 @@ export const ConnectionStatusDashboard: React.FC<ConnectionStatusDashboardProps>
       {showCredForm && (
         <form
           onSubmit={handleSaveBrokerCreds}
-          className="rounded-xl bg-[#070b14] border border-emerald-500/30 p-4 space-y-3.5"
+          className="rounded-xl bg-gray-50 dark:bg-[#050608] border border-emerald-300 dark:border-emerald-500/30 p-4 space-y-3.5"
         >
           <div className="flex items-center justify-between">
-            <h3 className="text-xs font-bold text-white">Connect or Update Capital.com Account</h3>
+            <h3 className="text-xs font-bold text-gray-900 dark:text-white">Connect or Update Capital.com Account</h3>
             <button
               type="button"
               onClick={() => setShowCredForm(false)}
-              className="text-xs text-slate-400 hover:text-white"
+              className="text-xs text-gray-500 hover:text-gray-900 dark:text-slate-400 dark:hover:text-white"
             >
               Close
             </button>
@@ -1188,7 +1236,7 @@ export const ConnectionStatusDashboard: React.FC<ConnectionStatusDashboardProps>
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
             <div>
-              <label htmlFor="dash-cap-id" className="block text-[11px] font-semibold text-slate-300 mb-1">
+              <label htmlFor="dash-cap-id" className="block text-[11px] font-semibold text-gray-700 dark:text-slate-300 mb-1">
                 Capital.com Email or Login ID
               </label>
               <input
@@ -1198,12 +1246,12 @@ export const ConnectionStatusDashboard: React.FC<ConnectionStatusDashboardProps>
                 value={identifier}
                 onChange={e => setIdentifier(e.target.value)}
                 placeholder="you@example.com"
-                className="w-full rounded-lg bg-[#050811] border border-slate-700 focus:border-emerald-400 focus:outline-none px-3 py-2 text-xs text-white"
+                className="w-full rounded-lg bg-white dark:bg-[#12161f] border border-gray-300 dark:border-[#2a3140] focus:border-emerald-500 dark:focus:border-emerald-400 focus:outline-none px-3 py-2 text-xs text-gray-900 dark:text-white"
               />
             </div>
 
             <div>
-              <label htmlFor="dash-cap-pw" className="block text-[11px] font-semibold text-slate-300 mb-1">
+              <label htmlFor="dash-cap-pw" className="block text-[11px] font-semibold text-gray-700 dark:text-slate-300 mb-1">
                 Capital.com Password
               </label>
               <div className="relative">
@@ -1214,13 +1262,13 @@ export const ConnectionStatusDashboard: React.FC<ConnectionStatusDashboardProps>
                   value={password}
                   onChange={e => setPassword(e.target.value)}
                   placeholder="Account password"
-                  className="w-full rounded-lg bg-[#050811] border border-slate-700 focus:border-emerald-400 focus:outline-none px-3 py-2 pr-8 text-xs text-white"
+                  className="w-full rounded-lg bg-white dark:bg-[#12161f] border border-gray-300 dark:border-[#2a3140] focus:border-emerald-500 dark:focus:border-emerald-400 focus:outline-none px-3 py-2 pr-8 text-xs text-gray-900 dark:text-white"
                 />
                 <button
                   type="button"
                   onClick={() => setShowPassword(!showPassword)}
                   aria-label={showPassword ? 'Hide password' : 'Show password'}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-700 dark:text-slate-400 dark:hover:text-white"
                 >
                   {showPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                 </button>
@@ -1228,7 +1276,7 @@ export const ConnectionStatusDashboard: React.FC<ConnectionStatusDashboardProps>
             </div>
 
             <div>
-              <label htmlFor="dash-cap-key" className="block text-[11px] font-semibold text-slate-300 mb-1">
+              <label htmlFor="dash-cap-key" className="block text-[11px] font-semibold text-gray-700 dark:text-slate-300 mb-1">
                 Capital.com API Key
               </label>
               <div className="relative">
@@ -1239,13 +1287,13 @@ export const ConnectionStatusDashboard: React.FC<ConnectionStatusDashboardProps>
                   value={apiKey}
                   onChange={e => setApiKey(e.target.value)}
                   placeholder="Paste API key"
-                  className="w-full rounded-lg bg-[#050811] border border-slate-700 focus:border-emerald-400 focus:outline-none px-3 py-2 pr-8 text-xs text-white"
+                  className="w-full rounded-lg bg-white dark:bg-[#12161f] border border-gray-300 dark:border-[#2a3140] focus:border-emerald-500 dark:focus:border-emerald-400 focus:outline-none px-3 py-2 pr-8 text-xs text-gray-900 dark:text-white"
                 />
                 <button
                   type="button"
                   onClick={() => setShowApiKey(!showApiKey)}
                   aria-label={showApiKey ? 'Hide API key' : 'Show API key'}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-700 dark:text-slate-400 dark:hover:text-white"
                 >
                   {showApiKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                 </button>
@@ -1259,14 +1307,14 @@ export const ConnectionStatusDashboard: React.FC<ConnectionStatusDashboardProps>
             <button
               type="button"
               onClick={() => setShowCredForm(false)}
-              className="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold"
+              className="px-3.5 py-2 rounded-lg bg-gray-200 hover:bg-gray-300 dark:bg-slate-800 dark:hover:bg-slate-700 text-gray-800 dark:text-slate-300 text-xs font-semibold"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={savingBroker}
-              className="px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 font-extrabold text-xs flex items-center gap-1.5"
+              className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 dark:bg-emerald-500 dark:hover:bg-emerald-400 disabled:opacity-50 text-white dark:text-slate-950 font-extrabold text-xs flex items-center gap-1.5"
             >
               {savingBroker && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
               <span>{savingBroker ? 'Verifying & Encrypting...' : 'Verify & Save on Server'}</span>
@@ -1277,15 +1325,15 @@ export const ConnectionStatusDashboard: React.FC<ConnectionStatusDashboardProps>
 
       {/* Optional Sub-Account Picker when user owns multiple Capital.com sub-accounts */}
       {accountsList.length > 1 && (
-        <div className="rounded-xl bg-[#070b14] border border-slate-800 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="text-xs text-slate-300">
-            <strong className="text-white block">Multiple Capital.com Sub-Accounts Found</strong>
-            <span className="text-slate-400">Choose which sub-account the terminal should monitor:</span>
+        <div className="rounded-xl bg-gray-50 dark:bg-[#050608] border border-gray-200 dark:border-[#1f242d] p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="text-xs text-gray-700 dark:text-slate-300">
+            <strong className="text-gray-900 dark:text-white block">Multiple Capital.com Sub-Accounts Found</strong>
+            <span className="text-gray-500 dark:text-slate-400">Choose which sub-account the terminal should monitor:</span>
           </div>
           <select
             value={selectedAccountId}
             onChange={e => handleSelectAccount(e.target.value)}
-            className="rounded-lg bg-[#050811] border border-emerald-500/40 px-3 py-2 text-xs text-emerald-300 font-semibold"
+            className="rounded-lg bg-white dark:bg-[#12161f] border border-emerald-400 dark:border-emerald-500/40 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-300 font-semibold"
           >
             {accountsList.map(a => (
               <option key={a.accountId} value={a.accountId}>
@@ -1298,52 +1346,52 @@ export const ConnectionStatusDashboard: React.FC<ConnectionStatusDashboardProps>
 
       {/* Hosting Environment & Permanent Cloud Save Guidance + Change Unlock Password */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 pt-1">
-        <div className="rounded-xl bg-[#070b14] border border-slate-800 p-4 space-y-2">
+        <div className="rounded-xl bg-gray-50 dark:bg-[#050608] border border-gray-200 dark:border-[#1f242d] p-4 space-y-2">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-bold text-white flex items-center gap-1.5">
-              <Cloud className="w-4 h-4 text-cyan-400" />
+            <span className="text-xs font-bold text-gray-900 dark:text-white flex items-center gap-1.5">
+              <Cloud className="w-4 h-4 text-blue-600 dark:text-cyan-400" />
               <span>Where Your App Runs: {describeHostingStage(stage)}</span>
             </span>
-            <span className="text-[11px] font-semibold text-slate-400">
+            <span className="text-[11px] font-semibold text-gray-500 dark:text-slate-400">
               {setupStatus?.instrumentSummary.allManual
                 ? 'All 5 instruments MANUAL'
                 : `${setupStatus?.instrumentSummary.manualCount ?? 5}/5 MANUAL`}
             </span>
           </div>
-          <p className="text-xs text-slate-400 leading-relaxed">
+          <p className="text-xs text-gray-600 dark:text-slate-400 leading-relaxed">
             {isProd ? (
               <>
-                You are using the <strong className="text-slate-200">Published Production App</strong>.{' '}
+                You are using the <strong className="text-gray-900 dark:text-slate-200">Published Production App</strong>.{' '}
                 {setupStatus?.hostingEnvironment.envVarsPersistedInHost
                   ? 'Your hosting settings are saved permanently across server restarts.'
                   : 'Your Capital.com login is encrypted on this server. To keep it saved automatically even after future Google Cloud updates or container restarts, open Google Cloud Run for this app and save your details under Edit & Deploy New Revision → Variables & Secrets.'}
               </>
             ) : (
               <>
-                You are currently viewing the <strong className="text-slate-200">Development Preview</strong>. Preview
+                You are currently viewing the <strong className="text-gray-900 dark:text-slate-200">Development Preview</strong>. Preview
                 settings stay separate from your published live app for safety. When you click{' '}
-                <strong className="text-slate-200">Publish / Share</strong> to open your permanent app link, complete the
+                <strong className="text-gray-900 dark:text-slate-200">Publish / Share</strong> to open your permanent app link, complete the
                 1-minute setup screen once on that live link.
               </>
             )}
           </p>
         </div>
 
-        <div className="rounded-xl bg-[#070b14] border border-slate-800 p-4 space-y-2.5">
+        <div className="rounded-xl bg-gray-50 dark:bg-[#050608] border border-gray-200 dark:border-[#1f242d] p-4 space-y-2.5">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-bold text-white flex items-center gap-1.5">
-              <Lock className="w-4 h-4 text-emerald-400" />
+            <span className="text-xs font-bold text-gray-900 dark:text-white flex items-center gap-1.5">
+              <Lock className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
               <span>Terminal Unlock Password</span>
             </span>
             <button
               type="button"
               onClick={() => setShowPasscodeForm(!showPasscodeForm)}
-              className="text-xs font-semibold text-cyan-300 hover:text-cyan-200"
+              className="text-xs font-semibold text-blue-700 hover:text-blue-800 dark:text-cyan-300 dark:hover:text-cyan-200"
             >
               {showPasscodeForm ? 'Hide' : 'Change Password'}
             </button>
           </div>
-          <p className="text-xs text-slate-400">
+          <p className="text-xs text-gray-600 dark:text-slate-400">
             Session protection is automatic (60-minute lock timeout). No manual security tokens are required.
           </p>
           {showPasscodeForm && (
@@ -1356,13 +1404,13 @@ export const ConnectionStatusDashboard: React.FC<ConnectionStatusDashboardProps>
                     value={newPasscode}
                     onChange={e => setNewPasscode(e.target.value)}
                     placeholder="New password (6+ chars)"
-                    className="w-full rounded-lg bg-[#050811] border border-slate-700 px-3 py-1.5 pr-8 text-xs text-white"
+                    className="w-full rounded-lg bg-white dark:bg-[#12161f] border border-gray-300 dark:border-[#2a3140] px-3 py-1.5 pr-8 text-xs text-gray-900 dark:text-white"
                   />
                   <button
                     type="button"
                     onClick={() => setShowNewPasscode(!showNewPasscode)}
                     aria-label={showNewPasscode ? 'Hide new password' : 'Show new password'}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-700 dark:text-slate-400 dark:hover:text-white"
                   >
                     {showNewPasscode ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                   </button>
@@ -1373,13 +1421,13 @@ export const ConnectionStatusDashboard: React.FC<ConnectionStatusDashboardProps>
                   value={confirmNewPasscode}
                   onChange={e => setConfirmNewPasscode(e.target.value)}
                   placeholder="Confirm new password"
-                  className="w-full rounded-lg bg-[#050811] border border-slate-700 px-3 py-1.5 text-xs text-white"
+                  className="w-full rounded-lg bg-white dark:bg-[#12161f] border border-gray-300 dark:border-[#2a3140] px-3 py-1.5 text-xs text-gray-900 dark:text-white"
                 />
               </div>
               <button
                 type="submit"
                 disabled={savingPasscode}
-                className="px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold"
+                className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 dark:bg-emerald-500 dark:hover:bg-emerald-400 text-white dark:text-slate-950 text-xs font-bold"
               >
                 {savingPasscode ? 'Updating...' : 'Save New Password'}
               </button>

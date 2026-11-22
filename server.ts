@@ -57,7 +57,7 @@ export function setStateFilePathForTest(filePath: string): void {
 }
 const DEFAULT_SESSION_TTL_MS = (() => {
   const parsed = Number(process.env.SESSION_TTL_MS);
-  return Number.isFinite(parsed) && parsed >= 60_000 ? parsed : 60 * 60 * 1000;
+  return Number.isFinite(parsed) && parsed >= 60_000 ? parsed : 12 * 60 * 60 * 1000;
 })();
 
 export const securityStore = new PersistentSecurityStore();
@@ -65,13 +65,16 @@ export const securityStore = new PersistentSecurityStore();
 // Distributed Singleton Worker Identity & Fencing Token State
 export const WORKER_ID = `worker-${process.env.K_REVISION || 'node'}-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
 export const WORKER_HOSTNAME = os.hostname();
-export const LEASE_DURATION_MS = 15_000; // 15-second distributed lease TTL
+export const LEASE_DURATION_MS = 90_000; // 90-second distributed lease TTL (renewed every ~55s for 11x lower Firestore quota usage)
+export const LEASE_RENEW_THRESHOLD_MS = 35_000; // Renew lease in Firestore once <= 35s remains
 export const LEASE_EXECUTION_SAFETY_BUFFER_MS = 3_000; // 3-second remaining lease buffer required for order dispatch
 export let isLeaderWorker = false;
 export let leaderFencingToken = 0;
 export let leaderLeaseExpiresAtMs = 0;
 export let currentKnownLeader = 'initializing';
 export let lastWorkerLeaseDenialReason: string | null = null;
+let lastLeaseAttemptAtMs = 0;
+let lastSafetyRecoveryAttemptAtMs = 0;
 export let inFlightMutatingRequests = 0;
 export let pendingFailedTelemetryDecrements = 0;
 export let lastTelemetryDecrementError: string | null = null;
@@ -1665,6 +1668,7 @@ interface LivePortfolio {
   accountId?: string;
   cst?: string;
   securityToken?: string;
+  sessionCreatedAtMs?: number;
   currency: string;
   balance: number;
   equity: number;
@@ -4749,7 +4753,17 @@ export async function hydrateSafetyControlState(): Promise<{
   };
 }
 
-async function persistRenkoCheckpointsToVault(): Promise<void> {
+let lastRenkoVaultPersistAtMs = 0;
+let renkoVaultPersistInFlight = false;
+const RENKO_VAULT_PERSIST_MIN_INTERVAL_MS = 15 * 60 * 1000; // Coalesce Renko checkpoint writes to max 1 per 15 min
+
+async function persistRenkoCheckpointsToVault(force: boolean = false): Promise<void> {
+  const now = Date.now();
+  if (!force && (renkoVaultPersistInFlight || now - lastRenkoVaultPersistAtMs < RENKO_VAULT_PERSIST_MIN_INTERVAL_MS)) {
+    return;
+  }
+  renkoVaultPersistInFlight = true;
+  lastRenkoVaultPersistAtMs = now;
   try {
     const compact: Record<string, any> = {};
     for (const ep of getActiveEpics()) {
@@ -4769,6 +4783,8 @@ async function persistRenkoCheckpointsToVault(): Promise<void> {
     await securityStore.writeVaultPatch({ renkoCheckpoints: compact });
   } catch {
     // Non-blocking best-effort Firestore checkpoint mirror
+  } finally {
+    renkoVaultPersistInFlight = false;
   }
 }
 
@@ -4924,10 +4940,14 @@ async function ensureCapitalSession(acct: LivePortfolio, forceRefresh = false): 
     lastAuthError = 'Missing Capital.com credentials';
     return false;
   }
-  if (!forceRefresh && acct.cst && acct.securityToken && authStatus === 'CONNECTED') {
+  const CAPITAL_PROACTIVE_REFRESH_AGE_MS = 4.5 * 60 * 60 * 1000; // Refresh before Capital.com's 6-hour hard token expiry
+  const sessionNeedsProactiveRefresh = Boolean(
+    acct.sessionCreatedAtMs && Date.now() - acct.sessionCreatedAtMs >= CAPITAL_PROACTIVE_REFRESH_AGE_MS
+  );
+  if (!forceRefresh && !sessionNeedsProactiveRefresh && acct.cst && acct.securityToken && authStatus === 'CONNECTED') {
     return true;
   }
-  if (!forceRefresh && acct.cst && acct.securityToken && authStatus === 'DISCONNECTED') {
+  if (!forceRefresh && !sessionNeedsProactiveRefresh && acct.cst && acct.securityToken && authStatus === 'DISCONNECTED') {
     authStatus = 'CONNECTED';
     return true;
   }
@@ -4981,6 +5001,7 @@ async function ensureCapitalSession(acct: LivePortfolio, forceRefresh = false): 
 
       acct.cst = cst;
       acct.securityToken = tok;
+      acct.sessionCreatedAtMs = Date.now();
 
       if (acct.accountId && body.currentAccountId !== acct.accountId) {
         await fetch(`${base}/session`, {
@@ -13515,6 +13536,12 @@ export function startTradingWorkerBackgroundLoops(): void {
     if (isShuttingDown || activeTestBrokerAdapter || !isTradingWorkerEnabled()) {
       return;
     }
+    const now = Date.now();
+    // Auto-recover if startup hit a transient Firestore outage (never overrides an explicit persisted emergencyStop=true)
+    if (emergencyStop && safetyPersistenceDegraded && now - lastSafetyRecoveryAttemptAtMs >= 30_000) {
+      lastSafetyRecoveryAttemptAtMs = now;
+      await hydrateSafetyControlState().catch(() => {});
+    }
     if (emergencyStop) {
       if (isLeaderWorker) {
         const tokenToRelease = leaderFencingToken;
@@ -13531,7 +13558,21 @@ export function startTradingWorkerBackgroundLoops(): void {
       const hydration = await ensureDurableStateReadyBeforeExecution();
       if (!hydration.ok) return;
     }
-    await maintainWorkerLease();
+    const leaseRemainingMs = leaderLeaseExpiresAtMs - now;
+    const isQuotaOrStoreBackoff = Boolean(
+      !isLeaderWorker &&
+        lastWorkerLeaseDenialReason &&
+        (lastWorkerLeaseDenialReason.includes('QUOTA_EXCEEDED') ||
+          lastWorkerLeaseDenialReason.includes('FIRESTORE_LEASE_ERROR_FAIL_CLOSED')) &&
+        now - lastLeaseAttemptAtMs < 30_000
+    );
+    const shouldRenewLease =
+      (!isLeaderWorker && !isQuotaOrStoreBackoff) ||
+      (isLeaderWorker && leaseRemainingMs <= LEASE_RENEW_THRESHOLD_MS);
+    if (shouldRenewLease) {
+      lastLeaseAttemptAtMs = now;
+      await maintainWorkerLease();
+    }
     await syncAllLiveMarkets();
   }, 5000);
 }
@@ -17872,6 +17913,9 @@ app.post('/api/bot/global-pause', async (req: Request, res: Response) => {
       globalPaused = false;
       botRunning = !emergencyStop;
       safetyPersistenceDegraded = false;
+      if (isTradingWorkerEnabled() && !activeTestBrokerAdapter && !isLeaderWorker) {
+        await maintainWorkerLease().catch(() => false);
+      }
       addLog('SUCCESS', 'System', 'ALL', '[GLOBAL EXECUTION RESUMED] Autonomous execution resumed for instruments configured in AUTO mode.');
       for (const ep of Object.keys(symbolsState) as SymbolEpic[]) {
         await reconcileWaveStateAndEvaluateConfirmedBricks(symbolsState[ep], false, true);
@@ -18162,6 +18206,9 @@ app.post('/api/bot/resume-emergency', async (req: Request, res: Response) => {
   safetyPersistenceDegraded = false;
   // Strictly preserve globalPaused and all 5 instruments' MANUAL setting (autoMode: false)
   botRunning = !emergencyStop && !globalPaused;
+  if (isTradingWorkerEnabled() && !activeTestBrokerAdapter && !isLeaderWorker) {
+    await maintainWorkerLease().catch(() => false);
+  }
   if (isTradingWorkerEnabled() || activeTestBrokerAdapter) {
     syncAllLiveMarkets();
   } else {
@@ -18196,7 +18243,85 @@ app.post('/api/bot/resume-emergency', async (req: Request, res: Response) => {
     globalPaused,
     running: !emergencyStop && !globalPaused,
     manualTradingEnabled: !emergencyStop && !isShuttingDown,
+    workerLeaseIsLeader: isLeaderWorker,
+    workerLeaseDenialReason: lastWorkerLeaseDenialReason,
   });
+});
+
+// Authenticated Operator Route: Authorize currently running Cloud Run revision so singleton worker lease activates seamlessly after deployment
+app.post('/api/bot/authorize-current-revision', async (req: Request, res: Response) => {
+  const authCtx = await authorizeManualOperatorRequest(req, res, {
+    endpoint: '/api/bot/authorize-current-revision',
+    action: 'AUTHORIZE_PRODUCTION_REVISION',
+    requiredPermission: 'emergency_release',
+    requireExplicitConfirmation: true,
+  });
+  if (!authCtx) return;
+
+  if (process.env.CANDIDATE_VERIFICATION_MODE === 'true') {
+    return res.status(403).json({
+      success: false,
+      error: 'Candidate verification revisions cannot be promoted to active production authority.',
+    });
+  }
+
+  const currentRevision = process.env.K_REVISION || 'local';
+  const nowMs = Date.now();
+  try {
+    const prevAuth = await securityStore.getDeploymentAuthority().catch(() => null);
+    const prevRevision = prevAuth?.authorizedProductionRevision || 'none';
+    const currentEpoch = Number(prevAuth?.activeFencingEpoch || 1);
+    const nextAuth = {
+      authorizedProductionRevision: currentRevision,
+      authorityState: 'ACTIVE' as const,
+      activeFencingEpoch: Number.isFinite(currentEpoch) && currentEpoch >= 1 ? currentEpoch : 1,
+      updatedAtMs: nowMs,
+      reason: `Authorized running revision ${currentRevision} (replaced ${prevRevision}) via terminal operator ${authCtx.operatorId}.`,
+    };
+    await securityStore.setDeploymentAuthority(nextAuth);
+
+    // Attempt immediate worker lease acquisition if worker is enabled and not halted
+    let leaseAcquired = isLeaderWorker;
+    if (isTradingWorkerEnabled() && !emergencyStop && !activeTestBrokerAdapter) {
+      leaseAcquired = await maintainWorkerLease().catch(() => false);
+    }
+
+    await recordManualOperatorAudit({
+      endpoint: '/api/bot/authorize-current-revision',
+      action: 'AUTHORIZE_PRODUCTION_REVISION',
+      operatorId: authCtx.operatorId,
+      sessionId: authCtx.sessionId,
+      outcome: 'EXECUTED',
+      details: {
+        previousRevision: prevRevision,
+        authorizedProductionRevision: currentRevision,
+        leaseAcquired,
+        workerLeaseDenialReason: lastWorkerLeaseDenialReason,
+      },
+      strict: false,
+    }).catch(() => {});
+
+    addLog(
+      'SUCCESS',
+      'Leader-Election',
+      'ALL',
+      `[REVISION_AUTHORIZED] Operator ${authCtx.operatorId} authorized running revision ${currentRevision} (replaced ${prevRevision}). Worker lease: ${leaseAcquired ? 'LEADER ACTIVE' : lastWorkerLeaseDenialReason || 'STANDBY'}.`
+    );
+
+    return res.json({
+      success: true,
+      authorizedRevision: currentRevision,
+      previousRevision: prevRevision,
+      workerLeaseIsLeader: isLeaderWorker,
+      workerLeaseDenialReason: lastWorkerLeaseDenialReason,
+    });
+  } catch (err: any) {
+    const errMsg = err?.message || String(err);
+    return res.status(503).json({
+      success: false,
+      error: `Failed to authorize revision ${currentRevision}: ${errMsg}`,
+    });
+  }
 });
 
 app.post('/api/bot/calculate-lot', (req: Request, res: Response) => {

@@ -218,6 +218,31 @@ function TerminalWorkspace({
     }
   };
 
+  const handleAuthorizeCurrentRevision = async (): Promise<boolean> => {
+    try {
+      const res = await apiFetch('/api/bot/authorize-current-revision', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ confirmed: true }),
+      });
+      if (res.ok) {
+        const data = await res.json().catch(() => ({}));
+        if (typeof data.workerLeaseIsLeader === 'boolean') {
+          setWorkerLeaseIsLeader(data.workerLeaseIsLeader);
+        }
+        setWorkerLeaseDenialReason(data.workerLeaseDenialReason ?? null);
+        await fetchBotStatus();
+        return true;
+      }
+      await fetchBotStatus();
+      return false;
+    } catch (err) {
+      console.warn(err);
+      await fetchBotStatus();
+      return false;
+    }
+  };
+
   const handleResumeEmergency = async () => {
     try {
       const res = await apiFetch('/api/bot/resume-emergency', {
@@ -234,8 +259,15 @@ function TerminalWorkspace({
         if (typeof data.running === 'boolean') {
           setRunning(data.running);
         }
+        if (typeof data.workerLeaseIsLeader === 'boolean') {
+          setWorkerLeaseIsLeader(data.workerLeaseIsLeader);
+        }
+        const denial = data.workerLeaseDenialReason ?? workerLeaseDenialReason;
+        if (typeof denial === 'string' && denial.includes('REVISION_NOT_AUTHORIZED')) {
+          await handleAuthorizeCurrentRevision();
+        }
       }
-      fetchBotStatus();
+      await fetchBotStatus();
     } catch (err) {
       console.warn(err);
     }
@@ -257,6 +289,58 @@ function TerminalWorkspace({
       }
     } catch (err) {
       console.warn(err);
+    }
+  };
+
+  // Unified conflict-free MANUAL <-> AUTO slider handler:
+  // Sliding to AUTO seamlessly clears Emergency Stop, authorizes running Cloud Run revision if mismatched,
+  // clears Global Pause, and switches the instrument to AUTO in one step.
+  // Sliding to MANUAL switches the instrument to MANUAL and clears Emergency Stop so manual orders execute immediately.
+  const handleSwitchExecutionMode = async (epic: SymbolEpic, targetAuto: boolean) => {
+    try {
+      if (targetAuto) {
+        if (emergencyStop) {
+          const res = await apiFetch('/api/bot/resume-emergency', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            body: JSON.stringify({ confirmed: true, reason: `Operator switched ${epic} to AUTO` }),
+          });
+          if (res.ok) {
+            setEmergencyStop(false);
+          }
+        }
+        if (workerLeaseDenialReason && workerLeaseDenialReason.includes('REVISION_NOT_AUTHORIZED')) {
+          await handleAuthorizeCurrentRevision();
+        }
+        if (globalPaused) {
+          const gpRes = await apiFetch('/api/bot/global-pause', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            body: JSON.stringify({ paused: false }),
+          });
+          if (gpRes.ok) {
+            setGlobalPaused(false);
+            setRunning(true);
+          }
+        }
+        await handleUpdateSymbolConfig(epic, { autoMode: true });
+      } else {
+        await handleUpdateSymbolConfig(epic, { autoMode: false });
+        if (emergencyStop) {
+          const res = await apiFetch('/api/bot/resume-emergency', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            body: JSON.stringify({ confirmed: true, reason: `Operator switched ${epic} to MANUAL` }),
+          });
+          if (res.ok) {
+            setEmergencyStop(false);
+          }
+        }
+      }
+      await fetchBotStatus();
+    } catch (err) {
+      console.warn(err);
+      await fetchBotStatus();
     }
   };
 
@@ -349,6 +433,7 @@ function TerminalWorkspace({
         onToggleGlobalPause={handleToggleGlobalPause}
         onPanicStop={handlePanicStop}
         onResumeEmergency={handleResumeEmergency}
+        onAuthorizeRevision={handleAuthorizeCurrentRevision}
         portfolios={portfolios}
         positions={positions}
         symbols={symbols}
@@ -398,6 +483,8 @@ function TerminalWorkspace({
             authStatus={authStatus}
             onToggleGlobalPause={handleToggleGlobalPause}
             onResumeEmergency={handleResumeEmergency}
+            onSwitchExecutionMode={handleSwitchExecutionMode}
+            onAuthorizeRevision={handleAuthorizeCurrentRevision}
             onSelectEpic={handleSelectEpic}
             onRefresh={fetchBotStatus}
             onUpdateSymbolConfig={handleUpdateSymbolConfig}
@@ -548,7 +635,7 @@ function TerminalAuthGate() {
     loadGateState();
     const unsubscribe = onApiUnauthorized(() => {
       setAuthenticated(false);
-      setAuthError('Your 60-minute session expired. Enter your unlock password to continue.');
+      setAuthError('Your terminal session expired. Enter your unlock password to continue.');
       refreshSetupStatus();
     });
     return unsubscribe;

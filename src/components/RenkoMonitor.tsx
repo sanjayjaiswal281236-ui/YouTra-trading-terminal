@@ -67,6 +67,8 @@ interface RenkoMonitorProps {
   authStatus?: 'CONNECTED' | 'REFRESHING' | 'EXPIRED' | 'DISCONNECTED';
   onToggleGlobalPause?: (paused: boolean) => Promise<void>;
   onResumeEmergency?: () => Promise<void> | void;
+  onSwitchExecutionMode?: (epic: SymbolEpic, targetAuto: boolean) => Promise<void>;
+  onAuthorizeRevision?: () => Promise<boolean> | void;
   onSelectEpic: (epic: SymbolEpic) => void;
   onRefresh: () => void;
   onUpdateSymbolConfig: (epic: SymbolEpic, config: Partial<SymbolStrategyConfig>) => Promise<void>;
@@ -160,6 +162,8 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
   workerLeaseDenialReason = null,
   onToggleGlobalPause,
   onResumeEmergency,
+  onSwitchExecutionMode,
+  onAuthorizeRevision,
   onSelectEpic,
   onRefresh,
   onUpdateSymbolConfig,
@@ -170,6 +174,20 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
   priceFlashes,
   confirmedBrickTracker,
 }) => {
+  const [switchingMode, setSwitchingMode] = useState<boolean>(false);
+  const handleSlideExecutionMode = async (targetAuto: boolean) => {
+    if (switchingMode) return;
+    setSwitchingMode(true);
+    try {
+      if (onSwitchExecutionMode) {
+        await onSwitchExecutionMode(activeSymbol.epic, targetAuto);
+      } else {
+        await onUpdateSymbolConfig(activeSymbol.epic, { autoMode: targetAuto });
+      }
+    } finally {
+      setSwitchingMode(false);
+    }
+  };
 
   const [chartFullscreen, setChartFullscreen] = useState<boolean>(false);
   const [chartDimension, setChartDimension] = useState<'3d' | '2d'>(() => {
@@ -1482,16 +1500,16 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
   const getStatusBadgeStyle = (status: ChartProtectionStatusText) => {
     switch (status) {
       case 'BROKER CONFIRMED':
-        return 'bg-emerald-950/90 text-emerald-300 border-l border-emerald-400/60';
+        return 'bg-emerald-50 dark:bg-emerald-950/90 text-emerald-700 dark:text-emerald-300 border-l border-emerald-200 dark:border-emerald-400/60';
       case 'MODIFICATION PENDING':
-        return 'bg-amber-400 text-slate-950 font-extrabold border-l border-amber-200';
+        return 'bg-amber-400 text-slate-950 font-extrabold border-l border-amber-300 dark:border-amber-200';
       case 'BROKER REJECTED':
-        return 'bg-rose-600 text-white font-extrabold border-l border-rose-300';
+        return 'bg-rose-600 text-white font-extrabold border-l border-rose-400 dark:border-rose-300';
       case 'PROTECTION NOT ACTIVE':
-        return 'bg-rose-950/95 text-rose-200 font-extrabold border-l border-rose-400';
+        return 'bg-rose-50 dark:bg-rose-950/95 text-rose-700 dark:text-rose-200 font-extrabold border-l border-rose-200 dark:border-rose-400';
       case 'CHART PREVIEW':
       default:
-        return 'bg-cyan-950/90 text-cyan-200 border-l border-cyan-400/60';
+        return 'bg-cyan-50 dark:bg-cyan-950/90 text-cyan-800 dark:text-cyan-200 border-l border-cyan-200 dark:border-cyan-400/60';
     }
   };
 
@@ -1616,8 +1634,8 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
       statusBadgeClass: getStatusBadgeStyle(entryStatusText),
       pillClass:
         isDragEntry && !draggingLevel.isValid
-          ? 'bg-amber-950/95 border-amber-400 text-amber-100'
-          : 'bg-[#070b14]/95 border-blue-400/90 text-blue-100',
+          ? 'bg-amber-50/95 dark:bg-amber-950/95 border-amber-500 dark:border-amber-400 text-amber-800 dark:text-amber-100'
+          : 'bg-white/95 dark:bg-[#070b14]/95 border-blue-500/90 dark:border-blue-400/90 text-blue-700 dark:text-blue-100',
       label: `${fmtPrice(entryPx, activeSymbol.tick)}`,
       price: entryPx,
       trueYPct: isDragEntry ? draggingLevel.yPct : priceToYPercent(entryPx),
@@ -1716,8 +1734,8 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
         statusBadgeClass: getStatusBadgeStyle(slStatusText),
         pillClass:
           isDragSl && !draggingLevel.isValid
-            ? 'bg-amber-950/95 border-amber-400 text-amber-100'
-            : 'bg-[#070b14]/95 border-rose-500/90 text-rose-200',
+            ? 'bg-amber-50/95 dark:bg-amber-950/95 border-amber-500 dark:border-amber-400 text-amber-800 dark:text-amber-100'
+            : 'bg-white/95 dark:bg-[#070b14]/95 border-rose-500/90 text-rose-700 dark:text-rose-200',
         label: `SL ${fmtPrice(slPx, activeSymbol.tick)}`,
         price: slPx,
         trueYPct: isDragSl ? draggingLevel.yPct : priceToYPercent(slPx),
@@ -1775,8 +1793,8 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
         statusBadgeClass: getStatusBadgeStyle(tpStatusText),
         pillClass:
           isDragTp && !draggingLevel.isValid
-            ? 'bg-amber-950/95 border-amber-400 text-amber-100'
-            : 'bg-[#070b14]/95 border-emerald-500/90 text-emerald-200',
+            ? 'bg-amber-50/95 dark:bg-amber-950/95 border-amber-500 dark:border-amber-400 text-amber-800 dark:text-amber-100'
+            : 'bg-white/95 dark:bg-[#070b14]/95 border-emerald-500/90 text-emerald-700 dark:text-emerald-200',
         label: `TP ${fmtPrice(tpPx, activeSymbol.tick)}`,
         price: tpPx,
         trueYPct: isDragTp ? draggingLevel.yPct : priceToYPercent(tpPx),
@@ -1831,8 +1849,8 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
         statusBadgeClass: getStatusBadgeStyle('CHART PREVIEW'),
         pillClass:
           isDragEntry && !draggingLevel.isValid
-            ? 'bg-amber-950/95 border-amber-400 text-amber-100'
-            : 'bg-[#070b14]/95 border-blue-400 text-blue-100',
+            ? 'bg-amber-50/95 dark:bg-amber-950/95 border-amber-500 dark:border-amber-400 text-amber-800 dark:text-amber-100'
+            : 'bg-white/95 dark:bg-[#070b14]/95 border-blue-500 dark:border-blue-400 text-blue-700 dark:text-blue-100',
         label: `${fmtPrice(entryPx, activeSymbol.tick)}`,
         price: entryPx,
         trueYPct: isDragEntry ? draggingLevel.yPct : priceToYPercent(entryPx),
@@ -3166,24 +3184,26 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
           />
         </div>
 
-        {/* OPTIONAL CONTEXTUAL BANNERS (Rendered only when active/triggered) */}
+        {/* OPTIONAL CONTEXTUAL BANNERS (Rendered only when AUTO has an actual blocker or Emergency Stop is active) */}
         {!emergencyStop &&
+          isAuto &&
           (globalPaused ||
-            (isAuto &&
-              (!workerEnabled ||
-                !workerLeaseIsLeader ||
-                (activeSymbol.diagnostics &&
-                  (activeSymbol.diagnostics.rejectionCategory !== 'NONE' ||
-                    activeSymbol.diagnostics.orderValidationResult === 'INVALID'))))) && (
+            !workerEnabled ||
+            !workerLeaseIsLeader ||
+            (activeSymbol.diagnostics &&
+              (activeSymbol.diagnostics.rejectionCategory !== 'NONE' ||
+                activeSymbol.diagnostics.orderValidationResult === 'INVALID'))) && (
             <div className="bg-amber-50 dark:bg-amber-950/30 border-b border-amber-300 dark:border-amber-500/35 px-3 py-1 font-mono text-[11px] text-amber-900 dark:text-amber-200 flex items-center justify-between gap-2 shrink-0">
               <span className="truncate">
-                <strong className="text-amber-800 dark:text-amber-300">Execution Status ({activeSymbol.epic}):</strong>{' '}
-                {globalPaused
-                  ? 'Global execution pause active (AUTO entries paused · Manual & Chart orders remain enabled)'
+                <strong className="text-amber-800 dark:text-amber-300">AUTO Status ({activeSymbol.epic}):</strong>{' '}
+                {workerLeaseDenialReason?.includes('REVISION_NOT_AUTHORIZED')
+                  ? 'New Cloud Run revision needs one-click authorization to send AUTO trades.'
                   : !workerEnabled
-                  ? 'AUTO disabled (ENABLE_TRADING_WORKER is off)'
+                  ? 'Trading worker env is off (set ENABLE_TRADING_WORKER=true in Cloud Run).'
+                  : globalPaused
+                  ? 'AUTO engine is paused.'
                   : !workerLeaseIsLeader
-                  ? `AUTO waiting for worker lease${workerLeaseDenialReason ? ` (${workerLeaseDenialReason})` : ''}`
+                  ? `Waiting for worker lease${workerLeaseDenialReason ? ` (${workerLeaseDenialReason})` : ''}`
                   : activeSymbol.diagnostics?.blockingCondition || 'AUTO standby'}
               </span>
               <div className="flex items-center gap-2 shrink-0">
@@ -3193,15 +3213,23 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                     {activeSymbol.diagnostics.availableMargin.toFixed(2)} ({activeSymbol.brokerSpecs.effectiveLeverage}x)
                   </span>
                 )}
-                {globalPaused && onToggleGlobalPause && (
+                {workerLeaseDenialReason?.includes('REVISION_NOT_AUTHORIZED') && onAuthorizeRevision ? (
+                  <button
+                    type="button"
+                    onClick={() => void onAuthorizeRevision()}
+                    className="px-2.5 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-[10px] transition shrink-0 shadow-sm cursor-pointer"
+                  >
+                    Authorize Revision
+                  </button>
+                ) : globalPaused && onToggleGlobalPause ? (
                   <button
                     type="button"
                     onClick={() => onToggleGlobalPause(false)}
-                    className="px-2.5 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-[10px] transition shrink-0 shadow-sm"
+                    className="px-2.5 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-[10px] transition shrink-0 shadow-sm cursor-pointer"
                   >
-                    Resume Auto Engine
+                    Activate Auto
                   </button>
-                )}
+                ) : null}
               </div>
             </div>
           )}
@@ -3211,16 +3239,16 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
             <span className="flex items-center gap-2 truncate">
               <ShieldAlert className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
               <span>
-                <strong className="text-rose-700 dark:text-rose-300">EMERGENCY STOP ACTIVE:</strong> Manual and autonomous orders are halted. AUTO trading remains off after unlock.
+                <strong className="text-rose-700 dark:text-rose-300">EMERGENCY STOP ACTIVE:</strong> All manual and autonomous orders are halted.
               </span>
             </span>
             {onResumeEmergency && (
               <button
                 type="button"
                 onClick={onResumeEmergency}
-                className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-[10px] shrink-0"
+                className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-[10px] shrink-0 cursor-pointer"
               >
-                Unlock Manual Trading
+                Resume Trading
               </button>
             )}
           </div>
@@ -3961,9 +3989,9 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                           <button
                             type="button"
                             onClick={onResumeEmergency}
-                            className="w-full py-1.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-[11px] transition"
+                            className="w-full py-1.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-[11px] transition cursor-pointer"
                           >
-                            Unlock Manual Trading
+                            Resume Trading
                           </button>
                         )}
                       </div>
@@ -4070,9 +4098,9 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                           <button
                             type="button"
                             onClick={onResumeEmergency}
-                            className="w-full py-1.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-[11px] transition"
+                            className="w-full py-1.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-[11px] transition cursor-pointer"
                           >
-                            Unlock Manual Trading
+                            Resume Trading
                           </button>
                         )}
                       </div>
@@ -4498,17 +4526,17 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                           <div
                             className={`absolute left-1/3 -translate-x-1/2 inline-flex items-center rounded border text-[11px] font-mono font-extrabold whitespace-nowrap shadow-lg tabular-nums overflow-hidden ${
                               isActiveDraggingThis
-                                ? 'bg-[#0b1324] text-white border-white ring-1 ring-white'
-                                : lvl.pillClass || 'bg-[#070b14]/95 text-slate-100 border-slate-600'
+                                ? 'bg-gray-900 dark:bg-[#0b1324] text-white border-gray-900 dark:border-white ring-1 ring-gray-900 dark:ring-white'
+                                : lvl.pillClass || 'bg-white/95 dark:bg-[#070b14]/95 text-gray-900 dark:text-slate-100 border-gray-300 dark:border-slate-600'
                             }`}
                           >
                             {lvl.lotSizeBadge && (
                               <span
                                 className={`px-2 py-0.5 font-extrabold border-r ${
                                   lvl.shortRole === 'SL'
-                                    ? 'bg-rose-950/90 text-rose-200 border-rose-500/60'
+                                    ? 'bg-rose-50 dark:bg-rose-950/90 text-rose-700 dark:text-rose-200 border-rose-200 dark:border-rose-500/60'
                                     : lvl.shortRole === 'TP'
-                                    ? 'bg-emerald-950/90 text-emerald-200 border-emerald-500/60'
+                                    ? 'bg-emerald-50 dark:bg-emerald-950/90 text-emerald-700 dark:text-emerald-200 border-emerald-200 dark:border-emerald-500/60'
                                     : 'bg-blue-600 text-white border-blue-400/60'
                                 }`}
                               >
@@ -4522,14 +4550,16 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                                   ? 'bg-rose-600 text-white'
                                   : lvl.shortRole === 'TP'
                                   ? 'bg-emerald-600 text-white'
-                                  : 'text-blue-200'
+                                  : isActiveDraggingThis
+                                  ? 'text-blue-200'
+                                  : 'text-blue-700 dark:text-blue-200'
                               }`}
                             >
                               {lvl.pillTitle || lvl.shortRole || lvl.label.split(' ')[0]}
                             </span>
 
                             {lvl.pillMetricsText && (
-                              <span className="px-2 py-0.5 border-l border-slate-700/80">
+                              <span className="px-2 py-0.5 border-l border-gray-200 dark:border-slate-700/80">
                                 {lvl.pillMetricsText}
                               </span>
                             )}
@@ -4538,7 +4568,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                               <span
                                 className={`px-2 py-0.5 text-[10px] tracking-wide font-extrabold ${
                                   lvl.statusBadgeClass ||
-                                  'bg-slate-800 text-slate-200 border-l border-slate-700/80'
+                                  'bg-gray-100 dark:bg-slate-800 text-gray-700 dark:text-slate-200 border-l border-gray-200 dark:border-slate-700/80'
                                 }`}
                               >
                                 {lvl.statusBadgeText}
@@ -4565,7 +4595,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                                   e.stopPropagation();
                                   lvl.onSpawnSl!();
                                 }}
-                                className="px-2 py-0.5 bg-rose-600 hover:bg-rose-500 text-white font-extrabold border-l border-slate-700/80 cursor-ns-resize"
+                                className="px-2 py-0.5 bg-rose-600 hover:bg-rose-500 text-white font-extrabold border-l border-gray-200 dark:border-slate-700/80 cursor-ns-resize"
                                 title="Drag or click SL"
                               >
                                 SL
@@ -4592,7 +4622,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                                   e.stopPropagation();
                                   lvl.onSpawnTp!();
                                 }}
-                                className="px-2 py-0.5 bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold border-l border-slate-700/80 cursor-ns-resize"
+                                className="px-2 py-0.5 bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold border-l border-gray-200 dark:border-slate-700/80 cursor-ns-resize"
                                 title="Drag or click TP"
                               >
                                 TP
@@ -4609,7 +4639,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                                   e.stopPropagation();
                                   lvl.onRemoveLevel!();
                                 }}
-                                className="px-1.5 py-0.5 bg-slate-900/90 hover:bg-rose-600 text-slate-200 hover:text-white font-extrabold border-l border-slate-700/80"
+                                className="px-1.5 py-0.5 bg-gray-100 dark:bg-slate-900/90 hover:bg-rose-600 text-gray-700 dark:text-slate-200 hover:text-white font-extrabold border-l border-gray-200 dark:border-slate-700/80"
                                 title={`Remove ${lvl.shortRole || 'level'}`}
                               >
                                 ✕
@@ -4626,7 +4656,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                                   e.stopPropagation();
                                   void onClosePosition(lvl.actionPosition!.id);
                                 }}
-                                className="px-1.5 py-0.5 bg-slate-900/90 hover:bg-rose-600 text-slate-200 hover:text-white font-extrabold border-l border-slate-700/80"
+                                className="px-1.5 py-0.5 bg-gray-100 dark:bg-slate-900/90 hover:bg-rose-600 text-gray-700 dark:text-slate-200 hover:text-white font-extrabold border-l border-gray-200 dark:border-slate-700/80"
                                 title={
                                   lvl.actionPosition.orderStatus === 'WORKING'
                                     ? 'Cancel Working Order'
@@ -4647,10 +4677,10 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                             <span
                               className={`ml-2 -translate-y-1/2 px-2 py-0.5 rounded text-[10px] sm:text-[10.5px] font-mono font-extrabold whitespace-nowrap tabular-nums shadow ${
                                 lvl.id === 'high23h'
-                                  ? 'bg-fuchsia-950/95 text-fuchsia-100 border border-fuchsia-400/75'
+                                  ? 'bg-fuchsia-50/95 dark:bg-fuchsia-950/95 text-fuchsia-700 dark:text-fuchsia-100 border border-fuchsia-300 dark:border-fuchsia-400/75'
                                   : lvl.id === 'low23h'
-                                  ? 'bg-sky-950/95 text-sky-100 border border-sky-400/75'
-                                  : lvl.badgeClass || 'bg-slate-900/90 text-white border border-slate-600'
+                                  ? 'bg-sky-50/95 dark:bg-sky-950/95 text-sky-700 dark:text-sky-100 border border-sky-300 dark:border-sky-400/75'
+                                  : lvl.badgeClass || 'bg-white/95 dark:bg-slate-900/90 text-gray-900 dark:text-white border border-gray-300 dark:border-slate-600'
                               }`}
                             >
                               {lvl.label}
@@ -4826,17 +4856,48 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                       </div>
                     </div>
 
+                    {/* Exact Capital.com-style Oval Sliding Toggle Switch for MANUAL / AUTO (matches Dark/Light theme switch) */}
                     <button
                       type="button"
-                      onClick={() => onUpdateSymbolConfig(activeSymbol.epic, { autoMode: !isAuto })}
-                      className={`px-2 py-1 rounded-lg text-[10px] font-mono font-bold flex items-center gap-1 border transition shrink-0 ${
+                      role="switch"
+                      aria-checked={isAuto}
+                      aria-label={isAuto ? `Switch ${activeSymbol.epic} to MANUAL mode` : `Switch ${activeSymbol.epic} to AUTO mode`}
+                      title={
                         isAuto
-                          ? 'bg-emerald-50 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-500/50'
-                          : 'bg-gray-50 hover:bg-gray-100 dark:bg-[#12161f] dark:hover:bg-slate-800 text-amber-800 dark:text-amber-300 border-amber-300 dark:border-amber-500/40'
+                          ? `${activeSymbol.epic} is in AUTO mode — slide left for MANUAL`
+                          : `${activeSymbol.epic} is in MANUAL mode — slide right to activate AUTO`
+                      }
+                      disabled={switchingMode}
+                      onClick={() => void handleSlideExecutionMode(!isAuto)}
+                      className={`relative inline-flex items-center w-[128px] h-[30px] p-[3px] rounded-full border transition-colors cursor-pointer shrink-0 select-none disabled:opacity-60 ${
+                        'bg-[#fafafa] border-[#d8cfc8] hover:border-[#b07d56] dark:bg-[#12151c] dark:border-[#2d3440] dark:hover:border-[#b07d56]'
                       }`}
                     >
-                      <Zap className={`w-3 h-3 ${isAuto ? 'text-emerald-600 dark:text-emerald-400 animate-pulse' : 'text-amber-600 dark:text-amber-400'}`} />
-                      <span>{isAuto ? 'AUTO' : 'MANUAL'}</span>
+                      {/* Sliding Pill Knob (Warm Bronze on MANUAL, Emerald on AUTO) */}
+                      <span
+                        aria-hidden="true"
+                        className={`absolute top-[3px] left-[3px] w-[60px] h-[22px] rounded-full shadow-xs transition-transform duration-200 ease-out ${
+                          isAuto
+                            ? 'translate-x-[60px] bg-emerald-600'
+                            : 'translate-x-0 bg-[#b07d56]'
+                        }`}
+                      />
+                      <span className="relative z-10 grid grid-cols-2 w-full text-[10px] font-bold tracking-wide leading-none text-center">
+                        <span
+                          className={`transition-colors duration-200 ${
+                            !isAuto ? 'text-white' : 'text-gray-500 dark:text-slate-400'
+                          }`}
+                        >
+                          MANUAL
+                        </span>
+                        <span
+                          className={`transition-colors duration-200 ${
+                            isAuto ? 'text-white' : 'text-gray-500 dark:text-slate-400'
+                          }`}
+                        >
+                          AUTO
+                        </span>
+                      </span>
                     </button>
                   </div>
 
@@ -5062,7 +5123,16 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
 
                   {/* Section 9 Action Banner: Manual / Autonomous Execution Status */}
                   <div>
-                    {hasActivePos || isFrozen ? (
+                    {emergencyStop ? (
+                      <button
+                        type="button"
+                        onClick={onResumeEmergency}
+                        className="w-full py-2 px-2.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 shadow transition cursor-pointer"
+                      >
+                        <ShieldAlert className="w-4 h-4 shrink-0" />
+                        <span>Emergency Stop Active · Click to Resume</span>
+                      </button>
+                    ) : hasActivePos || isFrozen ? (
                       <div className="w-full py-1.5 px-2.5 rounded-lg border border-amber-300 dark:border-amber-500/45 bg-amber-50 dark:bg-amber-950/20 text-amber-800 dark:text-amber-300 text-[11px] font-bold flex items-center justify-center gap-1.5">
                         <Lock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
                         <span className="truncate">{activeSymbol.activeSide || 'WAVE'} Package Active · Locked</span>
@@ -5072,7 +5142,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                         type="button"
                         disabled={deployingEpic !== null}
                         onClick={() => handleDeploy(activeSymbol, isBullTrend ? 'BUY' : 'SELL')}
-                        className={`w-full py-2 px-2.5 rounded-lg text-xs font-extrabold flex items-center justify-center gap-1.5 shadow transition ${
+                        className={`w-full py-2 px-2.5 rounded-lg text-xs font-extrabold flex items-center justify-center gap-1.5 shadow transition cursor-pointer ${
                           isBullTrend
                             ? 'bg-[#00b894] hover:bg-[#00a884] text-white'
                             : 'bg-[#f43f5e] hover:bg-[#e11d48] text-white'
@@ -5087,14 +5157,23 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                             : `Deploy Qualified Short (${totalMarginPct}%)`}
                         </span>
                       </button>
+                    ) : isAuto && workerLeaseDenialReason?.includes('REVISION_NOT_AUTHORIZED') && onAuthorizeRevision ? (
+                      <button
+                        type="button"
+                        onClick={() => void onAuthorizeRevision()}
+                        className="w-full py-2 px-2.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 shadow transition cursor-pointer"
+                      >
+                        <Zap className="w-4 h-4 shrink-0" />
+                        <span>Authorize Live Revision for AUTO</span>
+                      </button>
                     ) : isAuto && globalPaused && onToggleGlobalPause ? (
                       <button
                         type="button"
                         onClick={() => onToggleGlobalPause(false)}
-                        className="w-full py-2 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 shadow transition"
+                        className="w-full py-2 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 shadow transition cursor-pointer"
                       >
                         <CheckCircle2 className="w-4 h-4 shrink-0" />
-                        <span>Resume Global Auto Engine</span>
+                        <span>Activate AUTO Engine</span>
                       </button>
                     ) : isAuto && (!workerEnabled || !workerLeaseIsLeader) ? (
                       <div
@@ -5103,18 +5182,18 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                       >
                         <Lock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
                         <span className="truncate">
-                          {!workerEnabled ? 'AUTO Disabled · Worker Off' : 'AUTO Standby · No Worker Lease'}
+                          {!workerEnabled ? 'AUTO Offline · Worker Env Off' : 'AUTO Standby · Acquiring Lease'}
                         </span>
                       </div>
                     ) : isAuto ? (
-                      <div className="w-full py-1.5 px-2.5 rounded-lg border border-blue-300 dark:border-cyan-500/40 bg-blue-50 dark:bg-cyan-950/20 text-blue-800 dark:text-cyan-300 text-[11px] font-bold flex items-center justify-center gap-1.5">
-                        <CheckCircle2 className="w-3.5 h-3.5 text-blue-600 dark:text-cyan-400 shrink-0" />
-                        <span className="truncate">AUTO Armed · Monitoring Renko Bricks</span>
+                      <div className="w-full py-1.5 px-2.5 rounded-lg border border-emerald-300 dark:border-emerald-500/45 bg-emerald-50 dark:bg-emerald-950/25 text-emerald-800 dark:text-emerald-300 text-[11px] font-bold flex items-center justify-center gap-1.5">
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                        <span className="truncate">AUTO Active · Monitoring Renko Signals</span>
                       </div>
                     ) : (
                       <div className="w-full py-1.5 px-2.5 rounded-lg border border-gray-200 dark:border-[#1f242d] bg-gray-100 dark:bg-[#12161f] text-gray-700 dark:text-slate-200 text-[11px] font-bold flex items-center justify-center gap-1.5">
-                        <Lock className="w-3.5 h-3.5 text-gray-500 dark:text-slate-300 shrink-0" />
-                        <span className="truncate">MANUAL mode — Auto execution disabled</span>
+                        <CheckCircle2 className="w-3.5 h-3.5 text-[#b07d56] shrink-0" />
+                        <span className="truncate">MANUAL Active · Chart &amp; Ticket Ready</span>
                       </div>
                     )}
                   </div>
