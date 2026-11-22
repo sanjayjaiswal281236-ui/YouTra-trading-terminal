@@ -111,6 +111,7 @@ export interface SymbolStrategyConfig {
   lot2MarginPct: number;
   lot1Size: number;
   lot2Size: number;
+  allocationMode?: 'margin' | 'lot';
 }
 
 export type RejectionCategory =

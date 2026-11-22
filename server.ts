@@ -1552,6 +1552,7 @@ interface SymbolStrategyConfig {
   lot2MarginPct: number;
   lot1Size: number;
   lot2Size: number;
+  allocationMode?: 'margin' | 'lot';
 }
 
 export type RejectionCategory =
@@ -6489,6 +6490,7 @@ export function calculateAutonomousPackageSizing(
   const leg1Budget = targetMarginBudgetUsd * leg1ShareRatio;
   const leg2Budget = targetMarginBudgetUsd * leg2ShareRatio;
 
+  const isLotMode = sym.config.allocationMode === 'lot';
   let qty1 = 0;
   let qty2 = 0;
 
@@ -6497,6 +6499,11 @@ export function calculateAutonomousPackageSizing(
     const snappedQty = Math.min(maxLot, snapQtyToStep(rawQty, step));
     qty1 = snappedQty;
     qty2 = snappedQty;
+  } else if (isLotMode) {
+    const reqLot1 = sym.config.lot1Size > 0 ? sym.config.lot1Size : minLot;
+    const reqLot2 = sym.config.lot2Size > 0 ? sym.config.lot2Size : reqLot1;
+    qty1 = Math.min(maxLot, snapQtyToStep(reqLot1, step));
+    qty2 = Math.min(maxLot, snapQtyToStep(reqLot2, step));
   } else {
     const unitMargin1 = p1 * specs.lotSize * fxRate * (specs.marginFactorPct / 100);
     const unitMargin2 = p2 * specs.lotSize * fxRate * (specs.marginFactorPct / 100);
@@ -6506,26 +6513,30 @@ export function calculateAutonomousPackageSizing(
     qty2 = Math.min(maxLot, snapQtyToStep(rawUnits2, step));
   }
 
-  // Ensure 2-decimal rounded combined required margin NEVER exceeds targetMarginBudgetUsd
-  while (qty1 >= minLot && qty2 >= minLot) {
-    const r1 = computeRequiredMarginUsd(qty1, p1, specs);
-    const r2 = computeRequiredMarginUsd(qty2, p2, specs);
-    if (Number((r1 + r2).toFixed(2)) <= targetMarginBudgetUsd + 1e-6) break;
-    if (qty2 - step >= minLot && r2 >= r1) {
-      qty2 = snapQtyToStep(qty2 - step, step);
-    } else if (qty1 - step >= minLot) {
-      qty1 = snapQtyToStep(qty1 - step, step);
-    } else {
-      qty1 = 0;
-      qty2 = 0;
-      break;
+  // Ensure 2-decimal rounded combined required margin NEVER exceeds targetMarginBudgetUsd (in margin mode)
+  if (!isLotMode && !(typeof explicitRiskBudgetUsd === 'number' && explicitRiskBudgetUsd > 0)) {
+    while (qty1 >= minLot && qty2 >= minLot) {
+      const r1 = computeRequiredMarginUsd(qty1, p1, specs);
+      const r2 = computeRequiredMarginUsd(qty2, p2, specs);
+      if (Number((r1 + r2).toFixed(2)) <= targetMarginBudgetUsd + 1e-6) break;
+      if (qty2 - step >= minLot && r2 >= r1) {
+        qty2 = snapQtyToStep(qty2 - step, step);
+      } else if (qty1 - step >= minLot) {
+        qty1 = snapQtyToStep(qty1 - step, step);
+      } else {
+        qty1 = 0;
+        qty2 = 0;
+        break;
+      }
     }
   }
 
   if (qty1 < minLot || qty2 < minLot) {
     return baseFail(
       'INSUFFICIENT_MARGIN',
-      `Calculated deal size (${qty1} / ${qty2}) for MIN(${totalTargetPct}% × $${effectiveAvailable.toFixed(2)}, Cap $${capConv.capInAccountCurrency.toFixed(2)}) = $${targetMarginBudgetUsd.toFixed(2)} is below broker minDealSize ${minLot} for ${sym.epic} (min 2-leg margin $${(minReq1 + minReq2).toFixed(2)} — no silent upsizing)`,
+      isLotMode
+        ? `Configured lot size (${qty1} / ${qty2}) is below Capital.com minDealSize ${minLot} for ${sym.epic}`
+        : `Calculated deal size (${qty1} / ${qty2}) for MIN(${totalTargetPct}% × $${effectiveAvailable.toFixed(2)}, Cap $${capConv.capInAccountCurrency.toFixed(2)}) = $${targetMarginBudgetUsd.toFixed(2)} is below broker minDealSize ${minLot} for ${sym.epic} (min 2-leg margin $${(minReq1 + minReq2).toFixed(2)} — no silent upsizing)`,
       {
         minLot2LegRiskUsd,
         combinedRiskPerUnit,

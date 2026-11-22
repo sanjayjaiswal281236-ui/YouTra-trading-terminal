@@ -4982,185 +4982,396 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                     </div>
                   </div>
 
-                  {/* Section 7 & 8: Margin Allocation Card (User-Editable Presets, Maximum Margin Cap USD & Order Allocation) */}
-                  <div className="rounded-xl border border-indigo-200/90 dark:border-indigo-500/30 bg-indigo-50/35 dark:bg-[#0f131d] p-2.5 space-y-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5 text-indigo-950 dark:text-indigo-200 font-extrabold text-xs">
-                        <Sliders className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
-                        <span>Margin Allocation</span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditingMarginEpic(editingMarginEpic === activeSymbol.epic ? null : activeSymbol.epic);
-                          setTempMargin1(String(m1));
-                          setTempMargin2(String(m2));
-                        }}
-                        title="Click to customize Leg 1 + Leg 2 margin percentage split"
-                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:hover:bg-emerald-500/25 border border-emerald-300 dark:border-emerald-500/40 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold transition cursor-pointer"
-                      >
-                        <span>✓ Editable</span>
-                      </button>
-                    </div>
+                  {/* Section 7 & 8: Margin Allocation <-> Lot Size Slide Switch Card */}
+                  {(() => {
+                    const isLotSizeMode = activeSymbol.config.allocationMode === 'lot';
+                    const minLot =
+                      activeSymbol.brokerSpecs?.minDealSize || activeSymbol.minDealSize || 0.01;
+                    const stepLot =
+                      activeSymbol.brokerSpecs?.minSizeIncrement ||
+                      activeSymbol.dealSizeIncrement ||
+                      minLot;
+                    const maxLot =
+                      activeSymbol.brokerSpecs?.maxDealSize || activeSymbol.maxDealSize || 10000;
+                    const lotDecimals =
+                      stepLot < 0.001 ? 4 : stepLot < 0.01 ? 3 : stepLot < 0.1 ? 2 : stepLot < 1 ? 1 : 0;
+                    const snapLotVal = (raw: number) => {
+                      const clamped = Math.min(maxLot, Math.max(minLot, raw));
+                      return Number((Math.round(clamped / stepLot) * stepLot).toFixed(lotDecimals));
+                    };
 
-                    {/* 5 Quick-Select Margin Presets: 1%, 2%, 5%, 10%, 25% */}
-                    <div className="grid grid-cols-5 gap-1.5 text-[11px] tabular-nums">
-                      {[1, 2, 5, 10, 25].map(preset => {
-                        const isSelected = Math.abs(totalMarginPct - preset) < 0.01;
-                        return (
-                          <button
-                            key={preset}
-                            type="button"
-                            onClick={() => {
-                              const half = Number((preset / 2).toFixed(2));
-                              setTempMargin1(String(half));
-                              setTempMargin2(String(half));
-                              onUpdateSymbolConfig(activeSymbol.epic, {
-                                lot1MarginPct: half,
-                                lot2MarginPct: half,
-                              });
-                              void commitMaxMarginCapUsd(maxCapInput, preset);
-                            }}
-                            className={`py-1.5 rounded-lg text-center transition cursor-pointer ${
-                              isSelected
-                                ? 'bg-amber-100/90 dark:bg-amber-500/20 border-2 border-amber-400 dark:border-amber-400 text-amber-900 dark:text-amber-300 font-extrabold shadow-2xs'
-                                : 'bg-white hover:bg-gray-50 dark:bg-[#151a26] dark:hover:bg-[#1b2232] border border-gray-200 dark:border-[#262e3f] text-gray-800 dark:text-slate-200 font-bold'
-                            }`}
-                          >
-                            {preset}%
-                          </button>
-                        );
-                      })}
-                    </div>
+                    const fallbackLot = computeDefaultAuthoritativeQty(activeSymbol);
+                    const currentLot1 =
+                      activeSymbol.config.lot1Size > 0
+                        ? activeSymbol.config.lot1Size
+                        : activeSymbol.diagnostics?.proposedQtyLeg1 || fallbackLot;
+                    const currentLot2 =
+                      activeSymbol.config.lot2Size > 0
+                        ? activeSymbol.config.lot2Size
+                        : activeSymbol.diagnostics?.proposedQtyLeg2 || currentLot1;
 
-                    {/* Maximum Margin Cap (USD) & Order Allocation Row */}
-                    <div className="grid grid-cols-2 gap-2 pt-0.5">
-                      <div>
-                        <label className="block text-[10.5px] text-gray-600 dark:text-slate-300 font-medium mb-1">
-                          Maximum Margin Cap (USD)
-                        </label>
-                        <input
-                          type="number"
-                          min={1}
-                          step={1}
-                          value={maxCapInput}
-                          onFocus={() => {
-                            isEditingCapRef.current = true;
-                          }}
-                          onChange={e => setMaxCapInput(e.target.value)}
-                          onBlur={e => {
-                            isEditingCapRef.current = false;
-                            void commitMaxMarginCapUsd(e.target.value, totalMarginPct);
-                          }}
-                          onKeyDown={e => {
-                            if (e.key === 'Enter') {
-                              isEditingCapRef.current = false;
-                              void commitMaxMarginCapUsd((e.target as HTMLInputElement).value, totalMarginPct);
-                              (e.target as HTMLInputElement).blur();
-                            }
-                          }}
-                          className="w-full px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#0b0e14] border border-gray-300 dark:border-[#283042] text-gray-900 dark:text-white font-extrabold text-xs tabular-nums focus:outline-none focus:border-indigo-500"
-                        />
-                      </div>
+                    const lotMultipliers = [1, 2, 5, 10, 25];
+                    const lotPresets = lotMultipliers.map(mult => snapLotVal(minLot * mult));
 
-                      <div>
-                        <label className="block text-[10.5px] text-gray-600 dark:text-slate-300 font-medium mb-1">
-                          Order Allocation
-                        </label>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditingMarginEpic(editingMarginEpic === activeSymbol.epic ? null : activeSymbol.epic);
-                            setTempMargin1(String(m1));
-                            setTempMargin2(String(m2));
-                          }}
-                          title="Click to edit custom Leg 1 + Leg 2 margin percentage"
-                          className="w-full px-2.5 py-1.5 rounded-lg bg-indigo-100/70 hover:bg-indigo-100 dark:bg-indigo-950/45 dark:hover:bg-indigo-900/50 border border-indigo-200 dark:border-indigo-500/35 text-indigo-950 dark:text-indigo-200 font-extrabold text-xs text-left tabular-nums transition cursor-pointer"
-                        >
-                          {totalMarginPct > 0
-                            ? `${Math.round((m1 / totalMarginPct) * 100)}% + ${Math.round((m2 / totalMarginPct) * 100)}%`
-                            : '50% + 50%'}
-                        </button>
-                      </div>
-                    </div>
+                    const specs = activeSymbol.brokerSpecs;
+                    const marginFactorPct =
+                      specs?.marginFactorPct && specs.marginFactorPct > 0 ? specs.marginFactorPct : 0;
+                    const lotSizeMult = specs?.lotSize && specs.lotSize > 0 ? specs.lotSize : 0;
+                    const refPx = activeSymbol.ask || activeSymbol.cmp || 0;
+                    const marginPerLotUnitUsd =
+                      marginFactorPct > 0 && lotSizeMult > 0 && refPx > 0
+                        ? refPx * lotSizeMult * (marginFactorPct / 100)
+                        : 0;
+                    const estTwoLegLotMarginUsd = Number(
+                      ((currentLot1 + currentLot2) * marginPerLotUnitUsd).toFixed(2)
+                    );
+                    const availMarginUsd =
+                      activeSymbol.diagnostics?.availableMargin ??
+                      portfolios[0]?.availableMargin ??
+                      0;
 
-                    {/* Optional Custom Leg 1 + Leg 2 % Editor when Order Allocation / Editable is clicked */}
-                    {editingMarginEpic === activeSymbol.epic && (
-                      <div className="flex items-center justify-between gap-1.5 bg-white dark:bg-[#080a0f] border border-indigo-300 dark:border-indigo-500/50 rounded-lg px-2 py-1.5 text-[11px] font-mono">
-                        <span className="text-gray-700 dark:text-slate-300">Leg1 + Leg2 %:</span>
-                        <div className="flex items-center gap-1">
-                          <input
-                            type="number"
-                            step="0.1"
-                            min="0.1"
-                            max="50"
-                            value={tempMargin1}
-                            onChange={e => setTempMargin1(e.target.value)}
-                            className="w-12 bg-gray-50 dark:bg-[#12161f] border border-gray-300 dark:border-[#2a3140] rounded px-1 py-0.5 text-emerald-700 dark:text-emerald-400 font-bold text-center"
-                          />
-                          <span className="text-gray-500 dark:text-slate-400">+</span>
-                          <input
-                            type="number"
-                            step="0.1"
-                            min="0.1"
-                            max="50"
-                            value={tempMargin2}
-                            onChange={e => setTempMargin2(e.target.value)}
-                            className="w-12 bg-gray-50 dark:bg-[#12161f] border border-gray-300 dark:border-[#2a3140] rounded px-1 py-0.5 text-blue-700 dark:text-cyan-400 font-bold text-center"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const nextM1 = Math.max(0.1, parseFloat(tempMargin1) || 0.5);
-                              const nextM2 = Math.max(0.1, parseFloat(tempMargin2) || 0.5);
-                              onUpdateSymbolConfig(activeSymbol.epic, {
-                                lot1MarginPct: nextM1,
-                                lot2MarginPct: nextM2,
-                              });
-                              void commitMaxMarginCapUsd(maxCapInput, Number((nextM1 + nextM2).toFixed(2)));
-                              setEditingMarginEpic(null);
-                            }}
-                            className="px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px] cursor-pointer"
-                          >
-                            Save
-                          </button>
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Summary Pill: Margin: 0.5% + 0.5% (1% · Cap $100) | Lots: 0.0001 + 0.0001 */}
-                    {(() => {
-                      const fallbackLot = computeDefaultAuthoritativeQty(activeSymbol);
-                      const l1Qty =
-                        activeSymbol.diagnostics?.proposedQtyLeg1 ||
-                        activeSymbol.config.lot1Size ||
-                        fallbackLot;
-                      const l2Qty =
-                        activeSymbol.diagnostics?.proposedQtyLeg2 ||
-                        activeSymbol.config.lot2Size ||
-                        fallbackLot;
-                      const displayCap =
-                        Number(maxCapInput) > 0
-                          ? Number(maxCapInput)
-                          : activeSymbol.diagnostics?.maxMarginAllocationUsd ??
-                            portfolios[0]?.maxMarginAllocationUsd ??
-                            100;
-                      return (
-                        <div className="rounded-lg bg-emerald-50/90 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-500/35 px-2.5 py-1.5 flex items-center justify-between gap-1.5 text-[11px] tabular-nums">
-                          <div className="flex items-center gap-1.5 text-emerald-800 dark:text-emerald-300 font-extrabold truncate">
-                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                    return (
+                      <div className="rounded-xl border border-indigo-200/90 dark:border-indigo-500/30 bg-indigo-50/35 dark:bg-[#0f131d] p-2.5 space-y-2">
+                        {/* Header with Title & Oval Slide Switch (MARGIN <-> LOT SIZE) */}
+                        <div className="flex items-center justify-between gap-1.5">
+                          <div className="flex items-center gap-1.5 text-indigo-950 dark:text-indigo-200 font-extrabold text-xs min-w-0">
+                            <Sliders className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
                             <span className="truncate">
-                              Margin: {m1}% + {m2}% ({totalMarginPct}% · Cap ${displayCap})
+                              {isLotSizeMode ? 'Lot Size Allocation' : 'Margin Allocation'}
                             </span>
                           </div>
-                          <div className="text-gray-700 dark:text-slate-200 font-semibold whitespace-nowrap shrink-0">
-                            <span className="text-gray-300 dark:text-slate-600 mr-1.5">|</span>
-                            Lots: <strong className="text-gray-900 dark:text-white">{l1Qty} + {l2Qty}</strong>
-                          </div>
+
+                          {/* Oval Sliding Switch: MARGIN | LOT SIZE */}
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={isLotSizeMode}
+                            title={
+                              isLotSizeMode
+                                ? 'Currently in LOT SIZE mode — slide left for Margin Allocation (%)'
+                                : 'Currently in MARGIN Allocation (%) mode — slide right to set Order Lot 1 & Lot 2 Sizes'
+                            }
+                            onClick={() => {
+                              const nextMode = isLotSizeMode ? 'margin' : 'lot';
+                              onUpdateSymbolConfig(activeSymbol.epic, {
+                                allocationMode: nextMode,
+                                lot1Size: currentLot1,
+                                lot2Size: currentLot2,
+                              });
+                            }}
+                            className="relative inline-flex items-center w-[134px] h-[26px] p-[2px] rounded-full border transition-colors cursor-pointer shrink-0 select-none bg-[#fafafa] border-[#d8cfc8] hover:border-indigo-400 dark:bg-[#12151c] dark:border-[#2d3440] dark:hover:border-indigo-400"
+                          >
+                            <span
+                              aria-hidden="true"
+                              className={`absolute top-[2px] left-[2px] w-[64px] h-[20px] rounded-full shadow-2xs transition-transform duration-200 ease-out ${
+                                isLotSizeMode
+                                  ? 'translate-x-[64px] bg-indigo-600'
+                                  : 'translate-x-0 bg-[#b07d56]'
+                              }`}
+                            />
+                            <span className="relative z-10 grid grid-cols-2 w-full text-[9.5px] font-extrabold tracking-wide leading-none text-center">
+                              <span
+                                className={`transition-colors duration-200 ${
+                                  !isLotSizeMode ? 'text-white' : 'text-gray-500 dark:text-slate-400'
+                                }`}
+                              >
+                                MARGIN
+                              </span>
+                              <span
+                                className={`transition-colors duration-200 ${
+                                  isLotSizeMode ? 'text-white' : 'text-gray-500 dark:text-slate-400'
+                                }`}
+                              >
+                                LOT SIZE
+                              </span>
+                            </span>
+                          </button>
                         </div>
-                      );
-                    })()}
-                  </div>
+
+                        {!isLotSizeMode ? (
+                          <>
+                            {/* MARGIN ALLOCATION MODE: 1%, 2%, 5%, 10%, 25% Presets */}
+                            <div className="grid grid-cols-5 gap-1.5 text-[11px] tabular-nums">
+                              {[1, 2, 5, 10, 25].map(preset => {
+                                const isSelected = Math.abs(totalMarginPct - preset) < 0.01;
+                                return (
+                                  <button
+                                    key={preset}
+                                    type="button"
+                                    onClick={() => {
+                                      const half = Number((preset / 2).toFixed(2));
+                                      setTempMargin1(String(half));
+                                      setTempMargin2(String(half));
+                                      onUpdateSymbolConfig(activeSymbol.epic, {
+                                        allocationMode: 'margin',
+                                        lot1MarginPct: half,
+                                        lot2MarginPct: half,
+                                      });
+                                      void commitMaxMarginCapUsd(maxCapInput, preset);
+                                    }}
+                                    className={`py-1.5 rounded-lg text-center transition cursor-pointer ${
+                                      isSelected
+                                        ? 'bg-amber-100/90 dark:bg-amber-500/20 border-2 border-amber-400 dark:border-amber-400 text-amber-900 dark:text-amber-300 font-extrabold shadow-2xs'
+                                        : 'bg-white hover:bg-gray-50 dark:bg-[#151a26] dark:hover:bg-[#1b2232] border border-gray-200 dark:border-[#262e3f] text-gray-800 dark:text-slate-200 font-bold'
+                                    }`}
+                                  >
+                                    {preset}%
+                                  </button>
+                                );
+                              })}
+                            </div>
+
+                            {/* Maximum Margin Cap (USD) & Order Allocation Row */}
+                            <div className="grid grid-cols-2 gap-2 pt-0.5">
+                              <div>
+                                <label className="block text-[10.5px] text-gray-600 dark:text-slate-300 font-medium mb-1">
+                                  Maximum Margin Cap (USD)
+                                </label>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  step={1}
+                                  value={maxCapInput}
+                                  onFocus={() => {
+                                    isEditingCapRef.current = true;
+                                  }}
+                                  onChange={e => setMaxCapInput(e.target.value)}
+                                  onBlur={e => {
+                                    isEditingCapRef.current = false;
+                                    void commitMaxMarginCapUsd(e.target.value, totalMarginPct);
+                                  }}
+                                  onKeyDown={e => {
+                                    if (e.key === 'Enter') {
+                                      isEditingCapRef.current = false;
+                                      void commitMaxMarginCapUsd(
+                                        (e.target as HTMLInputElement).value,
+                                        totalMarginPct
+                                      );
+                                      (e.target as HTMLInputElement).blur();
+                                    }
+                                  }}
+                                  className="w-full px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#0b0e14] border border-gray-300 dark:border-[#283042] text-gray-900 dark:text-white font-extrabold text-xs tabular-nums focus:outline-none focus:border-indigo-500"
+                                />
+                              </div>
+
+                              <div>
+                                <label className="block text-[10.5px] text-gray-600 dark:text-slate-300 font-medium mb-1">
+                                  Order Allocation
+                                </label>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingMarginEpic(
+                                      editingMarginEpic === activeSymbol.epic ? null : activeSymbol.epic
+                                    );
+                                    setTempMargin1(String(m1));
+                                    setTempMargin2(String(m2));
+                                  }}
+                                  title="Click to edit custom Leg 1 + Leg 2 margin percentage"
+                                  className="w-full px-2.5 py-1.5 rounded-lg bg-indigo-100/70 hover:bg-indigo-100 dark:bg-indigo-950/45 dark:hover:bg-indigo-900/50 border border-indigo-200 dark:border-indigo-500/35 text-indigo-950 dark:text-indigo-200 font-extrabold text-xs text-left tabular-nums transition cursor-pointer"
+                                >
+                                  {totalMarginPct > 0
+                                    ? `${Math.round((m1 / totalMarginPct) * 100)}% + ${Math.round(
+                                        (m2 / totalMarginPct) * 100
+                                      )}%`
+                                    : '50% + 50%'}
+                                </button>
+                              </div>
+                            </div>
+
+                            {/* Optional Custom Leg 1 + Leg 2 % Editor */}
+                            {editingMarginEpic === activeSymbol.epic && (
+                              <div className="flex items-center justify-between gap-1.5 bg-white dark:bg-[#080a0f] border border-indigo-300 dark:border-indigo-500/50 rounded-lg px-2 py-1.5 text-[11px] font-mono">
+                                <span className="text-gray-700 dark:text-slate-300">Leg1 + Leg2 %:</span>
+                                <div className="flex items-center gap-1">
+                                  <input
+                                    type="number"
+                                    step="0.1"
+                                    min="0.1"
+                                    max="50"
+                                    value={tempMargin1}
+                                    onChange={e => setTempMargin1(e.target.value)}
+                                    className="w-12 bg-gray-50 dark:bg-[#12161f] border border-gray-300 dark:border-[#2a3140] rounded px-1 py-0.5 text-emerald-700 dark:text-emerald-400 font-bold text-center"
+                                  />
+                                  <span className="text-gray-500 dark:text-slate-400">+</span>
+                                  <input
+                                    type="number"
+                                    step="0.1"
+                                    min="0.1"
+                                    max="50"
+                                    value={tempMargin2}
+                                    onChange={e => setTempMargin2(e.target.value)}
+                                    className="w-12 bg-gray-50 dark:bg-[#12161f] border border-gray-300 dark:border-[#2a3140] rounded px-1 py-0.5 text-blue-700 dark:text-cyan-400 font-bold text-center"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const nextM1 = Math.max(0.1, parseFloat(tempMargin1) || 0.5);
+                                      const nextM2 = Math.max(0.1, parseFloat(tempMargin2) || 0.5);
+                                      onUpdateSymbolConfig(activeSymbol.epic, {
+                                        lot1MarginPct: nextM1,
+                                        lot2MarginPct: nextM2,
+                                      });
+                                      void commitMaxMarginCapUsd(
+                                        maxCapInput,
+                                        Number((nextM1 + nextM2).toFixed(2))
+                                      );
+                                      setEditingMarginEpic(null);
+                                    }}
+                                    className="px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px] cursor-pointer"
+                                  >
+                                    Save
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+
+                            {/* Summary Pill: Margin: 0.5% + 0.5% (1% · Cap $100) | Lots: 0.0001 + 0.0001 */}
+                            {(() => {
+                              const l1Qty =
+                                activeSymbol.diagnostics?.proposedQtyLeg1 ||
+                                activeSymbol.config.lot1Size ||
+                                fallbackLot;
+                              const l2Qty =
+                                activeSymbol.diagnostics?.proposedQtyLeg2 ||
+                                activeSymbol.config.lot2Size ||
+                                fallbackLot;
+                              const displayCap =
+                                Number(maxCapInput) > 0
+                                  ? Number(maxCapInput)
+                                  : activeSymbol.diagnostics?.maxMarginAllocationUsd ??
+                                    portfolios[0]?.maxMarginAllocationUsd ??
+                                    100;
+                              return (
+                                <div className="rounded-lg bg-emerald-50/90 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-500/35 px-2.5 py-1.5 flex items-center justify-between gap-1.5 text-[11px] tabular-nums">
+                                  <div className="flex items-center gap-1.5 text-emerald-800 dark:text-emerald-300 font-extrabold truncate">
+                                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                                    <span className="truncate">
+                                      Margin: {m1}% + {m2}% ({totalMarginPct}% · Cap ${displayCap})
+                                    </span>
+                                  </div>
+                                  <div className="text-gray-700 dark:text-slate-200 font-semibold whitespace-nowrap shrink-0">
+                                    <span className="text-gray-300 dark:text-slate-600 mr-1.5">|</span>
+                                    Lots: <strong className="text-gray-900 dark:text-white">{l1Qty} + {l2Qty}</strong>
+                                  </div>
+                                </div>
+                              );
+                            })()}
+                          </>
+                        ) : (
+                          <>
+                            {/* LOT SIZE MODE: 5 Quick-Select Lot Presets based on Capital.com minDealSize */}
+                            <div className="grid grid-cols-5 gap-1.5 text-[11px] tabular-nums">
+                              {lotPresets.map(presetLot => {
+                                const isSelected =
+                                  Math.abs(currentLot1 - presetLot) < stepLot * 0.25 &&
+                                  Math.abs(currentLot2 - presetLot) < stepLot * 0.25;
+                                return (
+                                  <button
+                                    key={presetLot}
+                                    type="button"
+                                    onClick={() => {
+                                      setManualQuantity(String(presetLot));
+                                      onUpdateSymbolConfig(activeSymbol.epic, {
+                                        allocationMode: 'lot',
+                                        lot1Size: presetLot,
+                                        lot2Size: presetLot,
+                                      });
+                                    }}
+                                    className={`py-1.5 rounded-lg text-center transition cursor-pointer ${
+                                      isSelected
+                                        ? 'bg-amber-100/90 dark:bg-amber-500/20 border-2 border-amber-400 dark:border-amber-400 text-amber-900 dark:text-amber-300 font-extrabold shadow-2xs'
+                                        : 'bg-white hover:bg-gray-50 dark:bg-[#151a26] dark:hover:bg-[#1b2232] border border-gray-200 dark:border-[#262e3f] text-gray-800 dark:text-slate-200 font-bold'
+                                    }`}
+                                  >
+                                    {presetLot}
+                                  </button>
+                                );
+                              })}
+                            </div>
+
+                            {/* Editable Order Lot 1 Size & Order Lot 2 Size Inputs */}
+                            <div className="grid grid-cols-2 gap-2 pt-0.5">
+                              <div>
+                                <label className="block text-[10.5px] text-gray-600 dark:text-slate-300 font-medium mb-1">
+                                  Order Lot 1 Size (Min {minLot})
+                                </label>
+                                <input
+                                  type="number"
+                                  min={minLot}
+                                  max={maxLot}
+                                  step={stepLot}
+                                  value={currentLot1}
+                                  onChange={e => {
+                                    const raw = parseFloat(e.target.value);
+                                    if (!Number.isFinite(raw) || raw <= 0) return;
+                                    const snapped = snapLotVal(raw);
+                                    setManualQuantity(String(snapped));
+                                    onUpdateSymbolConfig(activeSymbol.epic, {
+                                      allocationMode: 'lot',
+                                      lot1Size: snapped,
+                                      lot2Size: currentLot2,
+                                    });
+                                  }}
+                                  className="w-full px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#0b0e14] border border-gray-300 dark:border-[#283042] text-gray-900 dark:text-white font-extrabold text-xs tabular-nums focus:outline-none focus:border-indigo-500"
+                                />
+                              </div>
+
+                              <div>
+                                <label className="block text-[10.5px] text-gray-600 dark:text-slate-300 font-medium mb-1">
+                                  Order Lot 2 Size (50% Lmt)
+                                </label>
+                                <input
+                                  type="number"
+                                  min={minLot}
+                                  max={maxLot}
+                                  step={stepLot}
+                                  value={currentLot2}
+                                  onChange={e => {
+                                    const raw = parseFloat(e.target.value);
+                                    if (!Number.isFinite(raw) || raw <= 0) return;
+                                    const snapped = snapLotVal(raw);
+                                    onUpdateSymbolConfig(activeSymbol.epic, {
+                                      allocationMode: 'lot',
+                                      lot1Size: currentLot1,
+                                      lot2Size: snapped,
+                                    });
+                                  }}
+                                  className="w-full px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#0b0e14] border border-gray-300 dark:border-[#283042] text-gray-900 dark:text-white font-extrabold text-xs tabular-nums focus:outline-none focus:border-indigo-500"
+                                />
+                              </div>
+                            </div>
+
+                            {/* Summary Pill: Lots: 0.0001 + 0.0001 | Margin: $6.90 (50%) / Avail $... */}
+                            <div className="rounded-lg bg-emerald-50/90 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-500/35 px-2.5 py-1.5 flex items-center justify-between gap-1.5 text-[11px] tabular-nums">
+                              <div className="flex items-center gap-1.5 text-emerald-800 dark:text-emerald-300 font-extrabold truncate">
+                                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                                <span className="truncate">
+                                  Lots: {currentLot1} + {currentLot2}
+                                </span>
+                              </div>
+                              <div
+                                className="text-gray-700 dark:text-slate-200 font-semibold whitespace-nowrap shrink-0"
+                                title={
+                                  availMarginUsd > 0
+                                    ? `Broker Available Margin: $${availMarginUsd.toFixed(2)}`
+                                    : undefined
+                                }
+                              >
+                                <span className="text-gray-300 dark:text-slate-600 mr-1.5">|</span>
+                                Margin:{' '}
+                                <strong className="text-gray-900 dark:text-white">
+                                  {marginPerLotUnitUsd > 0
+                                    ? `$${estTwoLegLotMarginUsd.toFixed(2)} (${marginFactorPct}%)`
+                                    : 'Syncing...'}
+                                </strong>
+                              </div>
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    );
+                  })()}
 
                   {/* Section 9 Action Banner (Shown only when an explicit action/unlock/deploy button is needed) */}
                   {(emergencyStop ||
@@ -5200,8 +5411,24 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                             {deployingEpic === `${activeSymbol.epic}-${isBullTrend ? 'BUY' : 'SELL'}`
                               ? 'Submitting...'
                               : isBullTrend
-                              ? `Deploy Qualified Long (${totalMarginPct}%)`
-                              : `Deploy Qualified Short (${totalMarginPct}%)`}
+                              ? `Deploy Qualified Long (${
+                                  activeSymbol.config.allocationMode === 'lot'
+                                    ? `${activeSymbol.config.lot1Size || computeDefaultAuthoritativeQty(activeSymbol)} + ${
+                                        activeSymbol.config.lot2Size ||
+                                        activeSymbol.config.lot1Size ||
+                                        computeDefaultAuthoritativeQty(activeSymbol)
+                                      } Lots`
+                                    : `${totalMarginPct}%`
+                                })`
+                              : `Deploy Qualified Short (${
+                                  activeSymbol.config.allocationMode === 'lot'
+                                    ? `${activeSymbol.config.lot1Size || computeDefaultAuthoritativeQty(activeSymbol)} + ${
+                                        activeSymbol.config.lot2Size ||
+                                        activeSymbol.config.lot1Size ||
+                                        computeDefaultAuthoritativeQty(activeSymbol)
+                                      } Lots`
+                                    : `${totalMarginPct}%`
+                                })`}
                           </span>
                         </button>
                       ) : isAuto && workerEnabled && !workerLeaseIsLeader && onAuthorizeRevision ? (
