@@ -3762,7 +3762,9 @@ export function validateDurableTradingStateRecord(data: any): string | null {
   const isPositiveNumber = (v: any) => typeof v === 'number' && Number.isFinite(v) && v > 0;
 
   if (!isObject(data)) return 'DURABLE_STATE_INVALID: record is not an object';
-  if (data.version !== 1) return 'DURABLE_STATE_INVALID: unsupported or missing version';
+  if (typeof data.version !== 'number' || !Number.isSafeInteger(data.version) || data.version < 1) {
+    return 'DURABLE_STATE_INVALID: unsupported or missing version';
+  }
   if (!isObject(data.waveStates)) return 'DURABLE_STATE_INVALID: waveStates missing or invalid';
   if (!isObject(data.autoDealRegistry)) return 'DURABLE_STATE_INVALID: autoDealRegistry missing or invalid';
   if (!isObject(data.consumedSignalKeys)) return 'DURABLE_STATE_INVALID: consumedSignalKeys missing or invalid';
@@ -18280,7 +18282,10 @@ app.post('/api/bot/authorize-current-revision', async (req: Request, res: Respon
     };
     await securityStore.setDeploymentAuthority(nextAuth);
 
-    // Attempt immediate worker lease acquisition if worker is enabled and not halted
+    // Re-hydrate durable trading state if previously unhydrated, then immediately acquire worker lease
+    if (!durableTradingStateHydrated && !activeTestBrokerAdapter) {
+      await restoreDurableTradingStateBeforeExecution().catch(() => null);
+    }
     let leaseAcquired = isLeaderWorker;
     if (isTradingWorkerEnabled() && !emergencyStop && !activeTestBrokerAdapter) {
       leaseAcquired = await maintainWorkerLease().catch(() => false);
@@ -22295,20 +22300,32 @@ export async function startServer() {
   try {
     const hydrationResult = await restoreDurableTradingStateBeforeExecution();
     if (!hydrationResult.ok) {
-      console.error(
-        `[STARTUP] Durable trading state hydration failed closed: ${
-          hydrationResult.reason || 'UNKNOWN_DURABLE_STATE_HYDRATION_FAILURE'
-        }`
-      );
+      const inProd = await isProductionExecutionEnvironment();
+      const logMsg = `[STARTUP] Durable trading state hydration failed closed: ${
+        hydrationResult.reason || 'UNKNOWN_DURABLE_STATE_HYDRATION_FAILURE'
+      }`;
+      if (inProd) {
+        console.error(logMsg);
+      } else {
+        console.warn(`[STARTUP][Preview] ${logMsg} (Autonomous trading remains fail-closed; local preview mode active.)`);
+      }
     }
   } catch (err: any) {
     durableTradingStateHydrated = false;
     durableTradingStateHydrationError =
       `DURABLE_STATE_HYDRATION_EXCEPTION: ${err?.message || String(err)}`;
-    console.error(
-      '[STARTUP] Durable trading state hydration threw an exception; execution remains blocked:',
-      durableTradingStateHydrationError
-    );
+    const inProd = await isProductionExecutionEnvironment();
+    if (inProd) {
+      console.error(
+        '[STARTUP] Durable trading state hydration threw an exception; execution remains blocked:',
+        durableTradingStateHydrationError
+      );
+    } else {
+      console.warn(
+        '[STARTUP][Preview] Durable trading state hydration skipped in preview environment:',
+        durableTradingStateHydrationError
+      );
+    }
   }
 
   // Hydrate encrypted broker credentials and Renko checkpoints from Firestore vault on server boot

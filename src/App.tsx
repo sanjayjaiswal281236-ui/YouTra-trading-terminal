@@ -259,11 +259,9 @@ function TerminalWorkspace({
         if (typeof data.running === 'boolean') {
           setRunning(data.running);
         }
-        if (typeof data.workerLeaseIsLeader === 'boolean') {
-          setWorkerLeaseIsLeader(data.workerLeaseIsLeader);
-        }
-        const denial = data.workerLeaseDenialReason ?? workerLeaseDenialReason;
-        if (typeof denial === 'string' && denial.includes('REVISION_NOT_AUTHORIZED')) {
+        const nowLeader = typeof data.workerLeaseIsLeader === 'boolean' ? data.workerLeaseIsLeader : workerLeaseIsLeader;
+        setWorkerLeaseIsLeader(nowLeader);
+        if (!nowLeader && workerEnabled) {
           await handleAuthorizeCurrentRevision();
         }
       }
@@ -309,7 +307,7 @@ function TerminalWorkspace({
             setEmergencyStop(false);
           }
         }
-        if (workerLeaseDenialReason && workerLeaseDenialReason.includes('REVISION_NOT_AUTHORIZED')) {
+        if (!workerLeaseIsLeader) {
           await handleAuthorizeCurrentRevision();
         }
         if (globalPaused) {
@@ -367,13 +365,35 @@ function TerminalWorkspace({
         }),
       });
       const contentType = res.headers.get('content-type') || '';
-      if (res.ok && contentType.includes('application/json')) {
+      if (contentType.includes('application/json')) {
         const data = await res.json();
         await fetchBotStatus();
-        return data.brokerConfirmations || [];
+        if (res.ok) {
+          return data.brokerConfirmations || [];
+        }
+        // Surface exact backend/broker rejection reason instead of failing silently
+        if (Array.isArray(data.brokerConfirmations) && data.brokerConfirmations.length > 0) {
+          return data.brokerConfirmations;
+        }
+        return [
+          {
+            epic,
+            direction,
+            lot1: { status: 'REJECTED', reason: data.error || `Order rejected (HTTP ${res.status})` },
+            lot2: { status: 'REJECTED', reason: data.error || '' },
+          },
+        ];
       }
-    } catch (err) {
+    } catch (err: any) {
       console.warn(err);
+      return [
+        {
+          epic,
+          direction,
+          lot1: { status: 'REJECTED', reason: err?.message || 'Network error placing 2-leg package' },
+          lot2: { status: 'REJECTED', reason: '' },
+        },
+      ];
     }
     return [];
   };

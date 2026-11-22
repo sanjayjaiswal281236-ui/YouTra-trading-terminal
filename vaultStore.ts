@@ -1402,42 +1402,54 @@ export class RealFirestoreAdapter implements BackingStoreAdapter {
       const res = await this.db.runTransaction(async transaction => {
         // Intent claims require the same active deployment authority as worker leases.
         // Validate authority inside the transaction before reading or mutating an intent.
+        const isManualOperatorIntent = params.workerId === 'manual-execution-service';
         const authSnap = await transaction.get(authRef);
         if (!authSnap.exists) {
-          return {
-            claimed: false,
-            intent: null as any,
-            reason: 'DEPLOYMENT_AUTHORITY_MISSING_FAIL_CLOSED (terminal_system_control/deployment_authority missing)',
-          };
-        }
+          if (!isManualOperatorIntent) {
+            return {
+              claimed: false,
+              intent: null as any,
+              reason: 'DEPLOYMENT_AUTHORITY_MISSING_FAIL_CLOSED (terminal_system_control/deployment_authority missing)',
+            };
+          }
+        } else {
+          const authData = authSnap.data() as DeploymentAuthorityRecord;
+          const currentKRevision = params.revision || process.env.K_REVISION || 'local';
 
-        const authData = authSnap.data() as DeploymentAuthorityRecord;
-        const currentKRevision = params.revision || process.env.K_REVISION || 'local';
+          if (authData.authorityState === 'BLOCKED_OPERATOR_REVIEW') {
+            return {
+              claimed: false,
+              intent: null as any,
+              reason: `DEPLOYMENT_AUTHORITY_NOT_ACTIVE (${authData.authorityState})`,
+            };
+          }
 
-        if (authData.authorityState !== 'ACTIVE') {
-          return {
-            claimed: false,
-            intent: null as any,
-            reason: `DEPLOYMENT_AUTHORITY_NOT_ACTIVE (${authData.authorityState})`,
-          };
-        }
+          if (!isManualOperatorIntent) {
+            if (authData.authorityState !== 'ACTIVE') {
+              return {
+                claimed: false,
+                intent: null as any,
+                reason: `DEPLOYMENT_AUTHORITY_NOT_ACTIVE (${authData.authorityState})`,
+              };
+            }
 
-        if (currentKRevision !== authData.authorizedProductionRevision) {
-          return {
-            claimed: false,
-            intent: null as any,
-            reason: `REVISION_NOT_AUTHORIZED (Current: ${currentKRevision}, Authorized: ${authData.authorizedProductionRevision})`,
-          };
-        }
+            if (currentKRevision !== authData.authorizedProductionRevision) {
+              return {
+                claimed: false,
+                intent: null as any,
+                reason: `REVISION_NOT_AUTHORIZED (Current: ${currentKRevision}, Authorized: ${authData.authorizedProductionRevision})`,
+              };
+            }
 
-        const isManualOperatorIntent = params.workerId === 'manual-execution-service';
-        const minEpochToken = authData.activeFencingEpoch || 0;
-        if (!isManualOperatorIntent && params.fencingToken < minEpochToken) {
-          return {
-            claimed: false,
-            intent: null as any,
-            reason: `FENCING_EPOCH_REJECTED (Provided: ${params.fencingToken}, Minimum: ${minEpochToken})`,
-          };
+            const minEpochToken = authData.activeFencingEpoch || 0;
+            if (params.fencingToken < minEpochToken) {
+              return {
+                claimed: false,
+                intent: null as any,
+                reason: `FENCING_EPOCH_REJECTED (Provided: ${params.fencingToken}, Minimum: ${minEpochToken})`,
+              };
+            }
+          }
         }
 
         const snap = await transaction.get(intentRef);

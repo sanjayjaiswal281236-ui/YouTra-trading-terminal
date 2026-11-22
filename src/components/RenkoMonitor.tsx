@@ -2066,11 +2066,22 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
           stage: resolvedStage,
           receipt: confirms,
         });
-        if (onExecutionConfirmed && (l1Confirmed || l2Confirmed)) {
-          onExecutionConfirmed(sym.epic, confirms);
+        if (l1Confirmed || l2Confirmed) {
+          setChartToast({
+            ok: true,
+            message: `BROKER CONFIRMED: ${sym.epic} 2-Leg ${dir} placed on Capital.com [ID: ${first?.lot1?.dealId || 'OK'}]`,
+          });
+          if (onExecutionConfirmed) {
+            onExecutionConfirmed(sym.epic, confirms);
+          }
+        } else {
+          const rejMsg = first?.lot1?.reason || `2-Leg ${dir} rejected by Capital.com / risk validator`;
+          setChartToast({ ok: false, message: rejMsg });
+          setManualOrderFeedback({ ok: false, message: rejMsg });
         }
       } else {
         setOrderLifecycleState({ epic: sym.epic, direction: dir, stage: 'REJECTED' });
+        setChartToast({ ok: false, message: `2-Leg ${dir} was not accepted. Check margin or live bid/ask.` });
       }
     } finally {
       setDeployingEpic(null);
@@ -3213,13 +3224,13 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                     {activeSymbol.diagnostics.availableMargin.toFixed(2)} ({activeSymbol.brokerSpecs.effectiveLeverage}x)
                   </span>
                 )}
-                {workerLeaseDenialReason?.includes('REVISION_NOT_AUTHORIZED') && onAuthorizeRevision ? (
+                {!workerLeaseIsLeader && workerEnabled && onAuthorizeRevision ? (
                   <button
                     type="button"
                     onClick={() => void onAuthorizeRevision()}
                     className="px-2.5 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-[10px] transition shrink-0 shadow-sm cursor-pointer"
                   >
-                    Authorize Revision
+                    Activate Worker
                   </button>
                 ) : globalPaused && onToggleGlobalPause ? (
                   <button
@@ -5157,14 +5168,15 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                             : `Deploy Qualified Short (${totalMarginPct}%)`}
                         </span>
                       </button>
-                    ) : isAuto && workerLeaseDenialReason?.includes('REVISION_NOT_AUTHORIZED') && onAuthorizeRevision ? (
+                    ) : isAuto && workerEnabled && !workerLeaseIsLeader && onAuthorizeRevision ? (
                       <button
                         type="button"
                         onClick={() => void onAuthorizeRevision()}
+                        title={workerLeaseDenialReason || 'Click to hydrate state, authorize revision, and acquire worker lease'}
                         className="w-full py-2 px-2.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 shadow transition cursor-pointer"
                       >
                         <Zap className="w-4 h-4 shrink-0" />
-                        <span>Authorize Live Revision for AUTO</span>
+                        <span>Activate Worker Lease for AUTO</span>
                       </button>
                     ) : isAuto && globalPaused && onToggleGlobalPause ? (
                       <button
