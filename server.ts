@@ -58,7 +58,7 @@ export function setStateFilePathForTest(filePath: string): void {
 }
 const DEFAULT_SESSION_TTL_MS = (() => {
   const parsed = Number(process.env.SESSION_TTL_MS);
-  return Number.isFinite(parsed) && parsed >= 60_000 ? parsed : 12 * 60 * 60 * 1000;
+  return Number.isFinite(parsed) && parsed >= 60_000 ? parsed : 30 * 24 * 60 * 60 * 1000;
 })();
 
 export const securityStore = new PersistentSecurityStore();
@@ -4006,6 +4006,64 @@ export async function persistDurableTradingStateForTransition(
   }
   savePersistentStateLocalOnly();
   return result;
+}
+
+export async function persistSymbolConfigsDurably(
+  epic: SymbolEpic | 'ALL',
+  context: string
+): Promise<{ ok: boolean; reason?: string }> {
+  const serializedConfigs: Record<string, any> = {};
+  const serializedModeVersions: Record<string, number> = {};
+  for (const ep of getActiveEpics()) {
+    if (symbolsState[ep]?.config) {
+      serializedConfigs[ep] = { ...symbolsState[ep].config };
+    }
+    serializedModeVersions[ep] = modeVersions[ep] || 1;
+  }
+
+  let savedToFirestore = false;
+  let lastReason: string | undefined;
+
+  if (isLeaderWorker && leaderFencingToken > 0 && !isShuttingDown) {
+    const fullRes = await persistDurableTradingStateForTransition(epic, context);
+    if (fullRes.ok) {
+      savedToFirestore = true;
+    } else {
+      lastReason = fullRes.reason;
+    }
+  }
+
+  if (!savedToFirestore && process.env.CANDIDATE_VERIFICATION_MODE !== 'true') {
+    const patchRes = await securityStore
+      .patchOperatorSymbolConfigs({
+        symbolConfigs: serializedConfigs,
+        modeVersions: serializedModeVersions,
+      })
+      .catch(err => ({ ok: false as const, reason: err?.message || String(err) }));
+    if (patchRes.ok) {
+      savedToFirestore = true;
+    } else {
+      lastReason = patchRes.reason;
+      const existingState = await securityStore.getDurableTradingState().catch(() => ({ ok: false, exists: false } as any));
+      if (existingState?.ok && existingState.exists) {
+        const fallbackRes = await persistDurableTradingState({
+          allowOperatorRecoveryWithoutLease: true,
+          source: 'OPERATOR_RECOVERY',
+        }).catch(err => ({ ok: false as const, reason: err?.message || String(err) }));
+        if (fallbackRes.ok) {
+          savedToFirestore = true;
+        } else {
+          lastReason = fallbackRes.reason;
+        }
+      }
+    }
+    if (!savedToFirestore && lastReason) {
+      addLog('WARN', 'Durable-State', epic, `[SYMBOL_CONFIG_PERSIST_WARN] ${context}: ${lastReason}`);
+    }
+    savePersistentStateLocalOnly();
+  }
+
+  return savedToFirestore ? { ok: true } : { ok: false, reason: lastReason };
 }
 
 /**
@@ -16842,6 +16900,10 @@ app.post('/api/bot/ui-state', (req: Request, res: Response) => {
 // API: Update Strategy Config & Authoritative AUTO/MANUAL Mode for a Symbol (Requirement 1, 6, 7)
 app.post('/api/bot/symbol-config', async (req: Request, res: Response) => {
   const { epic, config } = req.body as { epic: SymbolEpic; config: Partial<SymbolStrategyConfig> };
+  // Hydrate durable state BEFORE applying operator changes so hydration can never overwrite the user's new toggle/lot sizes.
+  if (!durableTradingStateHydrated && process.env.CANDIDATE_VERIFICATION_MODE !== 'true' && !activeTestBrokerAdapter) {
+    await restoreDurableTradingStateBeforeExecution().catch(() => null);
+  }
   const sym = symbolsState[epic];
   if (!sym) {
     return res.status(404).json({ error: 'Symbol not found' });
@@ -16918,9 +16980,7 @@ app.post('/api/bot/symbol-config', async (req: Request, res: Response) => {
             })
             .catch(() => {});
         }
-        if (!durableTradingStateHydrated) {
-          await restoreDurableTradingStateBeforeExecution().catch(() => null);
-        }
+        // Hydration already ran before applying config above; avoid re-hydrating here so user's autoMode is never overwritten.
         const curRev = (process.env.K_REVISION || '').trim();
         if (curRev && curRev !== 'local-dev') {
           const prevAuth = await securityStore.getDeploymentAuthority().catch(() => null);
@@ -16967,20 +17027,7 @@ app.post('/api/bot/symbol-config', async (req: Request, res: Response) => {
     await reconcileWaveStateAndEvaluateConfirmedBricks(sym, false, autoJustActivated);
   }
 
-  if (isLeaderWorker && leaderFencingToken > 0 && !isShuttingDown) {
-    await persistDurableTradingStateForTransition(epic, 'SYMBOL_CONFIG_UPDATE');
-  } else {
-    const existingState = await securityStore.getDurableTradingState().catch(() => ({ ok: false, exists: false } as any));
-    if (existingState?.ok && existingState.exists) {
-      await persistDurableTradingState({
-        allowOperatorRecoveryWithoutLease: true,
-        source: 'OPERATOR_RECOVERY',
-      }).catch(err => {
-        addLog('WARN', 'Durable-State', epic, `[SYMBOL_CONFIG_PERSIST_WARN] ${err?.message || err}`);
-      });
-    }
-    savePersistentStateLocalOnly();
-  }
+  await persistSymbolConfigsDurably(epic, 'SYMBOL_CONFIG_UPDATE');
   res.json({
     success: true,
     running: !emergencyStop && !globalPaused,
@@ -18912,10 +18959,16 @@ app.post('/api/bot/deploy-package', async (req: Request, res: Response) => {
   }
 
   sym.config.allocationMode = 'lot';
+  const lotUpdated =
+    (typeof lot1Size === 'number' && lot1Size > 0 && Number(lot1Size) !== sym.config.lot1Size) ||
+    (typeof lot2Size === 'number' && lot2Size > 0 && Number(lot2Size) !== sym.config.lot2Size);
   if (typeof lot1Size === 'number' && lot1Size > 0) sym.config.lot1Size = Number(lot1Size);
   if (typeof lot2Size === 'number' && lot2Size > 0) sym.config.lot2Size = Number(lot2Size);
   if (typeof lot1MarginPct === 'number' && lot1MarginPct > 0) sym.config.lot1MarginPct = Number(lot1MarginPct);
   if (typeof lot2MarginPct === 'number' && lot2MarginPct > 0) sym.config.lot2MarginPct = Number(lot2MarginPct);
+  if (lotUpdated) {
+    await persistSymbolConfigsDurably(epic, 'MANUAL_DEPLOY_LOT_UPDATE').catch(() => {});
+  }
 
   const resolvedInitMode: 'MANUAL' = 'MANUAL';
 
@@ -19495,6 +19548,7 @@ app.post('/api/bot/panic-stop', async (req: Request, res: Response) => {
     updatedBySessionId: authCtx.sessionId,
     reason: String(req.body?.reason || 'Operator activated Emergency Stop').slice(0, 200),
   }).catch(() => {});
+  await persistSymbolConfigsDurably('ALL', 'EMERGENCY_STOP_MANUAL_RESET').catch(() => {});
   savePersistentStateLocalOnly();
 
   await recordManualOperatorAudit({

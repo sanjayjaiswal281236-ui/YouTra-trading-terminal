@@ -103,8 +103,32 @@ function formatRemainingTime(iso: string | null): string {
   if (!iso) return '';
   const ms = new Date(iso).getTime() - Date.now();
   if (Number.isNaN(ms) || ms <= 0) return 'Expired';
-  const mins = Math.max(1, Math.ceil(ms / 60000));
-  return `${mins} min remaining`;
+  const totalMins = Math.max(1, Math.ceil(ms / 60000));
+  if (totalMins >= 1440) {
+    const days = Math.floor(totalMins / 1440);
+    const hrs = Math.floor((totalMins % 1440) / 60);
+    return hrs > 0 ? `${days}d ${hrs}h remaining` : `${days} day${days === 1 ? '' : 's'} remaining`;
+  }
+  if (totalMins >= 60) {
+    const hrs = Math.floor(totalMins / 60);
+    const mins = totalMins % 60;
+    return mins > 0 ? `${hrs}h ${mins}m remaining` : `${hrs} hr${hrs === 1 ? '' : 's'} remaining`;
+  }
+  return `${totalMins} min remaining`;
+}
+
+function formatSessionDurationMinutes(minutes: number | undefined): string {
+  const mins = Number(minutes || 60);
+  if (!Number.isFinite(mins) || mins <= 0) return '60 minutes';
+  if (mins >= 1440 && mins % 1440 === 0) {
+    const days = mins / 1440;
+    return `${days} day${days === 1 ? '' : 's'}`;
+  }
+  if (mins >= 60 && mins % 60 === 0) {
+    const hrs = mins / 60;
+    return `${hrs} hour${hrs === 1 ? '' : 's'}`;
+  }
+  return `${mins} minutes`;
 }
 
 function describeHostingStage(stage: SetupStatusPayload['hostingEnvironment']['stage']): string {
@@ -802,7 +826,7 @@ export const FriendlyUnlockScreen: React.FC<FriendlyUnlockScreenProps> = ({
           </div>
           <div className="flex items-center justify-between">
             <span className="text-gray-500 dark:text-slate-400">Session Duration</span>
-            <span className="text-gray-800 dark:text-slate-200">{setupStatus?.sessionTtlMinutes || 60} minutes</span>
+            <span className="text-gray-800 dark:text-slate-200">{formatSessionDurationMinutes(setupStatus?.sessionTtlMinutes)}</span>
           </div>
         </div>
 

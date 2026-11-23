@@ -408,6 +408,10 @@ export interface BackingStoreAdapter {
       allowOperatorRecoveryWithoutLease?: boolean;
     }
   ): Promise<{ ok: true; record: DurableTradingStateRecord } | { ok: false; reason: string }>;
+  patchOperatorSymbolConfigs(params: {
+    symbolConfigs: Record<string, any>;
+    modeVersions?: Record<string, number>;
+  }): Promise<{ ok: true } | { ok: false; reason: string }>;
   appendOperatorAuditLog(entry: OperatorAuditLogRecord): Promise<void>;
   getOperatorAuditLogById(auditId: string): Promise<OperatorAuditLogRecord | null>;
   listOperatorAuditLogs(limit?: number): Promise<OperatorAuditLogRecord[]>;
@@ -1779,6 +1783,65 @@ export class RealFirestoreAdapter implements BackingStoreAdapter {
     }
   }
 
+  async patchOperatorSymbolConfigs(params: {
+    symbolConfigs: Record<string, any>;
+    modeVersions?: Record<string, number>;
+  }): Promise<{ ok: true } | { ok: false; reason: string }> {
+    if (isCandidateVerificationMode()) {
+      return {
+        ok: false,
+        reason: 'CANDIDATE_VERIFICATION_MODE_LOCKED: Candidate revisions cannot mutate durable trading state.',
+      };
+    }
+    if (!this.db) {
+      return { ok: false, reason: 'FIRESTORE_UNCONFIGURED_FAIL_CLOSED: Persistent Firestore storage unavailable.' };
+    }
+    const nowMs = Date.now();
+    try {
+      const stateRef = this.db.collection(TRADING_STATE_COLLECTION).doc(TRADING_STATE_DOC_ID);
+      return await this.db.runTransaction(async transaction => {
+        const snap = await transaction.get(stateRef);
+        if (!snap.exists) {
+          return { ok: false, reason: 'DURABLE_TRADING_STATE_DOC_MISSING' };
+        }
+        const existing = snap.data() as DurableTradingStateRecord;
+        const mergedSymbolConfigs: Record<string, any> = {
+          ...(existing.symbolConfigs && typeof existing.symbolConfigs === 'object' ? existing.symbolConfigs : {}),
+        };
+        for (const [ep, cfg] of Object.entries(params.symbolConfigs || {})) {
+          if (cfg && typeof cfg === 'object') {
+            mergedSymbolConfigs[ep] = {
+              ...(mergedSymbolConfigs[ep] && typeof mergedSymbolConfigs[ep] === 'object' ? mergedSymbolConfigs[ep] : {}),
+              ...cfg,
+            };
+          }
+        }
+        const mergedModeVersions: Record<string, number> = {
+          ...(existing.modeVersions && typeof existing.modeVersions === 'object' ? existing.modeVersions : {}),
+        };
+        for (const [ep, ver] of Object.entries(params.modeVersions || {})) {
+          if (typeof ver === 'number' && Number.isFinite(ver)) {
+            mergedModeVersions[ep] = Math.max(Number(mergedModeVersions[ep] || 1), ver);
+          }
+        }
+        transaction.set(
+          stateRef,
+          {
+            symbolConfigs: mergedSymbolConfigs,
+            modeVersions: mergedModeVersions,
+            updatedAtMs: nowMs,
+            updatedAt: new Date(nowMs).toISOString(),
+          },
+          { merge: true }
+        );
+        return { ok: true };
+      });
+    } catch (err: any) {
+      const classified = classifyFirestoreError(err);
+      return { ok: false, reason: `FIRESTORE_CONFIG_PATCH_ERROR (${classified.code}: ${classified.message})` };
+    }
+  }
+
   async appendOperatorAuditLog(entry: OperatorAuditLogRecord): Promise<void> {
     if (!this.db) {
       throw new Error('FIRESTORE_UNCONFIGURED_FAIL_CLOSED: Cannot persist operator audit log without Firestore.');
@@ -2950,6 +3013,49 @@ export class InProcessTestStoreAdapter implements BackingStoreAdapter {
     };
     this.durableTradingState = saved;
     return { ok: true, record: JSON.parse(JSON.stringify(saved)) };
+  }
+
+  async patchOperatorSymbolConfigs(params: {
+    symbolConfigs: Record<string, any>;
+    modeVersions?: Record<string, number>;
+  }): Promise<{ ok: true } | { ok: false; reason: string }> {
+    if (isCandidateVerificationMode()) {
+      return {
+        ok: false,
+        reason: 'CANDIDATE_VERIFICATION_MODE_LOCKED: Candidate revisions cannot mutate durable trading state.',
+      };
+    }
+    if (!this.durableTradingState) {
+      return { ok: false, reason: 'DURABLE_TRADING_STATE_DOC_MISSING' };
+    }
+    const nowMs = Date.now();
+    const mergedSymbolConfigs: Record<string, any> = {
+      ...(this.durableTradingState.symbolConfigs || {}),
+    };
+    for (const [ep, cfg] of Object.entries(params.symbolConfigs || {})) {
+      if (cfg && typeof cfg === 'object') {
+        mergedSymbolConfigs[ep] = {
+          ...(mergedSymbolConfigs[ep] || {}),
+          ...JSON.parse(JSON.stringify(cfg)),
+        };
+      }
+    }
+    const mergedModeVersions: Record<string, number> = {
+      ...(this.durableTradingState.modeVersions || {}),
+    };
+    for (const [ep, ver] of Object.entries(params.modeVersions || {})) {
+      if (typeof ver === 'number' && Number.isFinite(ver)) {
+        mergedModeVersions[ep] = Math.max(Number(mergedModeVersions[ep] || 1), ver);
+      }
+    }
+    this.durableTradingState = {
+      ...this.durableTradingState,
+      symbolConfigs: mergedSymbolConfigs,
+      modeVersions: mergedModeVersions,
+      updatedAtMs: nowMs,
+      updatedAt: new Date(nowMs).toISOString(),
+    };
+    return { ok: true };
   }
 
   async appendOperatorAuditLog(entry: OperatorAuditLogRecord): Promise<void> {
@@ -4329,6 +4435,17 @@ export class PersistentSecurityStore {
     }
   ): Promise<{ ok: true; record: DurableTradingStateRecord } | { ok: false; reason: string }> {
     const res = await this.adapter.saveDurableTradingState(state, options);
+    if (res.ok && this.adapter.kind === 'firestore' && this.cachedHealth?.status.available) {
+      this.cachedHealth.fetchedAt = Date.now();
+    }
+    return res;
+  }
+
+  async patchOperatorSymbolConfigs(params: {
+    symbolConfigs: Record<string, any>;
+    modeVersions?: Record<string, number>;
+  }): Promise<{ ok: true } | { ok: false; reason: string }> {
+    const res = await this.adapter.patchOperatorSymbolConfigs(params);
     if (res.ok && this.adapter.kind === 'firestore' && this.cachedHealth?.status.available) {
       this.cachedHealth.fetchedAt = Date.now();
     }
