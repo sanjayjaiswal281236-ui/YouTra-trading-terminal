@@ -2838,6 +2838,7 @@ let lastEvaluatedConfirmedBrickIdx: Record<SymbolEpic, number> = {
   BTCUSD: 0,
   USOIL: 0,
 };
+const lastManualReadOnlyConfirmedBrickIdx: Record<string, number> = {};
 
 type RenkoDataSourceKey = 'CAPITAL' | 'YAHOO';
 
@@ -5967,8 +5968,10 @@ export function setConfiguredMaxMarginAllocationUsd(
   for (const ep of getActiveEpics()) {
     const s = symbolsState[ep];
     if (s) {
-      s.config.lot1Size = calcLotSizeFromMarginPct(s, s.config.lot1MarginPct);
-      s.config.lot2Size = calcLotSizeFromMarginPct(s, s.config.lot2MarginPct);
+      if (s.config.allocationMode !== 'lot') {
+        s.config.lot1Size = calcLotSizeFromMarginPct(s, s.config.lot1MarginPct);
+        s.config.lot2Size = calcLotSizeFromMarginPct(s, s.config.lot2MarginPct);
+      }
       s.activeMarginPct = Number((s.config.lot1MarginPct + s.config.lot2MarginPct).toFixed(2));
     }
   }
@@ -7759,6 +7762,243 @@ export async function resolveExecutionIntentByOperator(params: {
   savePersistentStateLocalOnly();
 
   return { ok: true, statusCode: 200, idempotentReplay: false, intent: updatedIntent };
+}
+
+let lastStaleHandoverReconcileAtMs = 0;
+
+/**
+ * Broker-verified automatic recovery for abandoned/stale unresolved execution intents
+ * left behind by a terminated or superseded Cloud Run revision (e.g. during a deploy or
+ * Firestore quota spike). Never guesses: queries Capital.com read-only GET /positions and
+ * GET /workingorders and resolves an intent ONLY when broker evidence is unambiguous.
+ */
+export async function reconcileStaleHandoverIntentsAgainstBroker(
+  acct: LivePortfolio,
+  options?: { force?: boolean; nowMs?: number }
+): Promise<{ attempted: boolean; resolvedCount: number; remainingCount: number; notes: string }> {
+  const nowMs = options?.nowMs ?? Date.now();
+  if (process.env.CANDIDATE_VERIFICATION_MODE === 'true') {
+    return { attempted: false, resolvedCount: 0, remainingCount: 0, notes: 'Skipped in candidate verification mode.' };
+  }
+  if (!acct?.connected) {
+    return { attempted: false, resolvedCount: 0, remainingCount: 0, notes: 'Skipped while broker is disconnected.' };
+  }
+  if (!options?.force && nowMs - lastStaleHandoverReconcileAtMs < 60_000) {
+    return { attempted: false, resolvedCount: 0, remainingCount: 0, notes: 'Throttled (60s cooldown).' };
+  }
+  lastStaleHandoverReconcileAtMs = nowMs;
+
+  const [leaseRecord, unresolved] = await Promise.all([
+    securityStore.getWorkerLeaseRecord().catch(() => null),
+    securityStore.listUnresolvedExecutionIntents().catch(() => [] as ExecutionIntentRecord[]),
+  ]);
+  if (unresolved.length === 0) {
+    return { attempted: true, resolvedCount: 0, remainingCount: 0, notes: 'No unresolved intents.' };
+  }
+
+  const curKRev = (process.env.K_REVISION || '').trim();
+  const activeSameRevisionPeer = Boolean(
+    leaseRecord &&
+      leaseRecord.workerId !== WORKER_ID &&
+      leaseRecord.status === 'active' &&
+      nowMs < leaseRecord.expiresAtMs &&
+      (!curKRev || leaseRecord.revision === curKRev)
+  );
+  if (activeSameRevisionPeer) {
+    return {
+      attempted: true,
+      resolvedCount: 0,
+      remainingCount: unresolved.length,
+      notes: `Active same-revision peer ${leaseRecord?.workerId} still holds unexpired lease; deferring reconciliation.`,
+    };
+  }
+
+  const STALE_INTENT_AGE_MS = 120_000;
+  const eligible = unresolved.filter(intent => {
+    if (intent.workerId === WORKER_ID) return false;
+    const fromSupersededRevision = Boolean(
+      curKRev && curKRev !== 'local-dev' && intent.revision && intent.revision !== curKRev
+    );
+    const updatedAt = Number(intent.updatedAtMs || intent.createdAtMs || 0);
+    const isStaleByAge = updatedAt > 0 && nowMs - updatedAt >= STALE_INTENT_AGE_MS;
+    return fromSupersededRevision || isStaleByAge;
+  });
+
+  if (eligible.length === 0) {
+    return {
+      attempted: true,
+      resolvedCount: 0,
+      remainingCount: unresolved.length,
+      notes: 'Unresolved intents are still recent/in-flight; waiting before broker verification.',
+    };
+  }
+
+  const [posRes, ordRes] = await Promise.all([
+    capitalFetch(acct, '/positions', { method: 'GET' }).catch(() => ({ ok: false, data: null } as CapitalFetchResult)),
+    capitalFetch(acct, '/workingorders', { method: 'GET' }).catch(() => ({ ok: false, data: null } as CapitalFetchResult)),
+  ]);
+  if (!posRes.ok || !ordRes.ok || !Array.isArray(posRes.data?.positions) || !Array.isArray(ordRes.data?.workingOrders)) {
+    return {
+      attempted: true,
+      resolvedCount: 0,
+      remainingCount: unresolved.length,
+      notes: 'Fail-closed: could not read live Capital.com positions/workingorders for stale intent verification.',
+    };
+  }
+
+  const livePositions: any[] = posRes.data.positions;
+  const liveOrders: any[] = ordRes.data.workingOrders;
+  const livePosDealIds = new Set<string>(
+    livePositions.map(x => String(x?.position?.dealId || x?.dealId || '')).filter(Boolean)
+  );
+  const liveOrdDealIds = new Set<string>(
+    liveOrders.map(x => String(x?.workingOrderData?.dealId || x?.dealId || '')).filter(Boolean)
+  );
+
+  let resolvedCount = 0;
+  for (const intent of eligible) {
+    const orderType = String(intent.intendedOrderType || '').toUpperCase();
+    const isClosePos =
+      orderType === 'CLOSE' ||
+      orderType === 'CLOSE_POSITION' ||
+      intent.intentId.startsWith('intent-close-pos-');
+    const isCancelOrd =
+      orderType === 'CANCEL' ||
+      orderType === 'CANCEL_WORKING_ORDER' ||
+      intent.intentId.startsWith('intent-cancel-ord-');
+    const isModify =
+      orderType === 'STOP_MODIFY' ||
+      orderType === 'TP_MODIFY' ||
+      orderType === 'STOP_TP_MODIFY' ||
+      orderType.includes('MODIFY') ||
+      intent.intentId.startsWith('intent-sltp-');
+
+    let resolution: 'CONFIRMED' | 'REJECTED' | null = null;
+    let brokerDealId: string | null = intent.brokerDealId ?? null;
+    let notes = '';
+
+    if (isClosePos) {
+      const targetDealId =
+        intent.brokerDealId ||
+        (intent.intentId.match(/^intent-close-pos-(.+?)-close-/)?.[1] ?? null) ||
+        (typeof intent.waveId === 'string' && intent.waveId.startsWith('close-') ? intent.waveId.slice(6) : null);
+      if (targetDealId) {
+        if (!livePosDealIds.has(targetDealId)) {
+          resolution = 'CONFIRMED';
+          brokerDealId = targetDealId;
+          notes = `Auto-reconciled stale CLOSE intent (${intent.intentId}) from superseded/expired worker: verified via Capital.com GET /positions that deal ${targetDealId} is closed.`;
+        } else {
+          resolution = 'REJECTED';
+          brokerDealId = null;
+          notes = `Auto-reconciled stale CLOSE intent (${intent.intentId}) from superseded/expired worker: verified via Capital.com GET /positions that deal ${targetDealId} is still open.`;
+        }
+      }
+    } else if (isCancelOrd) {
+      const targetDealId =
+        intent.brokerDealId ||
+        (intent.intentId.match(/^intent-cancel-ord-(.+?)-cancel-/)?.[1] ?? null) ||
+        (typeof intent.waveId === 'string' && intent.waveId.startsWith('cancel-') ? intent.waveId.slice(7) : null);
+      if (targetDealId) {
+        if (!liveOrdDealIds.has(targetDealId)) {
+          resolution = 'CONFIRMED';
+          brokerDealId = targetDealId;
+          notes = `Auto-reconciled stale CANCEL intent (${intent.intentId}): verified via Capital.com GET /workingorders that order ${targetDealId} is no longer working.`;
+        } else {
+          resolution = 'REJECTED';
+          brokerDealId = null;
+          notes = `Auto-reconciled stale CANCEL intent (${intent.intentId}): verified via Capital.com GET /workingorders that order ${targetDealId} is still working.`;
+        }
+      }
+    } else if (isModify) {
+      const targetDealId = intent.brokerDealId || null;
+      if (!targetDealId || !livePosDealIds.has(targetDealId)) {
+        resolution = 'CONFIRMED';
+        brokerDealId = targetDealId;
+        notes = `Auto-reconciled stale ${orderType || 'MODIFY'} intent (${intent.intentId}): target position is already closed on Capital.com.`;
+      } else {
+        resolution = 'REJECTED';
+        brokerDealId = null;
+        notes = `Auto-reconciled stale ${orderType || 'MODIFY'} intent (${intent.intentId}): abandoned before confirmation; protective SL/TP sync will re-verify on next cycle.`;
+      }
+    } else {
+      // LIMIT / MARKET entry order creation: verify via confirm reference or live broker snapshot
+      if (intent.brokerDealReference) {
+        const conf = await capitalFetch(acct, `/confirms/${intent.brokerDealReference}`, { method: 'GET' }).catch(
+          () => null
+        );
+        const confStatus = String(conf?.data?.dealStatus || '').toUpperCase();
+        const confDealId =
+          conf?.data?.dealId || conf?.data?.affectedDeals?.[0]?.dealId || intent.brokerDealId || null;
+        if (conf?.ok && confStatus === 'REJECTED') {
+          resolution = 'REJECTED';
+          brokerDealId = null;
+          notes = `Auto-reconciled stale entry intent (${intent.intentId}): Capital.com /confirms/${intent.brokerDealReference} reported REJECTED.`;
+        } else if (conf?.ok && ['ACCEPTED', 'OPEN'].includes(confStatus) && confDealId) {
+          resolution = 'CONFIRMED';
+          brokerDealId = String(confDealId);
+          notes = `Auto-reconciled stale entry intent (${intent.intentId}): Capital.com /confirms/${intent.brokerDealReference} confirmed deal ${confDealId}.`;
+        }
+      }
+      if (!resolution && intent.brokerDealId) {
+        if (livePosDealIds.has(intent.brokerDealId) || liveOrdDealIds.has(intent.brokerDealId)) {
+          resolution = 'CONFIRMED';
+          brokerDealId = intent.brokerDealId;
+          notes = `Auto-reconciled stale entry intent (${intent.intentId}): brokerDealId ${intent.brokerDealId} is active on Capital.com.`;
+        } else {
+          resolution = 'REJECTED';
+          brokerDealId = null;
+          notes = `Auto-reconciled stale entry intent (${intent.intentId}): brokerDealId ${intent.brokerDealId} not present on Capital.com.`;
+        }
+      }
+      if (!resolution) {
+        const brokerEpic = BROKER_EPIC_MAP[intent.epic as SymbolEpic] || intent.epic;
+        const matchingBrokerPos = livePositions.some(
+          x => String(x?.market?.epic || '') === brokerEpic && String(x?.position?.direction || '') === intent.direction
+        );
+        const matchingBrokerOrd = liveOrders.some(
+          x =>
+            String(x?.marketData?.epic || x?.workingOrderData?.epic || '') === brokerEpic &&
+            String(x?.workingOrderData?.direction || '') === intent.direction
+        );
+        if (!matchingBrokerPos && !matchingBrokerOrd) {
+          resolution = 'REJECTED';
+          brokerDealId = null;
+          notes = `Auto-reconciled stale entry intent (${intent.intentId}): verified zero open positions and zero working orders on Capital.com for ${brokerEpic} ${intent.direction}.`;
+        }
+      }
+    }
+
+    if (resolution) {
+      const resolved = await resolveExecutionIntentByOperator({
+        intentId: intent.intentId,
+        resolution,
+        brokerDealId,
+        operatorId: 'auto-handover-reconciler',
+        notes,
+      }).catch(err => ({ ok: false, reason: err?.message || String(err) }));
+      if (resolved.ok) {
+        resolvedCount++;
+        addLog(
+          'SUCCESS',
+          'Leader-Election',
+          (intent.epic as SymbolEpic) || 'ALL',
+          `[STALE_INTENT_AUTO_RECONCILED] Resolved abandoned intent ${intent.intentId} as ${resolution}. ${notes}`
+        );
+      }
+    }
+  }
+
+  const remainingCount = Math.max(0, unresolved.length - resolvedCount);
+  if (resolvedCount > 0 && remainingCount === 0) {
+    lastWorkerLeaseDenialReason = null;
+    lastLeaseAttemptAtMs = 0;
+  }
+  return {
+    attempted: true,
+    resolvedCount,
+    remainingCount,
+    notes: `Reconciled ${resolvedCount}/${unresolved.length} stale handover intent(s) against live Capital.com state.`,
+  };
 }
 
 /**
@@ -13065,30 +13305,39 @@ export async function recomputeRenkoForSymbol(
     nextRedBrickPrice: nextRedThreshold,
   };
 
-  // Update dynamic lot sizes from Margin %
-  sym.config.lot1Size = calcLotSizeFromMarginPct(sym, sym.config.lot1MarginPct);
-  sym.config.lot2Size = calcLotSizeFromMarginPct(sym, sym.config.lot2MarginPct);
+  // Update dynamic lot sizes from Margin % ONLY when in margin allocation mode (preserve explicit LOT SIZE values)
+  if (sym.config.allocationMode !== 'lot') {
+    sym.config.lot1Size = calcLotSizeFromMarginPct(sym, sym.config.lot1MarginPct);
+    sym.config.lot2Size = calcLotSizeFromMarginPct(sym, sym.config.lot2MarginPct);
+  }
 
   // Determine if a NEW confirmed Renko brick closed on this evaluation
+  const activeManualWave = Boolean(manualWaveStates[sym.epic]?.waveId);
+  if (options?.chartOnlyReadOnly) {
+    // Keep chart-only read-only refreshes completely isolated from autonomous confirmed-brick and crossover tracking
+    populateReadOnlyChartSignalLevelsForSymbol(sym);
+    if (activeManualWave) {
+      const prevManIdx = lastManualReadOnlyConfirmedBrickIdx[sym.epic] || 0;
+      const manualNewBrickClosed = prevManIdx > 0 && totalBricks > prevManIdx;
+      if (totalBricks > 0) {
+        lastManualReadOnlyConfirmedBrickIdx[sym.epic] = totalBricks;
+      }
+      await reconcileWaveStateAndEvaluateConfirmedBricks(sym, manualNewBrickClosed, false, 'MANUAL');
+    }
+    return;
+  }
+
   const prevConfirmedIdx = lastEvaluatedConfirmedBrickIdx[sym.epic] || 0;
   const isInitialSeed = prevConfirmedIdx === 0 && totalBricks > 0;
   const newConfirmedBrickClosed = !isInitialSeed && totalBricks > prevConfirmedIdx;
   if (totalBricks > 0) {
     lastEvaluatedConfirmedBrickIdx[sym.epic] = totalBricks;
+    lastManualReadOnlyConfirmedBrickIdx[sym.epic] = totalBricks;
   }
 
-  const activeManualWave = Boolean(manualWaveStates[sym.epic]?.waveId);
-  if (options?.chartOnlyReadOnly && !activeManualWave) {
-    populateReadOnlyChartSignalLevelsForSymbol(sym);
-  } else {
-    if (options?.chartOnlyReadOnly) {
-      populateReadOnlyChartSignalLevelsForSymbol(sym);
-    } else {
-      await reconcileWaveStateAndEvaluateConfirmedBricks(sym, newConfirmedBrickClosed, autoJustActivated, 'AUTO');
-    }
-    if (activeManualWave) {
-      await reconcileWaveStateAndEvaluateConfirmedBricks(sym, newConfirmedBrickClosed, false, 'MANUAL');
-    }
+  await reconcileWaveStateAndEvaluateConfirmedBricks(sym, newConfirmedBrickClosed, autoJustActivated, 'AUTO');
+  if (activeManualWave) {
+    await reconcileWaveStateAndEvaluateConfirmedBricks(sym, newConfirmedBrickClosed, false, 'MANUAL');
   }
   prevRunSnapshot[sym.epic] = { trend: finalTrend, greenRun, redRun };
 }
@@ -14521,6 +14770,14 @@ export function startTradingWorkerBackgroundLoops(): void {
         lastWorkerLeaseDenialReason = null;
         lastLeaseAttemptAtMs = 0;
       }
+    }
+    if (
+      !isLeaderWorker &&
+      process.env.CANDIDATE_VERIFICATION_MODE !== 'true' &&
+      lastWorkerLeaseDenialReason &&
+      lastWorkerLeaseDenialReason.includes('HANDOVER_BLOCKED_UNRESOLVED_INTENTS')
+    ) {
+      await reconcileStaleHandoverIntentsAgainstBroker(portfolios[0]).catch(() => null);
     }
     const isLongBackoffStandbyDenial = Boolean(
       !isLeaderWorker &&
@@ -16729,7 +16986,19 @@ app.post('/api/bot/symbol-config', async (req: Request, res: Response) => {
           }
         }
         lastLeaseAttemptAtMs = 0;
-        await maintainWorkerLease().catch(() => false);
+        const leaseAcquired = await maintainWorkerLease().catch(() => false);
+        if (
+          !leaseAcquired &&
+          !isLeaderWorker &&
+          lastWorkerLeaseDenialReason &&
+          lastWorkerLeaseDenialReason.includes('HANDOVER_BLOCKED_UNRESOLVED_INTENTS')
+        ) {
+          const rec = await reconcileStaleHandoverIntentsAgainstBroker(portfolios[0], { force: true }).catch(() => null);
+          if (rec && rec.resolvedCount > 0 && rec.remainingCount === 0) {
+            lastLeaseAttemptAtMs = 0;
+            await maintainWorkerLease().catch(() => false);
+          }
+        }
         startTradingWorkerBackgroundLoops();
       }
     }
