@@ -15226,12 +15226,20 @@ export class ReadOnlyCapitalMarketDataService {
     }
     void this.syncOnce();
     this.intervalId = setInterval(() => {
-      // If trading worker is NOT enabled (or is paused/stopped), ReadOnlyCapitalMarketDataService keeps live quotes & Renko chart updated
+      // Keep live quotes, 15m candles, account balance, and read-only Renko charts updating
+      // whenever the autonomous trading worker is not actively leading/syncing
+      // (disabled, paused, emergency-stopped, standby revision awaiting authorization, or unhydrated).
+      const autonomousWorkerSyncActive =
+        isTradingWorkerEnabled() &&
+        !emergencyStop &&
+        !globalPaused &&
+        isLeaderWorker &&
+        durableTradingStateHydrated;
       if (
         !isReadOnlyMarketPollingDisabled() &&
         !isShuttingDown &&
         !activeTestBrokerAdapter &&
-        (!isTradingWorkerEnabled() || emergencyStop || globalPaused)
+        !autonomousWorkerSyncActive
       ) {
         void this.syncOnce();
       }
@@ -16480,8 +16488,14 @@ export const manualCapitalExecutionService = new ManualCapitalExecutionService()
 // API: Get Full Live Bot Status (Authoritative Backend State)
 app.get('/api/bot/status', (req: Request, res: Response) => {
   try {
+    const autonomousWorkerSyncActive =
+      isTradingWorkerEnabled() &&
+      !emergencyStop &&
+      !globalPaused &&
+      isLeaderWorker &&
+      durableTradingStateHydrated;
     if (
-      !isTradingWorkerEnabled() &&
+      !autonomousWorkerSyncActive &&
       !activeTestBrokerAdapter &&
       !isShuttingDown &&
       authStatus === 'CONNECTED' &&
