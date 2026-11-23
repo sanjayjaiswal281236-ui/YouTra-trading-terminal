@@ -272,9 +272,9 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
                   </div>
                 </div>
                 <div>
-                  <div className="text-[10px] text-gray-500 dark:text-slate-400">Allocation % / Max Cap</div>
-                  <div className="text-sm font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">
-                    {acct.riskPercent}% · Max ${(acct.maxMarginAllocationUsd ?? 100).toLocaleString('en-US', { minimumFractionDigits: 0 })}
+                  <div className="text-[10px] text-gray-500 dark:text-slate-400">Order Sizing</div>
+                  <div className="text-sm font-bold text-emerald-700 dark:text-emerald-400">
+                    Fixed Lot Size
                   </div>
                 </div>
               </div>
@@ -369,49 +369,18 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
                 Your Capital.com login email, password, and API key are encrypted and kept strictly on the server — they are never transmitted back to or stored in your browser.
               </div>
 
-              <div className="grid grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-gray-600 dark:text-slate-400 mb-1">Margin Allocation (%)</label>
-                  <input
-                    type="number"
-                    step="0.1"
-                    min="0.1"
-                    max="25.0"
-                    value={editingAccount.riskPercent}
-                    onChange={e => setEditingAccount({ ...editingAccount, riskPercent: parseFloat(e.target.value) || 1.0 })}
-                    className="w-full bg-gray-50 dark:bg-[#050608] border border-gray-300 dark:border-[#2a3140] rounded-lg px-3 py-2 text-emerald-700 dark:text-emerald-400 font-mono font-bold"
-                  />
-                </div>
-                <div>
-                  <label className="block text-gray-600 dark:text-slate-400 mb-1">Max Margin Cap (USD)</label>
-                  <input
-                    type="number"
-                    step="10"
-                    min="1"
-                    max="100000"
-                    value={editingAccount.maxMarginAllocationUsd ?? 100}
-                    onChange={e =>
-                      setEditingAccount({
-                        ...editingAccount,
-                        maxMarginAllocationUsd: Math.max(1, parseFloat(e.target.value) || 100),
-                      })
-                    }
-                    className="w-full bg-gray-50 dark:bg-[#050608] border border-gray-300 dark:border-[#2a3140] rounded-lg px-3 py-2 text-blue-700 dark:text-cyan-400 font-mono font-bold"
-                  />
-                </div>
-                <div>
-                  <label className="block text-gray-600 dark:text-slate-400 mb-1">Display Leverage</label>
-                  <select
-                    value={editingAccount.leverage}
-                    onChange={e => setEditingAccount({ ...editingAccount, leverage: Number(e.target.value) })}
-                    className="w-full bg-gray-50 dark:bg-[#050608] border border-gray-300 dark:border-[#2a3140] rounded-lg px-3 py-2 text-amber-700 dark:text-amber-400 font-mono font-bold"
-                  >
-                    <option value={2}>2x (Crypto 50%)</option>
-                    <option value={10}>10x (Crude 10%)</option>
-                    <option value={20}>20x (Gold / US100 5%)</option>
-                    <option value={30}>30x</option>
-                  </select>
-                </div>
+              <div>
+                <label className="block text-gray-600 dark:text-slate-400 mb-1">Display Leverage</label>
+                <select
+                  value={editingAccount.leverage}
+                  onChange={e => setEditingAccount({ ...editingAccount, leverage: Number(e.target.value) })}
+                  className="w-full bg-gray-50 dark:bg-[#050608] border border-gray-300 dark:border-[#2a3140] rounded-lg px-3 py-2 text-amber-700 dark:text-amber-400 font-mono font-bold"
+                >
+                  <option value={2}>2x (Crypto 50%)</option>
+                  <option value={10}>10x (Crude 10%)</option>
+                  <option value={20}>20x (Gold / US100 5%)</option>
+                  <option value={30}>30x</option>
+                </select>
               </div>
 
               {/* Select Monitored Live Instruments */}

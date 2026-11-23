@@ -87,11 +87,11 @@ export const ScriptsDrawer: React.FC<ScriptsDrawerProps> = ({
 
         <div className="rounded-xl bg-gray-50 dark:bg-[#050608] border border-gray-200 dark:border-[#1f242d] p-3 space-y-1">
           <div className="text-[10px] uppercase tracking-wider text-gray-500 dark:text-slate-400 font-bold">
-            Execution Margin Allocation
+            Execution Lot Size
           </div>
           <div className="text-emerald-600 dark:text-emerald-300 font-bold tabular-nums">
-            Leg 1: {activeSymbol.config.lot1MarginPct}% ({activeSymbol.config.lot1Size} Lots) · Leg 2:{' '}
-            {activeSymbol.config.lot2MarginPct}% ({activeSymbol.config.lot2Size} Lots)
+            Leg 1: {activeSymbol.config.lot1Size || activeSymbol.minDealSize} Lots · Leg 2:{' '}
+            {activeSymbol.config.lot2Size || activeSymbol.config.lot1Size || activeSymbol.minDealSize} Lots
           </div>
           <div className="text-[11px] text-gray-500 dark:text-slate-400">
             State: {activeSymbol.config.autoMode ? 'AUTO' : 'MANUAL'} (unchanged by chart view)

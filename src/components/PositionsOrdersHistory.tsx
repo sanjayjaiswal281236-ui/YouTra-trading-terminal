@@ -264,25 +264,12 @@ export const PositionsOrdersHistory: React.FC<PositionsOrdersHistoryProps> = ({
               </div>
             </div>
             <div className={`p-2.5 rounded-xl ${insetClass}`}>
-              <div className={`text-[10px] ${textMuted}`}>Manual Exposure Guard</div>
-              <div className={`font-bold mt-0.5 ${portfolioRiskSummary.unprotectedManualExposure ? 'text-rose-400' : 'text-emerald-400'}`}>
-                {portfolioRiskSummary.unprotectedManualExposure
-                  ? 'UNPROTECTED_MANUAL_EXPOSURE'
-                  : 'PROTECTED / CLEAR'}
+              <div className={`text-[10px] ${textMuted}`}>Manual / Chart Isolation</div>
+              <div className="font-bold mt-0.5 text-emerald-400">
+                INDEPENDENT (UNTOUCHED)
               </div>
             </div>
           </div>
-
-          {portfolioRiskSummary.unprotectedManualExposure && (
-            <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/35 text-xs text-rose-200 flex items-start gap-2">
-              <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
-              <div>
-                <strong>New Autonomous Entries Blocked (UNPROTECTED_MANUAL_EXPOSURE):</strong>{' '}
-                {portfolioRiskSummary.unprotectedManualPositions.map(p => `${p.instrument} ${p.direction} ${p.size} (${p.reason})`).join('; ')}.{' '}
-                Manual broker positions remain completely untouched.
-              </div>
-            </div>
-          )}
         </div>
       )}
 

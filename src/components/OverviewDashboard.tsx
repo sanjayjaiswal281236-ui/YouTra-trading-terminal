@@ -979,8 +979,12 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                         {deployingKey === `${epic}-${isBull ? 'BUY' : 'SELL'}`
                           ? 'Deploying to Broker...'
                           : isBull
-                          ? `Deploy Qualified Long (${totalMarginPct}% Margin)`
-                          : `Deploy Qualified Short (${totalMarginPct}% Margin)`}
+                          ? `Deploy Qualified Long (${sym.config.lot1Size || sym.minDealSize} + ${
+                              sym.config.lot2Size || sym.config.lot1Size || sym.minDealSize
+                            } Lots)`
+                          : `Deploy Qualified Short (${sym.config.lot1Size || sym.minDealSize} + ${
+                              sym.config.lot2Size || sym.config.lot1Size || sym.minDealSize
+                            } Lots)`}
                       </span>
                     </button>
                   ) : (

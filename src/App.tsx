@@ -369,12 +369,15 @@ function TerminalWorkspace({
   ): Promise<any> => {
     try {
       const idempotencyKey = `pkg-${epic}-${direction}-${Date.now()}`;
+      const symCfg = symbols[epic]?.config;
       const res = await apiFetch('/api/bot/deploy-package', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify({
           epic,
           direction,
+          lot1Size: symCfg?.lot1Size && symCfg.lot1Size > 0 ? symCfg.lot1Size : undefined,
+          lot2Size: symCfg?.lot2Size && symCfg.lot2Size > 0 ? symCfg.lot2Size : undefined,
           lot1MarginPct,
           lot2MarginPct,
           initiationMode,
