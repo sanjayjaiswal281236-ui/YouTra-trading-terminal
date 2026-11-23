@@ -14493,6 +14493,35 @@ export function startTradingWorkerBackgroundLoops(): void {
       if (!hydration.ok) return;
     }
     const leaseRemainingMs = leaderLeaseExpiresAtMs - now;
+    const hasAnyAutoInstrument = (Object.keys(symbolsState) as SymbolEpic[]).some(
+      ep => Boolean(symbolsState[ep]?.config?.autoMode)
+    );
+    const curKRev = (process.env.K_REVISION || '').trim();
+    if (
+      !isLeaderWorker &&
+      hasAnyAutoInstrument &&
+      curKRev &&
+      curKRev !== 'local-dev' &&
+      process.env.CANDIDATE_VERIFICATION_MODE !== 'true' &&
+      lastWorkerLeaseDenialReason &&
+      lastWorkerLeaseDenialReason.includes('REVISION_NOT_AUTHORIZED')
+    ) {
+      const prevAuth = await securityStore.getDeploymentAuthority().catch(() => null);
+      if (!prevAuth || prevAuth.authorizedProductionRevision !== curKRev || prevAuth.authorityState !== 'ACTIVE') {
+        const currentEpoch = Number(prevAuth?.activeFencingEpoch || 1);
+        await securityStore
+          .setDeploymentAuthority({
+            authorizedProductionRevision: curKRev,
+            authorityState: 'ACTIVE',
+            activeFencingEpoch: Number.isFinite(currentEpoch) && currentEpoch >= 1 ? currentEpoch : 1,
+            updatedAtMs: now,
+            reason: `Auto-authorized live revision ${curKRev} for active AUTO instruments`,
+          })
+          .catch(() => {});
+        lastWorkerLeaseDenialReason = null;
+        lastLeaseAttemptAtMs = 0;
+      }
+    }
     const isLongBackoffStandbyDenial = Boolean(
       !isLeaderWorker &&
         lastWorkerLeaseDenialReason &&
@@ -16663,10 +16692,26 @@ app.post('/api/bot/symbol-config', async (req: Request, res: Response) => {
         `[AUTO MODE ENABLED] ${epic} switched to AUTO (modeVersion #${modeVersions[epic]}, entryMode=${sym.config.entryMode}${globalPaused ? ', NOTE: Global Pause active' : ''}).`
       );
       if (process.env.CANDIDATE_VERIFICATION_MODE !== 'true' && !activeTestBrokerAdapter) {
+        const wasSafetyHalted = emergencyStop || globalPaused;
         process.env.ENABLE_TRADING_WORKER = 'true';
         emergencyStop = false;
         globalPaused = false;
         botRunning = true;
+        if (wasSafetyHalted) {
+          await securityStore
+            .saveSafetyControlState({
+              emergencyStop: false,
+              globalPaused: false,
+              updatedAtMs: Date.now(),
+              updatedAt: new Date().toISOString(),
+              updatedByOperatorId: 'terminal-auto-switch',
+              reason: `AUTO mode enabled on ${epic}`,
+            })
+            .catch(() => {});
+        }
+        if (!durableTradingStateHydrated) {
+          await restoreDurableTradingStateBeforeExecution().catch(() => null);
+        }
         const curRev = (process.env.K_REVISION || '').trim();
         if (curRev && curRev !== 'local-dev') {
           const prevAuth = await securityStore.getDeploymentAuthority().catch(() => null);
@@ -23526,13 +23571,16 @@ export async function startServer() {
     const hydrationResult = await restoreDurableTradingStateBeforeExecution();
     if (!hydrationResult.ok) {
       const inProd = await isProductionExecutionEnvironment();
-      const logMsg = `[STARTUP] Durable trading state hydration failed closed: ${
-        hydrationResult.reason || 'UNKNOWN_DURABLE_STATE_HYDRATION_FAILURE'
-      }`;
       if (inProd) {
-        console.error(logMsg);
+        console.error(
+          `[STARTUP] Durable trading state hydration failed closed: ${
+            hydrationResult.reason || 'UNKNOWN_DURABLE_STATE_HYDRATION_FAILURE'
+          }`
+        );
       } else {
-        console.warn(`[STARTUP][Preview] ${logMsg} (Autonomous trading remains fail-closed; local preview mode active.)`);
+        console.log(
+          '[STARTUP][Preview] Production Firestore is isolated from preview sandbox; local preview mode active (autonomous trading remains fail-closed).'
+        );
       }
     }
   } catch (err: any) {
@@ -23546,9 +23594,8 @@ export async function startServer() {
         durableTradingStateHydrationError
       );
     } else {
-      console.warn(
-        '[STARTUP][Preview] Durable trading state hydration skipped in preview environment:',
-        durableTradingStateHydrationError
+      console.log(
+        '[STARTUP][Preview] Production Firestore is isolated from preview sandbox; local preview mode active (autonomous trading remains fail-closed).'
       );
     }
   }

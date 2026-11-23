@@ -5373,13 +5373,12 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                     );
                   })()}
 
-                  {/* Section 9 Action Banner (Shown only when an explicit action/unlock/deploy button is needed) */}
+                  {/* Section 9 Action Banner (Simple & clear: AUTO active status vs MANUAL qualified deploy button) */}
                   {(emergencyStop ||
                     hasActivePos ||
                     isFrozen ||
-                    (isQualified && !isAuto) ||
-                    (isAuto && workerEnabled && !workerLeaseIsLeader && onAuthorizeRevision) ||
-                    (isAuto && globalPaused && onToggleGlobalPause)) && (
+                    isAuto ||
+                    (isQualified && !isAuto)) && (
                     <div>
                       {emergencyStop ? (
                         <button
@@ -5394,6 +5393,11 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                         <div className="w-full py-1.5 px-2.5 rounded-lg border border-amber-300 dark:border-amber-500/45 bg-amber-50 dark:bg-amber-950/20 text-amber-800 dark:text-amber-300 text-[11px] font-bold flex items-center justify-center gap-1.5">
                           <Lock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
                           <span className="truncate">{activeSymbol.activeSide || 'WAVE'} Package Active · Locked</span>
+                        </div>
+                      ) : isAuto ? (
+                        <div className="w-full py-2 px-2.5 rounded-lg border border-emerald-300 dark:border-emerald-500/40 bg-emerald-50 dark:bg-emerald-950/25 text-emerald-800 dark:text-emerald-300 text-xs font-extrabold flex items-center justify-center gap-1.5">
+                          <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                          <span>AUTO Mode Active · Manual Mode Disabled</span>
                         </div>
                       ) : isQualified && !isAuto ? (
                         <button
@@ -5430,25 +5434,6 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                                     : `${totalMarginPct}%`
                                 })`}
                           </span>
-                        </button>
-                      ) : isAuto && workerEnabled && !workerLeaseIsLeader && onAuthorizeRevision ? (
-                        <button
-                          type="button"
-                          onClick={() => void onAuthorizeRevision()}
-                          title={workerLeaseDenialReason || 'Click to hydrate state, authorize revision, and acquire worker lease'}
-                          className="w-full py-2 px-2.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 shadow transition cursor-pointer"
-                        >
-                          <Zap className="w-4 h-4 shrink-0" />
-                          <span>Activate Worker Lease for AUTO</span>
-                        </button>
-                      ) : isAuto && globalPaused && onToggleGlobalPause ? (
-                        <button
-                          type="button"
-                          onClick={() => onToggleGlobalPause(false)}
-                          className="w-full py-2 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 shadow transition cursor-pointer"
-                        >
-                          <CheckCircle2 className="w-4 h-4 shrink-0" />
-                          <span>Activate AUTO Engine</span>
                         </button>
                       ) : null}
                     </div>

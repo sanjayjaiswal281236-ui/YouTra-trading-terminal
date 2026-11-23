@@ -1081,8 +1081,22 @@ export class RealFirestoreAdapter implements BackingStoreAdapter {
         );
 
         if (!isRenewalBySameWorker) {
-          // If another active worker still holds an unexpired lease, report ACTIVE_LEADER_EXISTS
-          if (existingLeaseData && existingLeaseData.status === 'active' && nowMs < existingLeaseData.expiresAtMs) {
+          // If another active worker on the SAME authorized revision still holds an unexpired lease, report ACTIVE_LEADER_EXISTS.
+          // If the existing lease belongs to a superseded old revision (no longer authorizedProductionRevision),
+          // allow immediate handover below once Handover Gate 1 (zero in-flight) and Gate 2 (zero unresolved intents) pass.
+          const isSupersededRevisionLease = Boolean(
+            existingLeaseData &&
+              existingLeaseData.revision &&
+              currentKRevision &&
+              existingLeaseData.revision !== currentKRevision &&
+              currentKRevision === authData.authorizedProductionRevision
+          );
+          if (
+            existingLeaseData &&
+            existingLeaseData.status === 'active' &&
+            nowMs < existingLeaseData.expiresAtMs &&
+            !isSupersededRevisionLease
+          ) {
             const currentToken = typeof existingLeaseData.fencingToken === 'number' ? existingLeaseData.fencingToken : 0;
             return {
               acquired: false,

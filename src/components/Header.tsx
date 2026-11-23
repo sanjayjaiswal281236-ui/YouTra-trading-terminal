@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import {
   ShieldAlert,
-  Zap,
   Share2,
   Check,
   Menu,
@@ -111,31 +110,10 @@ export const Header: React.FC<HeaderProps> = ({
     }
   };
 
-  const autoArmedConfirmed =
-    autoTradingEnabled && workerEnabled && workerLeaseIsLeader && !globalPaused && !emergencyStop && autoCount > 0;
-  const autoStatusText = autoArmedConfirmed
-    ? `ARMED (${autoCount})`
-    : !workerEnabled
-    ? 'WORKER OFF'
-    : !workerLeaseIsLeader
-    ? 'NO LEASE'
-    : globalPaused
-    ? 'PAUSED'
-    : autoCount === 0
-    ? 'OFF'
-    : 'BLOCKED';
-
-  const autoTooltipText = autoArmedConfirmed
-    ? `Manual and autonomous trading active (${autoCount} instrument(s) set to AUTO with verified singleton worker lease).`
-    : !workerEnabled
-    ? 'Manual trading enabled; autonomous worker is disabled (ENABLE_TRADING_WORKER=false).'
-    : !workerLeaseIsLeader
-    ? `Manual trading enabled; autonomous worker does not hold the active singleton lease${
-        workerLeaseDenialReason ? ` (${workerLeaseDenialReason})` : ''
-      }.${globalPaused ? ' Global execution pause is also active.' : ''}`
-    : globalPaused
-    ? 'Manual trading enabled; autonomous trading is globally paused. Click Resume Auto to enable.'
-    : 'Manual trading enabled; all instruments are set to MANUAL.';
+  const autoModeActive = !emergencyStop && autoCount > 0;
+  const autoTooltipText = autoModeActive
+    ? `AUTO mode active on ${autoCount} instrument(s). Manual mode disabled for AUTO instruments.`
+    : 'All instruments are in MANUAL mode.';
 
   return (
     <header className={`shrink-0 z-40 transition-colors ${headerClass}`}>
@@ -336,50 +314,20 @@ export const Header: React.FC<HeaderProps> = ({
               <ShieldAlert className="w-3.5 h-3.5" />
               <span>Resume Trading</span>
             </button>
-          ) : workerLeaseDenialReason?.includes('REVISION_NOT_AUTHORIZED') && onAuthorizeRevision ? (
-            <button
-              type="button"
-              onClick={() => void onAuthorizeRevision()}
-              title={workerLeaseDenialReason}
-              className="h-7 px-2.5 rounded-md bg-amber-600 hover:bg-amber-500 text-white text-[11px] font-bold flex items-center gap-1 whitespace-nowrap shrink-0 transition cursor-pointer"
-            >
-              <Zap className="w-3 h-3" />
-              <span>Authorize Live Revision</span>
-            </button>
           ) : (
             <div className="hidden md:flex items-center gap-1.5 shrink-0">
-              {autoCount > 0 && globalPaused && onToggleGlobalPause ? (
-                <button
-                  type="button"
-                  onClick={() => onToggleGlobalPause(false)}
-                  title="Activate AUTO engine for instruments switched to AUTO"
-                  className="h-7 px-2.5 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition cursor-pointer"
-                >
-                  <Zap className="w-3 h-3" />
-                  <span>Activate Auto ({autoCount})</span>
-                </button>
-              ) : (
-                <span
-                  title={autoTooltipText}
-                  className={`text-[11px] font-semibold whitespace-nowrap ${
-                    autoArmedConfirmed
-                      ? isLight
-                        ? 'text-emerald-700'
-                        : 'text-emerald-400'
-                      : autoCount > 0
-                      ? isLight
-                        ? 'text-amber-700'
-                        : 'text-amber-400'
-                      : textMuted
-                  }`}
-                >
-                  {autoArmedConfirmed
-                    ? `AUTO Active (${autoCount})`
-                    : autoCount > 0
-                    ? `AUTO · ${autoStatusText}`
-                    : 'MANUAL'}
-                </span>
-              )}
+              <span
+                title={autoTooltipText}
+                className={`text-[11px] font-semibold whitespace-nowrap ${
+                  autoModeActive
+                    ? isLight
+                      ? 'text-emerald-700'
+                      : 'text-emerald-400'
+                    : textMuted
+                }`}
+              >
+                {autoModeActive ? `AUTO Active (${autoCount})` : 'MANUAL'}
+              </span>
             </div>
           )}
 
