@@ -1040,11 +1040,17 @@ export class RealFirestoreAdapter implements BackingStoreAdapter {
         if (currentKRevision !== authData.authorizedProductionRevision) {
           const denyReason = `REVISION_NOT_AUTHORIZED (Current: ${currentKRevision}, Authorized: ${authData.authorizedProductionRevision})`;
           if (snap.exists) {
-            transaction.update(leaseRef, {
-              lastDeniedRevision: currentKRevision,
-              lastDeniedReason: denyReason,
-              lastDeniedAtMs: nowMs,
-            });
+            const existingForDeny = snap.data() as WorkerLeaseRecord;
+            if (
+              existingForDeny.lastDeniedRevision !== currentKRevision ||
+              existingForDeny.lastDeniedReason !== denyReason
+            ) {
+              transaction.update(leaseRef, {
+                lastDeniedRevision: currentKRevision,
+                lastDeniedReason: denyReason,
+                lastDeniedAtMs: nowMs,
+              });
+            }
           }
           return {
             acquired: false,
@@ -3187,6 +3193,7 @@ export class PersistentSecurityStore {
     fetchedAt: number;
   } | null = null;
   private recentIntentsInFlight: Promise<ExecutionIntentRecord[]> | null = null;
+  private quotaExceededBackoffUntilMs: number = 0;
 
   constructor(options: PersistentSecurityStoreOptions = {}) {
     this.adapter = options.adapter || new RealFirestoreAdapter();
@@ -3202,6 +3209,7 @@ export class PersistentSecurityStore {
     this.cachedSessions.clear();
     this.cachedRecentIntents = null;
     this.recentIntentsInFlight = null;
+    this.quotaExceededBackoffUntilMs = 0;
   }
 
   getAdapter(): BackingStoreAdapter {
@@ -3567,11 +3575,14 @@ export class PersistentSecurityStore {
   async getFirestoreHealth(forceProbe: boolean = false): Promise<FirestoreHealthStatus> {
     const targetAdapter = this.adapter;
     const now = Date.now();
+    if (forceProbe) {
+      this.quotaExceededBackoffUntilMs = 0;
+    }
     if (!forceProbe && this.cachedHealth) {
       const ttlMs =
         targetAdapter.kind === 'firestore'
           ? this.cachedHealth.status.available
-            ? 15 * 60_000 // 15-minute cache when healthy to preserve Firestore daily free-tier quota
+            ? 30 * 60_000 // 30-minute cache when healthy to preserve Firestore daily free-tier quota
             : this.cachedHealth.status.errorCode === 'QUOTA_EXCEEDED'
             ? 5 * 60_000 // 5-minute backoff on daily quota exhaustion so page loads/polls do not hammer Firestore
             : 15_000 // 15-second retry for transient connectivity/IAM issues
@@ -3580,6 +3591,9 @@ export class PersistentSecurityStore {
         return this.cachedHealth.status;
       }
     }
+    if (!forceProbe && targetAdapter.kind === 'firestore' && now < this.quotaExceededBackoffUntilMs && this.cachedHealth) {
+      return this.cachedHealth.status;
+    }
     if (this.healthProbeInFlight) {
       return this.healthProbeInFlight;
     }
@@ -3587,6 +3601,13 @@ export class PersistentSecurityStore {
       const status = await targetAdapter.getHealth();
       if (this.adapter === targetAdapter) {
         this.cachedHealth = { status, fetchedAt: Date.now() };
+        if (targetAdapter.kind === 'firestore') {
+          if (status.available) {
+            this.quotaExceededBackoffUntilMs = 0;
+          } else if (status.errorCode === 'QUOTA_EXCEEDED') {
+            this.quotaExceededBackoffUntilMs = Date.now() + 5 * 60_000;
+          }
+        }
       }
       return status;
     })().finally(() => {
@@ -3618,22 +3639,35 @@ export class PersistentSecurityStore {
     { ok: true; exists: boolean; data: TerminalVaultData } | { ok: false; errorCode: string; message: string }
   > {
     const targetAdapter = this.adapter;
+    const now = Date.now();
     if (
       targetAdapter.kind === 'firestore' &&
       this.cachedVaultDoc &&
-      Date.now() - this.cachedVaultDoc.fetchedAt < 15 * 60_000
+      now - this.cachedVaultDoc.fetchedAt < 30 * 60_000
     ) {
       return this.cachedVaultDoc.result;
+    }
+    if (targetAdapter.kind === 'firestore' && now < this.quotaExceededBackoffUntilMs) {
+      return {
+        ok: false,
+        errorCode: 'QUOTA_EXCEEDED',
+        message: 'Firestore daily usage quota exceeded (backing off retries).',
+      };
     }
     if (this.vaultReadInFlight && targetAdapter.kind === 'firestore') {
       return this.vaultReadInFlight;
     }
     const readPromise = (async () => {
       const res = await targetAdapter.getVaultDoc();
-      if (res.ok && targetAdapter.kind === 'firestore' && this.adapter === targetAdapter) {
-        this.cachedVaultDoc = { result: res, fetchedAt: Date.now() };
-        if (this.cachedHealth?.status.available) {
-          this.cachedHealth.fetchedAt = Date.now();
+      if (targetAdapter.kind === 'firestore' && this.adapter === targetAdapter) {
+        if (res.ok) {
+          this.cachedVaultDoc = { result: res, fetchedAt: Date.now() };
+          this.quotaExceededBackoffUntilMs = 0;
+          if (this.cachedHealth?.status.available) {
+            this.cachedHealth.fetchedAt = Date.now();
+          }
+        } else if (res.errorCode === 'QUOTA_EXCEEDED') {
+          this.quotaExceededBackoffUntilMs = Date.now() + 5 * 60_000;
         }
       }
       return res;
@@ -3991,7 +4025,7 @@ export class PersistentSecurityStore {
     const isFirestore = this.adapter.kind === 'firestore';
     if (isFirestore) {
       const cached = this.cachedSessions.get(tokenHash);
-      if (cached && now - cached.fetchedAt < 15 * 60_000) {
+      if (cached && now - cached.fetchedAt < 30 * 60_000) {
         const rec = cached.session;
         if (rec.status === 'revoked' || rec.revokedAtMs) {
           this.cachedSessions.delete(tokenHash);
@@ -4152,8 +4186,15 @@ export class PersistentSecurityStore {
       nowMs,
       inFlightMutatingRequests
     );
-    if (res.isLeader && this.adapter.kind === 'firestore' && this.cachedHealth?.status.available) {
-      this.cachedHealth.fetchedAt = Date.now();
+    if (this.adapter.kind === 'firestore') {
+      if (res.isLeader) {
+        this.quotaExceededBackoffUntilMs = 0;
+        if (this.cachedHealth?.status.available) {
+          this.cachedHealth.fetchedAt = Date.now();
+        }
+      } else if (res.reason && res.reason.includes('QUOTA_EXCEEDED')) {
+        this.quotaExceededBackoffUntilMs = Date.now() + 5 * 60_000;
+      }
     }
     return res;
   }
@@ -4244,7 +4285,25 @@ export class PersistentSecurityStore {
   async getDurableTradingState(): Promise<
     { ok: true; exists: boolean; data: DurableTradingStateRecord | null } | { ok: false; errorCode: string; message: string }
   > {
-    return this.adapter.getDurableTradingState();
+    if (this.adapter.kind === 'firestore' && Date.now() < this.quotaExceededBackoffUntilMs) {
+      return {
+        ok: false,
+        errorCode: 'QUOTA_EXCEEDED',
+        message: 'Firestore daily usage quota exceeded (backing off retries).',
+      };
+    }
+    const res = await this.adapter.getDurableTradingState();
+    if (this.adapter.kind === 'firestore') {
+      if (res.ok) {
+        this.quotaExceededBackoffUntilMs = 0;
+        if (this.cachedHealth?.status.available) {
+          this.cachedHealth.fetchedAt = Date.now();
+        }
+      } else if (res.errorCode === 'QUOTA_EXCEEDED') {
+        this.quotaExceededBackoffUntilMs = Date.now() + 5 * 60_000;
+      }
+    }
+    return res;
   }
 
   async saveDurableTradingState(
@@ -4281,9 +4340,23 @@ export class PersistentSecurityStore {
   async getSafetyControlState(): Promise<
     { ok: true; exists: boolean; data: SafetyControlStateRecord | null } | { ok: false; errorCode: string; message: string }
   > {
+    if (this.adapter.kind === 'firestore' && Date.now() < this.quotaExceededBackoffUntilMs) {
+      return {
+        ok: false,
+        errorCode: 'QUOTA_EXCEEDED',
+        message: 'Firestore daily usage quota exceeded (backing off retries).',
+      };
+    }
     const res = await this.adapter.getSafetyControlState();
-    if (res.ok && this.adapter.kind === 'firestore' && this.cachedHealth?.status.available) {
-      this.cachedHealth.fetchedAt = Date.now();
+    if (this.adapter.kind === 'firestore') {
+      if (res.ok) {
+        this.quotaExceededBackoffUntilMs = 0;
+        if (this.cachedHealth?.status.available) {
+          this.cachedHealth.fetchedAt = Date.now();
+        }
+      } else if (res.errorCode === 'QUOTA_EXCEEDED') {
+        this.quotaExceededBackoffUntilMs = Date.now() + 5 * 60_000;
+      }
     }
     return res;
   }

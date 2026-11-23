@@ -82,6 +82,7 @@ let lastDurableMirrorDigest: string | null = null;
 let lastRenkoVaultDigest: string | null = null;
 let lastForcedSetupProbeAtMs = 0;
 let lastIntentCacheMissRefreshAtMs = 0;
+let lastIntentCacheMissDealIdsKey = '';
 export let inFlightMutatingRequests = 0;
 export let pendingFailedTelemetryDecrements = 0;
 export let lastTelemetryDecrementError: string | null = null;
@@ -4277,6 +4278,10 @@ export async function restoreDurableTradingStateBeforeExecution(): Promise<{
             savedCfg.entryMode === 'first_crossover' || savedCfg.entryMode === 'while_holds'
               ? savedCfg.entryMode
               : curCfg.entryMode,
+          allocationMode:
+            savedCfg.allocationMode === 'lot' || savedCfg.allocationMode === 'margin'
+              ? savedCfg.allocationMode
+              : curCfg.allocationMode,
           lot1Size:
             typeof savedCfg.lot1Size === 'number' && savedCfg.lot1Size > 0 ? savedCfg.lot1Size : curCfg.lot1Size,
           lot2Size:
@@ -13554,32 +13559,46 @@ export async function syncCapitalBrokerState(): Promise<boolean> {
           .filter(i => i.brokerDealId)
           .map(i => String(i.brokerDealId))
       );
-      const hasUnrecognizedBrokerDeal =
-        securityStore.getAdapter().kind === 'firestore' &&
-        Date.now() - lastIntentCacheMissRefreshAtMs >= 60_000 &&
-        ([
-          ...(posData.positions || []).map((item: any) => ({
-            epic: REVERSE_BROKER_EPIC_MAP[String(item?.market?.epic || '')],
-            dealId: String(item?.position?.dealId || ''),
-          })),
-          ...(woData.workingOrders || []).map((item: any) => ({
-            epic: REVERSE_BROKER_EPIC_MAP[String(item?.workingOrderData?.epic || item?.marketData?.epic || '')],
-            dealId: String(item?.workingOrderData?.dealId || ''),
-          })),
-        ].some(
+      const unrecognizedBrokerDealIds = [
+        ...(posData.positions || []).map((item: any) => ({
+          epic: REVERSE_BROKER_EPIC_MAP[String(item?.market?.epic || '')],
+          dealId: String(item?.position?.dealId || ''),
+        })),
+        ...(woData.workingOrders || []).map((item: any) => ({
+          epic: REVERSE_BROKER_EPIC_MAP[String(item?.workingOrderData?.epic || item?.marketData?.epic || '')],
+          dealId: String(item?.workingOrderData?.dealId || ''),
+        })),
+      ]
+        .filter(
           d =>
             Boolean(d.dealId) &&
             Boolean(d.epic) &&
             activeEpicsSet.has(d.epic as SymbolEpic) &&
             !autoDealRegistry[d.dealId] &&
+            !manualDealRegistry[d.dealId] &&
+            !manualStrategyDealRegistry[d.dealId] &&
             !observedManualDealIds[d.dealId] &&
             !knownCachedCreateIds.has(d.dealId)
-        ));
+        )
+        .map(d => d.dealId)
+        .sort();
+      const unrecognizedDealsKey = unrecognizedBrokerDealIds.join(',');
+      const isNewUnrecognizedDealSet =
+        unrecognizedBrokerDealIds.length > 0 && unrecognizedDealsKey !== lastIntentCacheMissDealIdsKey;
+      const hasUnrecognizedBrokerDeal =
+        securityStore.getAdapter().kind === 'firestore' &&
+        unrecognizedBrokerDealIds.length > 0 &&
+        (isNewUnrecognizedDealSet
+          ? Date.now() - lastIntentCacheMissRefreshAtMs >= 60_000
+          : Date.now() - lastIntentCacheMissRefreshAtMs >= 15 * 60_000);
       if (hasUnrecognizedBrokerDeal) {
         lastIntentCacheMissRefreshAtMs = Date.now();
+        lastIntentCacheMissDealIdsKey = unrecognizedDealsKey;
         recentAutonomousIntents = await securityStore
           .listRecentExecutionIntents(25, { bypassCache: true })
           .catch(() => recentAutonomousIntents);
+      } else if (unrecognizedBrokerDealIds.length === 0 && lastIntentCacheMissDealIdsKey) {
+        lastIntentCacheMissDealIdsKey = '';
       }
       const activeCreateIntentByDealId = new Map<string, ExecutionIntentRecord>();
       const unresolvedCreateIntentsByEpic = new Map<string, ExecutionIntentRecord[]>();
@@ -14474,12 +14493,15 @@ export function startTradingWorkerBackgroundLoops(): void {
       if (!hydration.ok) return;
     }
     const leaseRemainingMs = leaderLeaseExpiresAtMs - now;
-    const isQuotaExceededDenial = Boolean(
+    const isLongBackoffStandbyDenial = Boolean(
       !isLeaderWorker &&
         lastWorkerLeaseDenialReason &&
-        lastWorkerLeaseDenialReason.includes('QUOTA_EXCEEDED')
+        (lastWorkerLeaseDenialReason.includes('QUOTA_EXCEEDED') ||
+          lastWorkerLeaseDenialReason.includes('REVISION_NOT_AUTHORIZED') ||
+          lastWorkerLeaseDenialReason.includes('DEPLOYMENT_AUTHORITY_NOT_ACTIVE') ||
+          lastWorkerLeaseDenialReason.includes('DEPLOYMENT_AUTHORITY_MISSING'))
     );
-    const leaseBackoffMs = isQuotaExceededDenial ? 300_000 : 60_000;
+    const leaseBackoffMs = isLongBackoffStandbyDenial ? 300_000 : 60_000;
     const isStandbyLeaseDenialBackoff = Boolean(
       !isLeaderWorker &&
         lastWorkerLeaseDenialReason &&
