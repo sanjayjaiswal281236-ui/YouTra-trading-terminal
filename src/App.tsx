@@ -725,9 +725,14 @@ function TerminalAuthGate() {
         window.location.hostname.includes('localhost') ||
         window.location.port === '3000'));
 
-  // In production Cloud Run, strictly enforce fail-closed security gate
+  const isDirectStandalone =
+    setupStatus?.persistenceMode === 'local_direct' ||
+    (setupStatus && !setupStatus.terminalLockedFailClosed && setupStatus.productionStorageReady && authenticated);
+
+  // Only show FailClosedStorageScreen when explicitly running in legacy Firestore-locked mode
   if (
     !isDevPreview &&
+    !isDirectStandalone &&
     (!setupStatus ||
       setupStatus.terminalLockedFailClosed ||
       !setupStatus.productionStorageReady)
@@ -735,7 +740,7 @@ function TerminalAuthGate() {
     return <FailClosedStorageScreen setupStatus={setupStatus} onRetryCheck={() => loadGateState(true)} />;
   }
 
-  if (setupStatus?.needsSetup && !authenticated && !isDevPreview) {
+  if (setupStatus?.needsSetup && !authenticated && !isDevPreview && !isDirectStandalone) {
     return (
       <FirstTimeSetupScreen
         setupStatus={setupStatus}
@@ -747,7 +752,7 @@ function TerminalAuthGate() {
     );
   }
 
-  if (!authenticated && !isDevPreview) {
+  if (!authenticated && !isDevPreview && !isDirectStandalone) {
     return (
       <FriendlyUnlockScreen
         setupStatus={setupStatus}

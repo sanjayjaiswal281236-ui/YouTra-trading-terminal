@@ -66,14 +66,23 @@ export const securityStore = new PersistentSecurityStore();
 // Distributed Singleton Worker Identity & Fencing Token State
 export const WORKER_ID = `worker-${process.env.K_REVISION || 'node'}-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
 export const WORKER_HOSTNAME = os.hostname();
-export const LEASE_DURATION_MS = 300_000; // 5-minute distributed lease TTL (renewed every ~240s = ~360 writes/day on Spark free tier)
-export const LEASE_RENEW_THRESHOLD_MS = 60_000; // Renew lease in Firestore once <= 60s remains
+export const LEASE_DURATION_MS = 15 * 60_000; // 15-minute lease TTL
+export const LEASE_RENEW_THRESHOLD_MS = 3 * 60_000; // Renew lease once <= 3m remains
 export const LEASE_EXECUTION_SAFETY_BUFFER_MS = 3_000; // 3-second remaining lease buffer required for order dispatch
 export let isLeaderWorker = false;
 export let leaderFencingToken = 0;
 export let leaderLeaseExpiresAtMs = 0;
 export let currentKnownLeader = 'initializing';
 export let lastWorkerLeaseDenialReason: string | null = null;
+let lastBrokerReconnectAtMs = 0;
+let brokerReconnectAttemptCount = 0;
+
+export function isDirectStandaloneMode(): boolean {
+  if (process.env.REQUIRE_FIRESTORE_LOCK === 'true') return false;
+  if (process.env.STANDALONE_DIRECT_MODE === 'false') return false;
+  if (forceProductionAuthForTest || forceProductionRuntimeForTest) return false;
+  return true;
+}
 let lastLeaseAttemptAtMs = 0;
 let lastSafetyRecoveryAttemptAtMs = 0;
 let lastSafetyHydrationError: string | null = null;
@@ -386,26 +395,28 @@ async function isDevelopmentPreviewOrLocal(_req?: Request): Promise<boolean> {
   return isTrustedDevPreview || process.env.NODE_ENV !== 'production';
 }
 
-// Authentication & Session Endpoints (Mounted ahead of requireAuth guard; backed by shared Firestore + fail-closed Secret Manager check)
+// Authentication & Session Endpoints (Mounted ahead of requireAuth guard)
 app.get('/api/auth/session', async (req: Request, res: Response) => {
   const isDevPreview = await isDevelopmentPreviewOrLocal(req);
-  if (isDevPreview) {
+  const directModeNoPassword = isDirectStandaloneMode() && !(process.env.TERMINAL_ACCESS_TOKEN || '').trim();
+  if (isDevPreview || directModeNoPassword) {
     return res.json({
       authenticated: true,
       authRequired: false,
-      previewMode: true,
+      previewMode: isDevPreview,
+      directMode: directModeNoPassword,
       session: {
-        sessionId: 'dev-preview-session',
-        deviceId: 'preview',
-        platform: 'web-preview',
+        sessionId: directModeNoPassword ? 'direct-standalone-session' : 'dev-preview-session',
+        deviceId: directModeNoPassword ? 'direct-operator' : 'preview',
+        platform: directModeNoPassword ? 'web-direct' : 'web-preview',
         createdAt: new Date().toISOString(),
-        expiresAt: new Date(Date.now() + 86400000).toISOString(),
+        expiresAt: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString(),
       },
     });
   }
 
   const readiness = await securityStore.isProductionStorageReady(false);
-  if (!readiness.ready) {
+  if (!readiness.ready && !isDirectStandaloneMode()) {
     return res.json({
       authenticated: false,
       authRequired: true,
@@ -453,15 +464,17 @@ app.get('/api/auth/session', async (req: Request, res: Response) => {
 });
 
 app.post('/api/auth/login', async (req: Request, res: Response) => {
-  const readiness = await securityStore.isProductionStorageReady(true);
-  if (!readiness.ready) {
-    return res.status(503).json({
-      error:
-        'Persistent security storage (Firestore) or Secret Manager encryption key is unavailable. Terminal remains locked for safety.',
-      code: !readiness.firestore.available
-        ? readiness.firestore.errorCode || 'FIRESTORE_UNAVAILABLE'
-        : readiness.encryptionKey.reason || 'ENCRYPTION_KEY_MISSING',
-    });
+  if (!isDirectStandaloneMode()) {
+    const readiness = await securityStore.isProductionStorageReady(true);
+    if (!readiness.ready) {
+      return res.status(503).json({
+        error:
+          'Persistent security storage (Firestore) or Secret Manager encryption key is unavailable. Terminal remains locked for safety.',
+        code: !readiness.firestore.available
+          ? readiness.firestore.errorCode || 'FIRESTORE_UNAVAILABLE'
+          : readiness.encryptionKey.reason || 'ENCRYPTION_KEY_MISSING',
+      });
+    }
   }
 
   const now = Date.now();
@@ -580,16 +593,86 @@ app.post('/api/auth/logout', async (req: Request, res: Response) => {
   return res.json({ success: true });
 });
 
+// Plain-English Health Endpoint (Public read-only status — zero secrets)
+app.get('/api/health', async (_req: Request, res: Response) => {
+  const p0 = portfolios[0];
+  const directMode = isDirectStandaloneMode();
+  const brokerConnectedNow = authStatus === 'CONNECTED' && Boolean(p0?.connected);
+  const workerEnabledNow = isTradingWorkerEnabled();
+  const autoInstruments = (Object.keys(symbolsState) as SymbolEpic[]).filter(
+    ep => Boolean(symbolsState[ep]?.config?.autoMode)
+  );
+  const problems: string[] = [];
+  if (!brokerConnectedNow) {
+    problems.push(
+      !p0?.apiKey || !p0?.identifier
+        ? 'Capital.com login is not connected yet. Open Settings or Portfolios to connect, or set Capital.com environment variables.'
+        : `Capital.com is currently disconnected (${lastAuthError || authStatus}). Auto-reconnect is retrying.`
+    );
+  }
+  if (!workerEnabledNow) {
+    problems.push('Automatic trading worker is turned off.');
+  }
+  if (workerEnabledNow && !isLeaderWorker) {
+    problems.push(`Trading engine is not active leader (${lastWorkerLeaseDenialReason || 'standby'}).`);
+  }
+  if (emergencyStop) {
+    problems.push('Emergency stop is turned ON.');
+  }
+  if (globalPaused) {
+    problems.push('Global pause is turned ON.');
+  }
+
+  const isHealthy = problems.length === 0;
+  res.status(isHealthy ? 200 : 503).json({
+    status: isHealthy ? 'OK' : 'PROBLEM',
+    summary: isHealthy
+      ? `Everything is running normally (${autoInstruments.length} instrument${autoInstruments.length === 1 ? '' : 's'} in AUTO).`
+      : problems.join(' '),
+    problems,
+    mode: directMode ? 'DIRECT_STANDALONE' : 'FIRESTORE_LOCKED',
+    brokerConnected: brokerConnectedNow,
+    isLeader: isLeaderWorker,
+    autoTradingEnabled: workerEnabledNow && isLeaderWorker && !globalPaused && !emergencyStop,
+    autoInstruments,
+    lastBrickDecisions: lastBrickDecisionBySymbol,
+    checkedAt: new Date().toISOString(),
+  });
+});
+
 // Friendly Setup & Connection Status (Public endpoint returning booleans/metadata ONLY — zero secrets or account numbers)
 app.get('/api/setup/status', async (req: Request, res: Response) => {
+  const directMode = isDirectStandaloneMode();
   const nowForceCheck = Date.now();
-  const wantsForceProbe = req.query?.force === '1' && nowForceCheck - lastForcedSetupProbeAtMs >= 3000;
+  const wantsForceProbe = !directMode && req.query?.force === '1' && nowForceCheck - lastForcedSetupProbeAtMs >= 3000;
   if (wantsForceProbe) {
     lastForcedSetupProbeAtMs = nowForceCheck;
   }
-  const readiness = await securityStore.isProductionStorageReady(wantsForceProbe);
+  const readiness = directMode
+    ? {
+        ready: true,
+        firestore: {
+          available: true,
+          projectId: 'local-direct',
+          databaseId: 'local-direct-memory',
+          credentialMode: 'application_default_iam' as const,
+          errorCode: null,
+          errorMessage: null,
+          checkedAt: new Date().toISOString(),
+        },
+        encryptionKey: {
+          available: true,
+          source: 'secret_manager_env' as const,
+          reason: null,
+          keyVersion: 'direct-mode',
+          keyFormat: 'hex_256bit' as const,
+        },
+      }
+    : await securityStore.isProductionStorageReady(wantsForceProbe);
   const [setupCheck, runtimeIdentity] = await Promise.all([
-    readiness.firestore.available
+    directMode
+      ? Promise.resolve({ completed: true, storageAvailable: true })
+      : readiness.firestore.available
       ? securityStore.isInitialSetupCompleted()
       : Promise.resolve({
           completed: true,
@@ -683,56 +766,70 @@ app.get('/api/setup/status', async (req: Request, res: Response) => {
   const backendEngineRunningTruth = workerEnabledNow && isLeaderWorker && !emergencyStop && !isShuttingDown;
 
   res.json({
-    needsSetup: readiness.ready && !setupCheck.completed,
-    productionStorageReady: isDevPreview ? true : readiness.ready,
-    terminalLockedFailClosed: isDevPreview ? false : !readiness.ready,
-    persistenceMode: effectiveCredSource === 'ephemeral_preview_memory' ? 'ephemeral_preview_memory' : 'firestore',
-    firestoreAvailable: readiness.firestore.available,
+    needsSetup: directMode ? false : readiness.ready && !setupCheck.completed,
+    productionStorageReady: directMode || isDevPreview ? true : readiness.ready,
+    terminalLockedFailClosed: directMode || isDevPreview ? false : !readiness.ready,
+    persistenceMode: directMode
+      ? 'local_direct'
+      : effectiveCredSource === 'ephemeral_preview_memory'
+      ? 'ephemeral_preview_memory'
+      : 'firestore',
+    firestoreAvailable: directMode ? true : readiness.firestore.available,
     firestoreProjectId: readiness.firestore.projectId,
     firestoreDatabaseId: readiness.firestore.databaseId,
     firestoreCredentialMode: readiness.firestore.credentialMode,
-    firestoreErrorCode: readiness.firestore.errorCode,
-    firestoreErrorMessage: readiness.firestore.errorMessage,
+    firestoreErrorCode: directMode ? null : readiness.firestore.errorCode,
+    firestoreErrorMessage: directMode ? null : readiness.firestore.errorMessage,
     cloudRunProjectId: runtimeIdentity.cloudRunProjectId,
     cloudRunProjectNumber: runtimeIdentity.cloudRunProjectNumber,
     runtimeServiceAccount: runtimeIdentity.runtimeServiceAccount,
     sameGcpProject: Boolean(
-      runtimeIdentity.cloudRunProjectId &&
-        readiness.firestore.projectId &&
-        runtimeIdentity.cloudRunProjectId === readiness.firestore.projectId
+      directMode ||
+        (runtimeIdentity.cloudRunProjectId &&
+          readiness.firestore.projectId &&
+          runtimeIdentity.cloudRunProjectId === readiness.firestore.projectId)
     ),
     permissions: {
-      firestoreDatastoreUser: readiness.firestore.available,
-      secretManagerSecretAccessor: readiness.encryptionKey.available,
+      firestoreDatastoreUser: directMode ? true : readiness.firestore.available,
+      secretManagerSecretAccessor: directMode ? true : readiness.encryptionKey.available,
     },
-    encryptionKeyConfigured: readiness.encryptionKey.available,
+    encryptionKeyConfigured: directMode ? true : readiness.encryptionKey.available,
     encryptionKeySource: readiness.encryptionKey.source,
     encryptionKeyFormat: readiness.encryptionKey.keyFormat,
-    encryptionKeyErrorReason: readiness.encryptionKey.reason,
+    encryptionKeyErrorReason: directMode ? null : readiness.encryptionKey.reason,
     decryptionErrorCode,
     passcodeConfigured: Boolean(vaultData.passcodeSalt && vaultData.passcodeHash),
-    serverSecurityProtected: readiness.ready,
+    serverSecurityProtected: directMode ? Boolean((process.env.TERMINAL_ACCESS_TOKEN || '').trim()) : readiness.ready,
     credentialConfiguration:
       effectiveCredSource === 'firestore_encrypted_vault' ||
       effectiveCredSource === 'environment' ||
-      effectiveCredSource === 'ephemeral_preview_memory'
+      effectiveCredSource === 'ephemeral_preview_memory' ||
+      Boolean(p0?.apiKey && p0?.identifier && p0?.password)
         ? 'complete'
         : 'incomplete',
-    credentialSource: effectiveCredSource,
+    credentialSource:
+      directMode && p0?.apiKey && p0?.identifier && p0?.password && effectiveCredSource === 'not_configured'
+        ? 'ephemeral_preview_memory'
+        : effectiveCredSource,
     ephemeralPreviewSessionExpiresAt,
     brokerConnected:
-      (readiness.ready || effectiveCredSource === 'ephemeral_preview_memory' || effectiveCredSource === 'environment') &&
+      (directMode || readiness.ready || effectiveCredSource === 'ephemeral_preview_memory' || effectiveCredSource === 'environment') &&
       authStatus === 'CONNECTED' &&
       Boolean(p0?.connected),
     backendEngineRunning: backendEngineRunningTruth,
     manualTradingEnabled: !emergencyStop && !isShuttingDown,
-    autoTradingEnabled: workerEnabledNow && isLeaderWorker && !globalPaused && !emergencyStop && durableTradingStateHydrated,
+    autoTradingEnabled: workerEnabledNow && isLeaderWorker && !globalPaused && !emergencyStop && (directMode || durableTradingStateHydrated),
     workerEnabled: workerEnabledNow,
     globalPaused,
     emergencyStop,
-    durableTradingStateHydrated,
-    durableTradingStateHydrationError,
-    terminalLoginActive: isDevPreview ? true : terminalLoginActive,
+    durableTradingStateHydrated: directMode ? true : durableTradingStateHydrated,
+    durableTradingStateHydrationError: directMode ? null : durableTradingStateHydrationError,
+    terminalLoginActive:
+      directMode && !(process.env.TERMINAL_ACCESS_TOKEN || '').trim()
+        ? true
+        : isDevPreview
+        ? true
+        : terminalLoginActive,
     terminalSessionExpiresAt: terminalSessionExpiresAt || ephemeralPreviewSessionExpiresAt,
     sessionTtlMinutes: Math.max(1, Math.round(DEFAULT_SESSION_TTL_MS / 60000)),
     lastSuccessfulBrokerConnectionAt: freshestBrokerConnectionAt,
@@ -772,22 +869,24 @@ async function requireAuth(req: Request, res: Response, next: NextFunction): Pro
     req.path === '/auth/session' ||
     req.path === '/auth/login' ||
     req.path === '/auth/logout' ||
-    req.path === '/setup/status'
+    req.path === '/setup/status' ||
+    req.path === '/health'
   ) {
     next();
     return;
   }
 
+  const directModeNoPassword = isDirectStandaloneMode() && !(process.env.TERMINAL_ACCESS_TOKEN || '').trim();
   const isDevPreview = await isDevelopmentPreviewOrLocal(req);
-  if (isDevPreview) {
+  if (isDevPreview || directModeNoPassword) {
     (req as any).authSession = {
-      sessionId: 'dev-preview-session',
-      deviceId: 'preview-operator',
-      platform: 'web-preview',
+      sessionId: directModeNoPassword ? 'direct-standalone-session' : 'dev-preview-session',
+      deviceId: directModeNoPassword ? 'direct-operator' : 'preview-operator',
+      platform: directModeNoPassword ? 'web-direct' : 'web-preview',
       role: 'operator',
       permissions: ['terminal_read', 'terminal_trade', 'emergency_release'],
       createdAtMs: Date.now(),
-      expiresAtMs: Date.now() + 86400000,
+      expiresAtMs: Date.now() + 365 * 24 * 60 * 60 * 1000,
       lastSeenAtMs: Date.now(),
       status: 'active',
     };
@@ -795,18 +894,20 @@ async function requireAuth(req: Request, res: Response, next: NextFunction): Pro
     return;
   }
 
-  // Fail closed whenever persistent Firestore storage or separate Secret Manager encryption key is unavailable in production.
-  const readiness = await securityStore.isProductionStorageReady(false);
-  if (!readiness.ready) {
-    res.setHeader('Content-Type', 'application/json');
-    res.status(503).json({
-      error:
-        'Persistent Firestore storage or Secret Manager encryption key is unavailable. Terminal remains locked.',
-      code: !readiness.firestore.available
-        ? readiness.firestore.errorCode || 'FIRESTORE_UNAVAILABLE'
-        : readiness.encryptionKey.reason || 'ENCRYPTION_KEY_MISSING',
-    });
-    return;
+  // Fail closed whenever persistent Firestore storage or separate Secret Manager encryption key is unavailable in legacy locked mode.
+  if (!isDirectStandaloneMode()) {
+    const readiness = await securityStore.isProductionStorageReady(false);
+    if (!readiness.ready) {
+      res.setHeader('Content-Type', 'application/json');
+      res.status(503).json({
+        error:
+          'Persistent Firestore storage or Secret Manager encryption key is unavailable. Terminal remains locked.',
+        code: !readiness.firestore.available
+          ? readiness.firestore.errorCode || 'FIRESTORE_UNAVAILABLE'
+          : readiness.encryptionKey.reason || 'ENCRYPTION_KEY_MISSING',
+      });
+      return;
+    }
   }
 
   if (req.path === '/setup/complete') {
@@ -4293,7 +4394,7 @@ export async function restoreDurableTradingStateBeforeExecution(): Promise<{
   }
 
   if (!stateRes.exists) {
-    const inProdRuntime = !activeTestBrokerAdapter && (await isProductionExecutionEnvironment());
+    const inProdRuntime = !activeTestBrokerAdapter && !isDirectStandaloneMode() && (await isProductionExecutionEnvironment());
     if (inProdRuntime) {
       durableTradingStateHydrated = false;
       durableTradingStateHydrationError =
@@ -4788,6 +4889,14 @@ export function isLegacyOrSimulatedExecutionLogEntry(entry: any): {
 
 function loadPersistentState() {
   if (!fs.existsSync(stateFilePath)) {
+    if (isDirectStandaloneMode()) {
+      emergencyStop = false;
+      globalPaused = false;
+      botRunning = false;
+      safetyPersistenceDegraded = false;
+      console.log('[DirectStandalone] Starting fresh with emergencyStop=false, globalPaused=false (zero Firestore locks).');
+      return;
+    }
     // Missing local state file -> fail safe: halt new exposure until explicit release / durable hydration
     emergencyStop = true;
     globalPaused = true;
@@ -5171,6 +5280,16 @@ export async function hydrateSafetyControlState(): Promise<{
   source: 'firestore' | 'local_file' | 'fail_safe';
   reason?: string;
 }> {
+  if (isDirectStandaloneMode()) {
+    lastSafetyHydrationError = null;
+    safetyPersistenceDegraded = false;
+    return {
+      ok: true,
+      emergencyStop,
+      globalPaused,
+      source: 'local_file',
+    };
+  }
   const res = await securityStore.getSafetyControlState();
   const isProd = await isProductionExecutionEnvironment();
   if (!res.ok) {
@@ -5258,6 +5377,9 @@ let renkoVaultPersistInFlight = false;
 const RENKO_VAULT_PERSIST_MIN_INTERVAL_MS = 30 * 60 * 1000; // Coalesce Renko checkpoint writes to max 1 per 30 min when changed
 
 async function persistRenkoCheckpointsToVault(force: boolean = false): Promise<void> {
+  if (isDirectStandaloneMode()) {
+    return;
+  }
   const now = Date.now();
   if (!force && (renkoVaultPersistInFlight || now - lastRenkoVaultPersistAtMs < RENKO_VAULT_PERSIST_MIN_INTERVAL_MS)) {
     return;
@@ -5444,7 +5566,7 @@ async function ensureCapitalSession(acct: LivePortfolio, forceRefresh = false): 
     lastAuthError = 'Missing Capital.com credentials';
     return false;
   }
-  const CAPITAL_PROACTIVE_REFRESH_AGE_MS = 4.5 * 60 * 60 * 1000; // Refresh before Capital.com's 6-hour hard token expiry
+  const CAPITAL_PROACTIVE_REFRESH_AGE_MS = 45 * 60 * 1000; // Proactively refresh Capital.com session every 45 min before idle/expiry
   const sessionNeedsProactiveRefresh = Boolean(
     acct.sessionCreatedAtMs && Date.now() - acct.sessionCreatedAtMs >= CAPITAL_PROACTIVE_REFRESH_AGE_MS
   );
@@ -5640,8 +5762,8 @@ export async function capitalFetch(
         'CANDIDATE_VERIFICATION_MODE_LOCKED: Candidate verification revisions are permanently prohibited from executing mutating broker requests'
       );
     }
-    if (process.env.ENABLE_TRADING_WORKER !== 'true') {
-      throw new Error('TRADING_WORKER_DISABLED: Refusing broker mutation because ENABLE_TRADING_WORKER is not "true"');
+    if (!isTradingWorkerEnabled()) {
+      throw new Error('TRADING_WORKER_DISABLED: Refusing broker mutation because trading worker is disabled');
     }
     if (!isLeaderWorker) {
       throw new Error(`STALE_WORKER_TRANSPORT_BLOCKED: Worker ${WORKER_ID} does not hold an active leader lease`);
@@ -5914,6 +6036,18 @@ export async function capitalFetch(
       throw new Error(`AMBIGUOUS_BROKER_RESPONSE_RECONCILIATION_REQUIRED: HTTP ${attempt.res.status} on intent ${options.intentId}. No automatic retry.`);
     }
 
+    // Retry read-only GET requests once after a short backoff on HTTP 429 rate-limit
+    if (attempt.res.status === 429 && !isMutatingBrokerRequest) {
+      await new Promise(resolve => setTimeout(resolve, 1100));
+      attempt = await doRequest();
+      if (attempt.timedOut) {
+        return { ok: false, status: 429, data: null, timedOut: true, error: attempt.errMsg };
+      }
+      if (!attempt.res) {
+        return { ok: false, status: 0, data: null, error: attempt.errMsg };
+      }
+    }
+
     // Never auto-retry mutating broker requests on 401; only read-only GET requests may retry after session refresh
     if (attempt.res.status === 401 && !options.skipAuthRetry && !isMutatingBrokerRequest) {
       authStatus = 'EXPIRED';
@@ -5929,6 +6063,11 @@ export async function capitalFetch(
       if (!attempt.res) {
         return { ok: false, status: 0, data: null, error: attempt.errMsg };
       }
+    } else if (attempt.res.status === 401 && isMutatingBrokerRequest) {
+      // Do not auto-retry the mutating call, but immediately trigger background session refresh so the next cycle succeeds
+      authStatus = 'EXPIRED';
+      lastAuthError = 'Capital.com session expired (401); auto-refreshing';
+      void ensureCapitalSession(acct, true);
     }
 
     const data = await attempt.res.json().catch(() => null);
@@ -10343,10 +10482,23 @@ export function recordRejectedSignalAttempt(
   const prev = bState.lastRejectedSignalAttempt[epic];
   const attemptCount = prev && prev.signalKey === signalKey ? prev.attemptCount + 1 : 1;
   // Outcome E: NETWORK_TIMEOUT and UNKNOWN_ORDER_STATUS are ambiguous submission states and must NEVER trigger automatic duplicate retries!
-  // Local price/session pre-checks (EXPIRED_SESSION, INVALID_ORDER_PRICE) before broker transmission can retry after cooldown on subsequent cycles.
-  const isTransient = category === 'EXPIRED_SESSION' || category === 'INVALID_ORDER_PRICE';
+  // Transient pre-submission or broker availability rejections (EXPIRED_SESSION, INVALID_ORDER_PRICE, MARKET_CLOSED, HTTP 429 rate limits)
+  // retry automatically after cooldown instead of permanently locking out the brick.
+  const upperReason = String(reason || '').toUpperCase();
+  const isTransientMarketOrRateLimit =
+    upperReason.includes('MARKET_CLOSED') ||
+    upperReason.includes('MARKET_IS_CLOSED') ||
+    upperReason.includes('NOT TRADEABLE') ||
+    upperReason.includes('NOT_TRADEABLE') ||
+    upperReason.includes('TOO_MANY_REQUESTS') ||
+    upperReason.includes('RATE_LIMIT') ||
+    upperReason.includes('HTTP 429');
+  const isTransient =
+    category === 'EXPIRED_SESSION' ||
+    category === 'INVALID_ORDER_PRICE' ||
+    isTransientMarketOrRateLimit;
   const permanent = !isTransient;
-  const backoffDelaysMs = [15000, 30000, 45000];
+  const backoffDelaysMs = isTransientMarketOrRateLimit ? [30000, 60000, 60000] : [15000, 30000, 45000];
   const delayMs = backoffDelaysMs[Math.min(attemptCount - 1, backoffDelaysMs.length - 1)];
 
   bState.lastRejectedSignalAttempt[epic] = {
@@ -12731,7 +12883,7 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
     await persistDurableTradingStateForTransition(epic, 'BOTH_LEGS_TP_COMPLETED', { enterManualReviewOnFailure: !isUserInitiatedWave });
   }
 
-  // 5. CONFIRMED REVERSAL EXIT MANAGEMENT (Never blocked by daily loss halt or unprotected manual exposure!)
+  // 5. CONFIRMED REVERSAL EXIT MANAGEMENT (Never blocked by daily loss halt, unprotected manual exposure, or a missed single tick!)
   const hasActiveWave =
     ws.waveId !== null &&
     ws.state !== 'WAITING_FOR_SIGNAL' &&
@@ -12739,7 +12891,26 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
     ws.state !== 'WAVE_COMPLETED' &&
     ws.state !== 'MANUAL_REVIEW_REQUIRED';
 
-  if (hasActiveWave && newConfirmedBrickClosed) {
+  const confirmedBricksForExit = Array.isArray(sym.bricksHistory)
+    ? sym.bricksHistory.filter(b => b.confirmed !== false)
+    : [];
+  const latestBrickForExit =
+    confirmedBricksForExit.length > 0 ? confirmedBricksForExit[confirmedBricksForExit.length - 1] : null;
+  const latestConfirmedBrickTs = Math.max(
+    Number(latestBrickForExit?.timestamp || 0),
+    Number(sym.lastConfirmedCandleTs || 0)
+  );
+  const hasConfirmedOppositeTrendForAuto =
+    bucket === 'AUTO' &&
+    ((ws.direction === 'BUY' && finalTrend === -1 && sym.redRun >= rExit) ||
+      (ws.direction === 'SELL' && finalTrend === 1 && sym.greenRun >= gCover));
+  const shouldEvaluateReversalExit =
+    hasActiveWave &&
+    (newConfirmedBrickClosed ||
+      (Boolean(ws.entryCandleTs) && latestConfirmedBrickTs > Number(ws.entryCandleTs || 0)) ||
+      hasConfirmedOppositeTrendForAuto);
+
+  if (shouldEvaluateReversalExit) {
     const stGate = evaluateSupertrendGate(sym);
     // Reversal price dynamically tracks (rExit + 1) = 2 bricks from the confirmed brick close
     if (ws.direction === 'BUY') {
@@ -15316,12 +15487,68 @@ export function isTradingWorkerEnabled(): boolean {
   if (process.env.CANDIDATE_VERIFICATION_MODE === 'true') {
     return false;
   }
+  if (isDirectStandaloneMode()) {
+    return process.env.ENABLE_TRADING_WORKER !== 'false';
+  }
   return process.env.ENABLE_TRADING_WORKER === 'true';
+}
+
+export async function ensureBrokerConnectedSelfHeal(): Promise<boolean> {
+  if (activeTestBrokerAdapter || isShuttingDown) return true;
+  const acct = portfolios[0];
+  if (!acct) return false;
+  if (acct.connected && authStatus === 'CONNECTED' && acct.cst && acct.securityToken) {
+    brokerReconnectAttemptCount = 0;
+    return true;
+  }
+
+  // Hydrate creds from env or in-memory store if missing on portfolios[0]
+  if (!acct.identifier || !acct.password || !acct.apiKey) {
+    const creds = await securityStore.getEffectiveBrokerCreds().catch(() => null);
+    if (
+      creds &&
+      (creds.source === 'environment' ||
+        creds.source === 'ephemeral_preview_memory' ||
+        creds.source === 'firestore_encrypted_vault')
+    ) {
+      acct.identifier = creds.identifier;
+      acct.password = creds.password;
+      acct.apiKey = creds.apiKey;
+      if (creds.preferredAccountId && !acct.accountId) {
+        acct.accountId = creds.preferredAccountId;
+      }
+    }
+  }
+
+  if (!acct.identifier || !acct.password || !acct.apiKey) {
+    return false;
+  }
+
+  const now = Date.now();
+  const backoffMs = Math.min(30_000, 10_000 * Math.max(1, brokerReconnectAttemptCount));
+  if (lastBrokerReconnectAtMs > 0 && now - lastBrokerReconnectAtMs < backoffMs) {
+    return false;
+  }
+
+  lastBrokerReconnectAtMs = now;
+  brokerReconnectAttemptCount += 1;
+  const ok = await ensureCapitalSession(acct, true);
+  if (ok) {
+    brokerReconnectAttemptCount = 0;
+    addLog(
+      'SUCCESS',
+      acct.name,
+      'CAPITAL-AUTH',
+      `[AUTO_RECONNECT] Capital.com session automatically restored for ${acct.accountId || 'LIVE account'}.`
+    );
+    await syncCapitalBrokerState().catch(() => {});
+  }
+  return ok;
 }
 
 export function startTradingWorkerBackgroundLoops(): void {
   if (!isTradingWorkerEnabled()) {
-    console.log('[STARTUP] Cannot start trading worker background loops: ENABLE_TRADING_WORKER is not "true"');
+    console.log('[STARTUP] Cannot start trading worker background loops: ENABLE_TRADING_WORKER is disabled');
     return;
   }
   if (isShuttingDown || tradingWorkerIntervalId) {
@@ -15330,7 +15557,7 @@ export function startTradingWorkerBackgroundLoops(): void {
 
   lastDurableHydrationAttemptAtMs = Date.now();
   void ensureDurableStateReadyBeforeExecution().then(async hydration => {
-    if (!hydration.ok) {
+    if (!hydration.ok && !isDirectStandaloneMode()) {
       lastDurableHydrationAttemptAtMs = Date.now();
       addLog(
         'ERROR',
@@ -15339,6 +15566,11 @@ export function startTradingWorkerBackgroundLoops(): void {
         `[STARTUP_HYDRATION_FAILED] Durable state restore failed (${hydration.reason}); worker loop will remain fail-closed until Firestore state is readable.`
       );
       return;
+    }
+    if (isDirectStandaloneMode()) {
+      durableTradingStateHydrated = true;
+      durableTradingStateHydrationError = null;
+      await ensureBrokerConnectedSelfHeal().catch(() => {});
     }
     for (const ep of getActiveEpics()) {
       if ((candleCache[ep]?.length || 0) > 0) {
@@ -15376,7 +15608,23 @@ export function startTradingWorkerBackgroundLoops(): void {
       return;
     }
     const now = Date.now();
-    // Auto-recover if startup hit a transient Firestore outage (back off 5 min on QUOTA_EXCEEDED)
+
+    if (isDirectStandaloneMode()) {
+      if (emergencyStop) return;
+      durableTradingStateHydrated = true;
+      durableTradingStateHydrationError = null;
+      await ensureBrokerConnectedSelfHeal().catch(() => {});
+      const leaseRemainingMs = leaderLeaseExpiresAtMs - now;
+      if (!isLeaderWorker || leaseRemainingMs <= LEASE_RENEW_THRESHOLD_MS) {
+        lastLeaseAttemptAtMs = now;
+        const ok = await maintainWorkerLease();
+        if (!ok) return;
+      }
+      await syncAllLiveMarkets();
+      return;
+    }
+
+    // Legacy Firestore-backed mode
     const safetyRetryCooldownMs =
       lastSafetyHydrationError && lastSafetyHydrationError.includes('QUOTA_EXCEEDED')
         ? 300_000
@@ -15409,6 +15657,7 @@ export function startTradingWorkerBackgroundLoops(): void {
       const hydration = await ensureDurableStateReadyBeforeExecution();
       if (!hydration.ok) return;
     }
+    await ensureBrokerConnectedSelfHeal().catch(() => {});
     const leaseRemainingMs = leaderLeaseExpiresAtMs - now;
     const hasAnyAutoInstrument = (Object.keys(symbolsState) as SymbolEpic[]).some(
       ep => Boolean(symbolsState[ep]?.config?.autoMode)
@@ -20890,6 +21139,7 @@ async function authenticateCapitalLive(params: {
       if (activeAccountId) portfolios[0].accountId = activeAccountId;
       portfolios[0].cst = cst;
       portfolios[0].securityToken = tok;
+      portfolios[0].sessionCreatedAtMs = Date.now();
       portfolios[0].connected = Boolean(cst && tok);
       portfolios[0].currency = liveCurrency;
       if (liveBalance > 0 || balObj.balance !== undefined) portfolios[0].balance = liveBalance;
@@ -21115,9 +21365,6 @@ app.post('/api/setup/complete', async (req: Request, res: Response) => {
 });
 
 app.post('/api/setup/update-broker', async (req: Request, res: Response) => {
-  const readiness = await securityStore.isProductionStorageReady(true);
-  const isDevPreview = await isDevelopmentPreviewOrLocal(req);
-
   const identifier = String(req.body?.identifier || '').trim();
   const password = String(req.body?.password || '');
   const apiKey = String(req.body?.apiKey || '').trim();
@@ -21129,6 +21376,63 @@ app.post('/api/setup/update-broker', async (req: Request, res: Response) => {
       message: 'Please enter your Capital.com email/login ID, password, and API key.',
     });
   }
+
+  // Zero-Firestore Direct Standalone Mode: connect straight to Capital.com LIVE and keep credentials in server RAM
+  if (isDirectStandaloneMode()) {
+    const authRes = await authenticateCapitalLive({
+      identifier,
+      password,
+      apiKey,
+      preferredAccountId: preferredAccountId || undefined,
+    });
+    if (!authRes.ok) {
+      return res.status(authRes.statusCode).json({
+        success: false,
+        message: authRes.message,
+      });
+    }
+
+    const DIRECT_RAM_TTL_MS = 365 * 24 * 60 * 60 * 1000;
+    const { expiresAtMs } = securityStore.setEphemeralPreviewBrokerCreds(
+      {
+        identifier,
+        password,
+        apiKey,
+        preferredAccountId: authRes.currentAccountId || undefined,
+      },
+      DIRECT_RAM_TTL_MS
+    );
+
+    if (isTradingWorkerEnabled()) {
+      await syncCapitalBrokerState().catch(() => {});
+    }
+    await syncReadOnlyCapitalMarketData().catch(() => {});
+
+    addLog(
+      'SUCCESS',
+      portfolios[0]?.name || 'Capital.com',
+      'CAPITAL-API',
+      `Capital.com LIVE account (${authRes.currentAccountId}) connected directly in standalone server memory (zero Firestore dependency).`
+    );
+
+    return res.json({
+      success: true,
+      storageMode: 'local_direct',
+      sessionExpiresAt: new Date(expiresAtMs).toISOString(),
+      currentAccountId: authRes.currentAccountId,
+      accountName: authRes.accountName,
+      accountType: authRes.accountType,
+      accounts: authRes.accounts,
+      hedgingMode: authRes.hedgingMode,
+      equity: authRes.equity,
+      availableMargin: authRes.availableMargin,
+      currency: authRes.currency,
+      message: authRes.message,
+    });
+  }
+
+  const readiness = await securityStore.isProductionStorageReady(true);
+  const isDevPreview = await isDevelopmentPreviewOrLocal(req);
 
   if (!readiness.ready && !isDevPreview) {
     return res.status(503).json({
@@ -21272,7 +21576,7 @@ app.post('/api/setup/select-account', async (req: Request, res: Response) => {
   if (!authRes.ok) {
     return res.status(authRes.statusCode).json({ success: false, message: authRes.message });
   }
-  if (creds.source === 'ephemeral_preview_memory') {
+  if (isDirectStandaloneMode() || creds.source === 'ephemeral_preview_memory') {
     securityStore.setEphemeralPreviewBrokerCreds(
       {
         identifier: creds.identifier,
@@ -21280,10 +21584,13 @@ app.post('/api/setup/select-account', async (req: Request, res: Response) => {
         apiKey: creds.apiKey,
         preferredAccountId: authRes.currentAccountId || accountId,
       },
-      DEFAULT_SESSION_TTL_MS
+      isDirectStandaloneMode() ? 365 * 24 * 60 * 60 * 1000 : DEFAULT_SESSION_TTL_MS
     );
   }
-  await syncReadOnlyCapitalMarketData();
+  if (isDirectStandaloneMode() && isTradingWorkerEnabled()) {
+    await syncCapitalBrokerState().catch(() => {});
+  }
+  await syncReadOnlyCapitalMarketData().catch(() => {});
   return res.json({
     success: true,
     currentAccountId: authRes.currentAccountId,
@@ -24559,21 +24866,119 @@ app.use('/api', (err: any, req: Request, res: Response, next: any) => {
   res.status(500).json({ error: err?.message || 'Internal Server Error' });
 });
 
-export async function startServer() {
-  // Hydrate durable safety control state from Firestore (never overwrite persisted emergencyStop=true with false)
-  await hydrateSafetyControlState();
+export function applyDirectStandaloneEnvOverrides(): void {
+  const autoEpicsRaw = String(process.env.AUTO_EPICS || '').trim();
+  if (autoEpicsRaw) {
+    const tokens = autoEpicsRaw
+      .split(',')
+      .map(s => s.trim().toUpperCase())
+      .filter(Boolean);
+    const enableAll = tokens.includes('ALL') || tokens.includes('*');
+    for (const ep of getActiveEpics()) {
+      if (enableAll || tokens.includes(ep.toUpperCase())) {
+        symbolsState[ep].config.autoMode = true;
+        modeVersions[ep] = (modeVersions[ep] || 1) + 1;
+      }
+    }
+  }
+  const lotSizesRaw = String(process.env.LOT_SIZES || '').trim();
+  if (lotSizesRaw) {
+    for (const pair of lotSizesRaw.split(',')) {
+      const [epRaw, qtyRaw] = pair.split(':').map(s => s.trim());
+      const ep = epRaw?.toUpperCase() as SymbolEpic;
+      const qty = Number(qtyRaw);
+      if (ep && symbolsState[ep] && Number.isFinite(qty) && qty > 0) {
+        symbolsState[ep].config.lot1Size = qty;
+        symbolsState[ep].config.lot2Size = qty;
+      }
+    }
+  }
+}
 
-  // Always attempt authoritative durable-state hydration, including missing-document
-  // and Firestore-read-failure paths. Never permit execution while hydration is uncertain.
-  try {
-    const hydrationResult = await restoreDurableTradingStateBeforeExecution();
-    if (!hydrationResult.ok) {
+export async function startServer() {
+  if (isDirectStandaloneMode()) {
+    const revision = process.env.K_REVISION || 'local-direct';
+    securityStore.enableDirectStandaloneMode(revision);
+    emergencyStop = false;
+    globalPaused = false;
+    safetyPersistenceDegraded = false;
+    durableTradingStateHydrated = true;
+    durableTradingStateHydrationError = null;
+    lastSafetyHydrationError = null;
+
+    const envId = (process.env.CAPITAL_IDENTIFIER || '').trim();
+    const envPw = process.env.CAPITAL_PASSWORD || '';
+    const envKey = (process.env.CAPITAL_API_KEY || '').trim();
+    const envAcctId = (process.env.CAPITAL_ACCOUNT_ID || '').trim();
+
+    if (envId && envPw && envKey && portfolios[0]) {
+      portfolios[0].identifier = envId;
+      portfolios[0].password = envPw;
+      portfolios[0].apiKey = envKey;
+      if (envAcctId) portfolios[0].accountId = envAcctId;
+      console.log('[STARTUP][DirectStandalone] Loaded Capital.com credentials directly from environment variables (0 Firestore calls).');
+    } else {
+      // Optional one-shot non-blocking 4s fallback read from legacy vault on boot ONLY when env vars are unset
+      const bootstrap = await securityStore.tryOneShotBootstrapFromFirestoreVault().catch(() => null);
+      if (bootstrap?.creds && portfolios[0]) {
+        portfolios[0].identifier = bootstrap.creds.identifier;
+        portfolios[0].password = bootstrap.creds.password;
+        portfolios[0].apiKey = bootstrap.creds.apiKey;
+        if (bootstrap.creds.preferredAccountId && !portfolios[0].accountId) {
+          portfolios[0].accountId = bootstrap.creds.preferredAccountId;
+        }
+        console.log('[STARTUP][DirectStandalone] Bootstrapped Capital.com credentials into server RAM (0 ongoing Firestore calls).');
+      }
+      if (bootstrap?.symbolConfigs && typeof bootstrap.symbolConfigs === 'object') {
+        for (const ep of getActiveEpics()) {
+          const cfg = bootstrap.symbolConfigs[ep];
+          if (cfg && typeof cfg === 'object') {
+            if (typeof cfg.autoMode === 'boolean') symbolsState[ep].config.autoMode = cfg.autoMode;
+            if (typeof cfg.lot1Size === 'number' && cfg.lot1Size > 0) symbolsState[ep].config.lot1Size = cfg.lot1Size;
+            if (typeof cfg.lot2Size === 'number' && cfg.lot2Size > 0) symbolsState[ep].config.lot2Size = cfg.lot2Size;
+          }
+        }
+      }
+    }
+
+    applyDirectStandaloneEnvOverrides();
+    savePersistentState();
+    console.log(
+      `[STARTUP][DirectStandalone] Zero-Firestore direct mode active (revision=${revision}, worker=${isTradingWorkerEnabled()}, autoEpics=${getActiveEpics()
+        .filter(ep => symbolsState[ep]?.config?.autoMode)
+        .join(',') || 'none'}).`
+    );
+  } else {
+    // Hydrate durable safety control state from Firestore (never overwrite persisted emergencyStop=true with false)
+    await hydrateSafetyControlState();
+
+    // Always attempt authoritative durable-state hydration, including missing-document
+    // and Firestore-read-failure paths. Never permit execution while hydration is uncertain.
+    try {
+      const hydrationResult = await restoreDurableTradingStateBeforeExecution();
+      if (!hydrationResult.ok) {
+        const inProd = await isProductionExecutionEnvironment();
+        if (inProd) {
+          console.error(
+            `[STARTUP] Durable trading state hydration failed closed: ${
+              hydrationResult.reason || 'UNKNOWN_DURABLE_STATE_HYDRATION_FAILURE'
+            }`
+          );
+        } else {
+          console.log(
+            '[STARTUP][Preview] Production Firestore is isolated from preview sandbox; local preview mode active (autonomous trading remains fail-closed).'
+          );
+        }
+      }
+    } catch (err: any) {
+      durableTradingStateHydrated = false;
+      durableTradingStateHydrationError =
+        `DURABLE_STATE_HYDRATION_EXCEPTION: ${err?.message || String(err)}`;
       const inProd = await isProductionExecutionEnvironment();
       if (inProd) {
         console.error(
-          `[STARTUP] Durable trading state hydration failed closed: ${
-            hydrationResult.reason || 'UNKNOWN_DURABLE_STATE_HYDRATION_FAILURE'
-          }`
+          '[STARTUP] Durable trading state hydration threw an exception; execution remains blocked:',
+          durableTradingStateHydrationError
         );
       } else {
         console.log(
@@ -24581,25 +24986,10 @@ export async function startServer() {
         );
       }
     }
-  } catch (err: any) {
-    durableTradingStateHydrated = false;
-    durableTradingStateHydrationError =
-      `DURABLE_STATE_HYDRATION_EXCEPTION: ${err?.message || String(err)}`;
-    const inProd = await isProductionExecutionEnvironment();
-    if (inProd) {
-      console.error(
-        '[STARTUP] Durable trading state hydration threw an exception; execution remains blocked:',
-        durableTradingStateHydrationError
-      );
-    } else {
-      console.log(
-        '[STARTUP][Preview] Production Firestore is isolated from preview sandbox; local preview mode active (autonomous trading remains fail-closed).'
-      );
-    }
-  }
 
-  // Hydrate encrypted broker credentials and Renko checkpoints from Firestore vault on server boot
-  await hydrateBrokerCredsFromVault();
+    // Hydrate encrypted broker credentials and Renko checkpoints from Firestore vault on server boot
+    await hydrateBrokerCredsFromVault();
+  }
 
   // Always initialize read-only Renko chart history from cached candles on startup
   // without starting the worker, acquiring a lease, or evaluating orders.
@@ -24616,7 +25006,7 @@ export async function startServer() {
 
   const tradingEnabled = isTradingWorkerEnabled();
   if (tradingEnabled) {
-    console.log('[STARTUP] Mode: TRADING_WORKER_ACTIVE (ENABLE_TRADING_WORKER="true"). Starting singleton lease management, Renko calculation loops, and broker synchronization.');
+    console.log('[STARTUP] Mode: TRADING_WORKER_ACTIVE. Starting Renko calculation loops and broker synchronization.');
     startTradingWorkerBackgroundLoops();
   } else {
     console.log(

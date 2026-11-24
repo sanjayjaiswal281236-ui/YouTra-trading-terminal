@@ -24,7 +24,7 @@ export interface SetupStatusPayload {
   needsSetup: boolean;
   productionStorageReady: boolean;
   terminalLockedFailClosed: boolean;
-  persistenceMode: 'firestore';
+  persistenceMode: 'firestore' | 'local_direct' | 'ephemeral_preview_memory';
   firestoreAvailable: boolean;
   firestoreProjectId: string | null;
   firestoreDatabaseId: string | null;

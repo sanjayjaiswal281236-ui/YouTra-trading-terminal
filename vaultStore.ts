@@ -2474,7 +2474,7 @@ export class InProcessTestStoreAdapter implements BackingStoreAdapter {
         reason: 'CANDIDATE_VERIFICATION_MODE_LOCKED (Candidate revisions are permanently barred from acquiring production leases)',
       };
     }
-    if (process.env.ENABLE_TRADING_WORKER !== 'true') {
+    if (process.env.ENABLE_TRADING_WORKER !== 'true' && !(this as any).isDirectStandalone) {
       return {
         acquired: false,
         isLeader: false,
@@ -2703,7 +2703,7 @@ export class InProcessTestStoreAdapter implements BackingStoreAdapter {
     if (process.env.CANDIDATE_VERIFICATION_MODE === 'true') {
       return { valid: false, currentToken: 0, currentLeader: 'none', expiresAtMs: 0, reason: 'CANDIDATE_VERIFICATION_MODE_LOCKED' };
     }
-    if (process.env.ENABLE_TRADING_WORKER !== 'true') {
+    if (process.env.ENABLE_TRADING_WORKER !== 'true' && !(this as any).isDirectStandalone) {
       return { valid: false, currentToken: 0, currentLeader: 'none', expiresAtMs: 0, reason: 'TRADING_WORKER_DISABLED (ENABLE_TRADING_WORKER is not "true")' };
     }
     if (!this.deploymentAuthority) {
@@ -3276,6 +3276,211 @@ export class InProcessTestStoreAdapter implements BackingStoreAdapter {
   }
 }
 
+/**
+ * Zero-Firestore, always-on local in-process store for single-instance Cloud Run deployments
+ * (--min-instances=1 --max-instances=1). Eliminates all Firestore quota exhaustion, distributed
+ * lease denials, and fail-closed lock screens while preserving atomic duplicate-order intent tracking.
+ */
+export class LocalDirectStoreAdapter extends InProcessTestStoreAdapter {
+  public readonly isDirectStandalone = true;
+  private directLeaseRecord: WorkerLeaseRecord | null = null;
+
+  constructor(_revision?: string) {
+    super();
+    void this.setDeploymentAuthority({
+      authorizedProductionRevision: '',
+      authorityState: 'ACTIVE',
+      activeFencingEpoch: 1,
+      updatedAtMs: Date.now(),
+      reason: 'Direct standalone single-instance mode (zero Firestore dependency)',
+    });
+    void this.saveSafetyControlState({
+      emergencyStop: false,
+      globalPaused: false,
+      updatedAtMs: Date.now(),
+      updatedAt: new Date().toISOString(),
+      reason: 'Direct standalone startup',
+    });
+  }
+
+  async getWorkerLeaseRecord(): Promise<WorkerLeaseRecord | null> {
+    if (this.directLeaseRecord) {
+      return { ...this.directLeaseRecord };
+    }
+    return super.getWorkerLeaseRecord();
+  }
+
+  async acquireOrRenewWorkerLease(
+    workerId: string,
+    leaseDurationMs: number,
+    revision: string,
+    hostname: string,
+    nowMs: number,
+    inFlightMutatingRequests: number = 0
+  ): Promise<WorkerLeaseAcquisitionResult> {
+    if (process.env.CANDIDATE_VERIFICATION_MODE === 'true') {
+      return {
+        acquired: false,
+        isLeader: false,
+        workerId,
+        fencingToken: 0,
+        expiresAtMs: 0,
+        reason: 'CANDIDATE_VERIFICATION_MODE_LOCKED',
+      };
+    }
+    const token =
+      this.directLeaseRecord && this.directLeaseRecord.workerId === workerId
+        ? this.directLeaseRecord.fencingToken
+        : (this.directLeaseRecord?.fencingToken || 0) + 1;
+    this.directLeaseRecord = {
+      workerId,
+      fencingToken: token,
+      leaseDurationMs,
+      acquiredAtMs: this.directLeaseRecord?.acquiredAtMs || nowMs,
+      renewedAtMs: nowMs,
+      expiresAtMs: nowMs + leaseDurationMs,
+      status: 'active',
+      revision,
+      hostname,
+      lastHeartbeatAt: new Date(nowMs).toISOString(),
+      inFlightMutatingRequests,
+      activeTransmissions: this.directLeaseRecord?.activeTransmissions || [],
+    };
+    return {
+      acquired: true,
+      isLeader: true,
+      workerId,
+      fencingToken: token,
+      expiresAtMs: this.directLeaseRecord.expiresAtMs,
+      reason: 'DIRECT_STANDALONE_LOCAL_LEADER',
+    };
+  }
+
+  async verifyWorkerLease(
+    workerId: string,
+    expectedFencingToken: number,
+    nowMs: number
+  ): Promise<WorkerLeaseVerificationResult> {
+    if (process.env.CANDIDATE_VERIFICATION_MODE === 'true') {
+      return {
+        valid: false,
+        currentToken: 0,
+        currentLeader: 'none',
+        expiresAtMs: 0,
+        reason: 'CANDIDATE_VERIFICATION_MODE_LOCKED',
+      };
+    }
+    if (!this.directLeaseRecord) {
+      return {
+        valid: false,
+        currentToken: 0,
+        currentLeader: 'none',
+        expiresAtMs: 0,
+        reason: 'NO_ACTIVE_LEASE',
+      };
+    }
+    const valid =
+      this.directLeaseRecord.workerId === workerId &&
+      this.directLeaseRecord.status === 'active' &&
+      this.directLeaseRecord.fencingToken === expectedFencingToken &&
+      nowMs < this.directLeaseRecord.expiresAtMs;
+    return {
+      valid,
+      currentToken: this.directLeaseRecord.fencingToken,
+      currentLeader: this.directLeaseRecord.workerId,
+      expiresAtMs: this.directLeaseRecord.expiresAtMs,
+      reason: valid ? undefined : 'DIRECT_LEASE_EXPIRED',
+    };
+  }
+
+  async updateWorkerLeaseTelemetry(
+    workerId: string,
+    patch: Partial<WorkerLeaseRecord>,
+    expectedFencingToken?: number
+  ): Promise<WorkerLeaseTelemetryUpdateResult> {
+    if (!this.directLeaseRecord || this.directLeaseRecord.workerId !== workerId) {
+      return {
+        ok: false,
+        persistedInFlightCount: this.directLeaseRecord?.inFlightMutatingRequests || 0,
+        fencingToken: this.directLeaseRecord?.fencingToken || 0,
+        workerId: this.directLeaseRecord?.workerId || '',
+        reason: 'NO_ACTIVE_DIRECT_LEASE',
+      };
+    }
+    if (expectedFencingToken !== undefined && this.directLeaseRecord.fencingToken !== expectedFencingToken) {
+      return {
+        ok: false,
+        persistedInFlightCount: this.directLeaseRecord.inFlightMutatingRequests || 0,
+        fencingToken: this.directLeaseRecord.fencingToken,
+        workerId: this.directLeaseRecord.workerId,
+        reason: 'FENCING_MISMATCH',
+      };
+    }
+    this.directLeaseRecord = {
+      ...this.directLeaseRecord,
+      ...patch,
+      renewedAtMs: patch.renewedAtMs ?? Date.now(),
+    };
+    return {
+      ok: true,
+      persistedInFlightCount: this.directLeaseRecord.inFlightMutatingRequests || 0,
+      fencingToken: this.directLeaseRecord.fencingToken,
+      workerId: this.directLeaseRecord.workerId,
+    };
+  }
+
+  private directDurableTradingState: DurableTradingStateRecord | null = null;
+
+  async getDurableTradingState(): Promise<
+    { ok: true; exists: boolean; data: DurableTradingStateRecord | null } | { ok: false; errorCode: string; message: string }
+  > {
+    if (!this.directDurableTradingState) {
+      return { ok: true, exists: false, data: null };
+    }
+    return { ok: true, exists: true, data: JSON.parse(JSON.stringify(this.directDurableTradingState)) };
+  }
+
+  async saveDurableTradingState(
+    state: DurableTradingStateRecord,
+    options: {
+      fencingToken?: number;
+      workerId?: string;
+      allowOperatorRecoveryWithoutLease?: boolean;
+    } = {}
+  ): Promise<{ ok: true; record: DurableTradingStateRecord } | { ok: false; reason: string }> {
+    if (isCandidateVerificationMode()) {
+      return {
+        ok: false,
+        reason: 'CANDIDATE_VERIFICATION_MODE_LOCKED: Candidate revisions cannot mutate durable trading state.',
+      };
+    }
+    const nowMs = Date.now();
+    const nextVersion = this.directDurableTradingState ? (this.directDurableTradingState.version || 0) + 1 : 1;
+    const saved: DurableTradingStateRecord = {
+      ...JSON.parse(JSON.stringify(state)),
+      version: nextVersion,
+      fencingToken: typeof options.fencingToken === 'number' ? options.fencingToken : state.fencingToken,
+      workerId: options.workerId || state.workerId,
+      updatedAtMs: nowMs,
+      updatedAt: new Date(nowMs).toISOString(),
+    };
+    this.directDurableTradingState = saved;
+    return { ok: true, record: JSON.parse(JSON.stringify(saved)) };
+  }
+
+  async getHealth(): Promise<FirestoreHealthStatus> {
+    return {
+      available: true,
+      projectId: 'local-direct',
+      databaseId: 'local-direct-memory',
+      credentialMode: 'application_default_iam',
+      errorCode: null,
+      errorMessage: null,
+      checkedAt: new Date().toISOString(),
+    };
+  }
+}
+
 export interface PersistentSecurityStoreOptions {
   adapter?: BackingStoreAdapter;
   encryptionKeyOverride?: string | null;
@@ -3359,6 +3564,68 @@ export class PersistentSecurityStore {
 
   getAdapter(): BackingStoreAdapter {
     return this.adapter;
+  }
+
+  isDirectStandaloneAdapterActive(): boolean {
+    return Boolean((this.adapter as any)?.isDirectStandalone);
+  }
+
+  enableDirectStandaloneMode(revision?: string): void {
+    if (this.isDirectStandaloneAdapterActive()) return;
+    const directAdapter = new LocalDirectStoreAdapter(revision);
+    (this as any).adapter = directAdapter;
+    this.cachedHealth = null;
+    this.healthProbeInFlight = null;
+    this.cachedVaultDoc = null;
+    this.vaultReadInFlight = null;
+    this.cachedRecentIntents = null;
+    this.recentIntentsInFlight = null;
+    this.quotaExceededBackoffUntilMs = 0;
+  }
+
+  /**
+   * Non-blocking one-shot best-effort read from legacy Firestore vault on boot ONLY when
+   * Capital.com env vars are not set. Times out in 4 seconds and NEVER locks or blocks startup
+   * if Firestore is over quota or unavailable.
+   */
+  async tryOneShotBootstrapFromFirestoreVault(): Promise<{
+    creds?: { identifier: string; password: string; apiKey: string; preferredAccountId?: string };
+    symbolConfigs?: Record<string, any>;
+  } | null> {
+    try {
+      const legacyAdapter = new RealFirestoreAdapter();
+      const timeoutPromise = new Promise<null>(resolve => setTimeout(() => resolve(null), 4000));
+      const bootstrapPromise = (async () => {
+        const result: {
+          creds?: { identifier: string; password: string; apiKey: string; preferredAccountId?: string };
+          symbolConfigs?: Record<string, any>;
+        } = {};
+
+        const vaultRes = await legacyAdapter.getVaultDoc();
+        if (vaultRes.ok && vaultRes.exists && vaultRes.data.brokerCreds) {
+          const dec = await this.decryptBrokerCreds(vaultRes.data.brokerCreds);
+          if (dec.ok) {
+            result.creds = {
+              ...dec.creds,
+              preferredAccountId: vaultRes.data.preferredAccountId,
+            };
+            // Store in server RAM for the lifetime of this container (365 days) so Firestore is never needed again
+            this.setEphemeralPreviewBrokerCreds(result.creds, 365 * 24 * 60 * 60 * 1000);
+          }
+        }
+
+        const stateRes = await legacyAdapter.getDurableTradingState();
+        if (stateRes.ok && stateRes.exists && stateRes.data?.symbolConfigs) {
+          result.symbolConfigs = stateRes.data.symbolConfigs;
+        }
+
+        return result.creds || result.symbolConfigs ? result : null;
+      })();
+
+      return await Promise.race([bootstrapPromise, timeoutPromise]);
+    } catch {
+      return null;
+    }
   }
 
   getFirestoreDb(): Firestore | null {
