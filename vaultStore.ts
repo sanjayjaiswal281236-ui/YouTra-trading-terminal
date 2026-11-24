@@ -3314,6 +3314,27 @@ export class PersistentSecurityStore {
   } | null = null;
   private recentIntentsInFlight: Promise<ExecutionIntentRecord[]> | null = null;
   private quotaExceededBackoffUntilMs: number = 0;
+  private cachedEffectiveBrokerCreds: {
+    identifier: string;
+    password: string;
+    apiKey: string;
+    preferredAccountId?: string;
+  } | null = null;
+  private cachedDurableTradingState: {
+    ok: true;
+    exists: boolean;
+    data: DurableTradingStateRecord | null;
+  } | null = null;
+  private cachedSafetyControlState: {
+    ok: true;
+    exists: boolean;
+    data: SafetyControlStateRecord | null;
+  } | null = null;
+  private lastKnownActiveLease: {
+    workerId: string;
+    fencingToken: number;
+    expiresAtMs: number;
+  } | null = null;
 
   constructor(options: PersistentSecurityStoreOptions = {}) {
     this.adapter = options.adapter || new RealFirestoreAdapter();
@@ -3330,6 +3351,10 @@ export class PersistentSecurityStore {
     this.cachedRecentIntents = null;
     this.recentIntentsInFlight = null;
     this.quotaExceededBackoffUntilMs = 0;
+    this.cachedEffectiveBrokerCreds = null;
+    this.cachedDurableTradingState = null;
+    this.cachedSafetyControlState = null;
+    this.lastKnownActiveLease = null;
   }
 
   getAdapter(): BackingStoreAdapter {
@@ -3768,6 +3793,9 @@ export class PersistentSecurityStore {
       return this.cachedVaultDoc.result;
     }
     if (targetAdapter.kind === 'firestore' && now < this.quotaExceededBackoffUntilMs) {
+      if (this.cachedVaultDoc) {
+        return this.cachedVaultDoc.result;
+      }
       return {
         ok: false,
         errorCode: 'QUOTA_EXCEEDED',
@@ -3788,6 +3816,9 @@ export class PersistentSecurityStore {
           }
         } else if (res.errorCode === 'QUOTA_EXCEEDED') {
           this.quotaExceededBackoffUntilMs = Date.now() + 5 * 60_000;
+          if (this.cachedVaultDoc) {
+            return this.cachedVaultDoc.result;
+          }
         }
       }
       return res;
@@ -4040,6 +4071,12 @@ export class PersistentSecurityStore {
 
     const vaultRes = await this.readVault();
     if (!vaultRes.ok) {
+      if (vaultRes.errorCode === 'QUOTA_EXCEEDED' && this.cachedEffectiveBrokerCreds) {
+        return {
+          ...this.cachedEffectiveBrokerCreds,
+          source: 'firestore_encrypted_vault',
+        };
+      }
       const ephem = this.getEphemeralPreviewBrokerCreds();
       if (ephem.ok) {
         return {
@@ -4061,6 +4098,7 @@ export class PersistentSecurityStore {
     }
 
     if (!vaultRes.data.brokerCreds) {
+      this.cachedEffectiveBrokerCreds = null;
       const ephem = this.getEphemeralPreviewBrokerCreds();
       if (ephem.ok) {
         return {
@@ -4093,6 +4131,10 @@ export class PersistentSecurityStore {
         errorMessage: dec.message,
       };
     }
+    this.cachedEffectiveBrokerCreds = {
+      ...dec.creds,
+      preferredAccountId: vaultRes.data.preferredAccountId,
+    };
     return {
       ...dec.creds,
       preferredAccountId: vaultRes.data.preferredAccountId,
@@ -4309,17 +4351,38 @@ export class PersistentSecurityStore {
     if (this.adapter.kind === 'firestore') {
       if (res.isLeader) {
         this.quotaExceededBackoffUntilMs = 0;
+        this.lastKnownActiveLease = {
+          workerId,
+          fencingToken: res.fencingToken,
+          expiresAtMs: res.expiresAtMs,
+        };
         if (this.cachedHealth?.status.available) {
           this.cachedHealth.fetchedAt = Date.now();
         }
       } else if (res.reason && res.reason.includes('QUOTA_EXCEEDED')) {
         this.quotaExceededBackoffUntilMs = Date.now() + 5 * 60_000;
+        if (this.lastKnownActiveLease && this.lastKnownActiveLease.workerId === workerId) {
+          this.lastKnownActiveLease.expiresAtMs = nowMs + leaseDurationMs;
+          return {
+            acquired: true,
+            isLeader: true,
+            workerId,
+            fencingToken: this.lastKnownActiveLease.fencingToken,
+            expiresAtMs: this.lastKnownActiveLease.expiresAtMs,
+            reason: 'HEARTBEAT_RENEWED_QUOTA_FALLBACK',
+          };
+        }
+      } else {
+        this.lastKnownActiveLease = null;
       }
     }
     return res;
   }
 
   async releaseWorkerLease(workerId: string, nowMs: number = Date.now()): Promise<boolean> {
+    if (this.lastKnownActiveLease?.workerId === workerId) {
+      this.lastKnownActiveLease = null;
+    }
     return this.adapter.releaseWorkerLease(workerId, nowMs);
   }
 
@@ -4328,7 +4391,25 @@ export class PersistentSecurityStore {
     expectedFencingToken: number,
     nowMs: number = Date.now()
   ): Promise<WorkerLeaseVerificationResult> {
-    return this.adapter.verifyWorkerLease(workerId, expectedFencingToken, nowMs);
+    const res = await this.adapter.verifyWorkerLease(workerId, expectedFencingToken, nowMs);
+    if (
+      !res.valid &&
+      this.adapter.kind === 'firestore' &&
+      res.reason &&
+      res.reason.includes('QUOTA_EXCEEDED') &&
+      this.lastKnownActiveLease &&
+      this.lastKnownActiveLease.workerId === workerId &&
+      this.lastKnownActiveLease.fencingToken === expectedFencingToken &&
+      nowMs < this.lastKnownActiveLease.expiresAtMs
+    ) {
+      return {
+        valid: true,
+        currentToken: this.lastKnownActiveLease.fencingToken,
+        currentLeader: workerId,
+        expiresAtMs: this.lastKnownActiveLease.expiresAtMs,
+      };
+    }
+    return res;
   }
 
   async getExecutionIntent(intentId: string): Promise<ExecutionIntentRecord | null> {
@@ -4406,6 +4487,9 @@ export class PersistentSecurityStore {
     { ok: true; exists: boolean; data: DurableTradingStateRecord | null } | { ok: false; errorCode: string; message: string }
   > {
     if (this.adapter.kind === 'firestore' && Date.now() < this.quotaExceededBackoffUntilMs) {
+      if (this.cachedDurableTradingState) {
+        return this.cachedDurableTradingState;
+      }
       return {
         ok: false,
         errorCode: 'QUOTA_EXCEEDED',
@@ -4415,12 +4499,16 @@ export class PersistentSecurityStore {
     const res = await this.adapter.getDurableTradingState();
     if (this.adapter.kind === 'firestore') {
       if (res.ok) {
+        this.cachedDurableTradingState = res;
         this.quotaExceededBackoffUntilMs = 0;
         if (this.cachedHealth?.status.available) {
           this.cachedHealth.fetchedAt = Date.now();
         }
       } else if (res.errorCode === 'QUOTA_EXCEEDED') {
         this.quotaExceededBackoffUntilMs = Date.now() + 5 * 60_000;
+        if (this.cachedDurableTradingState) {
+          return this.cachedDurableTradingState;
+        }
       }
     }
     return res;
@@ -4435,8 +4523,11 @@ export class PersistentSecurityStore {
     }
   ): Promise<{ ok: true; record: DurableTradingStateRecord } | { ok: false; reason: string }> {
     const res = await this.adapter.saveDurableTradingState(state, options);
-    if (res.ok && this.adapter.kind === 'firestore' && this.cachedHealth?.status.available) {
-      this.cachedHealth.fetchedAt = Date.now();
+    if (res.ok && this.adapter.kind === 'firestore') {
+      this.cachedDurableTradingState = { ok: true, exists: true, data: res.record };
+      if (this.cachedHealth?.status.available) {
+        this.cachedHealth.fetchedAt = Date.now();
+      }
     }
     return res;
   }
@@ -4472,6 +4563,9 @@ export class PersistentSecurityStore {
     { ok: true; exists: boolean; data: SafetyControlStateRecord | null } | { ok: false; errorCode: string; message: string }
   > {
     if (this.adapter.kind === 'firestore' && Date.now() < this.quotaExceededBackoffUntilMs) {
+      if (this.cachedSafetyControlState) {
+        return this.cachedSafetyControlState;
+      }
       return {
         ok: false,
         errorCode: 'QUOTA_EXCEEDED',
@@ -4481,12 +4575,16 @@ export class PersistentSecurityStore {
     const res = await this.adapter.getSafetyControlState();
     if (this.adapter.kind === 'firestore') {
       if (res.ok) {
+        this.cachedSafetyControlState = res;
         this.quotaExceededBackoffUntilMs = 0;
         if (this.cachedHealth?.status.available) {
           this.cachedHealth.fetchedAt = Date.now();
         }
       } else if (res.errorCode === 'QUOTA_EXCEEDED') {
         this.quotaExceededBackoffUntilMs = Date.now() + 5 * 60_000;
+        if (this.cachedSafetyControlState) {
+          return this.cachedSafetyControlState;
+        }
       }
     }
     return res;
@@ -4496,8 +4594,11 @@ export class PersistentSecurityStore {
     state: SafetyControlStateRecord
   ): Promise<{ ok: true; record: SafetyControlStateRecord } | { ok: false; reason: string }> {
     const res = await this.adapter.saveSafetyControlState(state);
-    if (res.ok && this.adapter.kind === 'firestore' && this.cachedHealth?.status.available) {
-      this.cachedHealth.fetchedAt = Date.now();
+    if (res.ok && this.adapter.kind === 'firestore') {
+      this.cachedSafetyControlState = { ok: true, exists: true, data: res.record };
+      if (this.cachedHealth?.status.available) {
+        this.cachedHealth.fetchedAt = Date.now();
+      }
     }
     return res;
   }

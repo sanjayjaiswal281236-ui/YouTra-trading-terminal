@@ -759,6 +759,7 @@ app.get('/api/setup/status', async (req: Request, res: Response) => {
       timeRemainingMs: Math.max(0, leaderLeaseExpiresAtMs - Date.now()),
       lastDeniedReason: lastWorkerLeaseDenialReason,
     },
+    lastBrickDecisions: lastBrickDecisionBySymbol,
   });
 });
 
@@ -2497,11 +2498,17 @@ export function setTradingTestStateForTest(opts: {
   if (opts.consumedSignalKeys) {
     for (const [k, v] of Object.entries(opts.consumedSignalKeys)) {
       consumedSignalKeys[k as SymbolEpic] = v ?? null;
+      if ((v === null || v === undefined) && (!opts.completedWaveDir || !(k in opts.completedWaveDir))) {
+        completedWaveDir[k as SymbolEpic] = null;
+      }
     }
   }
   if (opts.manualConsumedSignalKeys) {
     for (const [k, v] of Object.entries(opts.manualConsumedSignalKeys)) {
       manualConsumedSignalKeys[k as SymbolEpic] = v ?? null;
+      if ((v === null || v === undefined) && (!opts.manualCompletedWaveDir || !(k in opts.manualCompletedWaveDir))) {
+        manualCompletedWaveDir[k as SymbolEpic] = null;
+      }
     }
   }
   if (opts.firstCrossoverWaitSignalKey) {
@@ -2570,6 +2577,7 @@ export function getTradingTestSnapshotForTest() {
     completedWaveIds: { ...completedWaveIds },
     modeVersions: { ...modeVersions },
     durableIntentLinks: { ...durableIntentLinks },
+    lastBrickDecisions: { ...lastBrickDecisionBySymbol },
     lastBrokerReconciliationAt,
     lastBrokerOrdersSyncHealthy,
   };
@@ -2946,6 +2954,42 @@ export let manualLastRejectedSignalAttempt: Record<SymbolEpic, RejectedSignalAtt
   ETHUSD: null,
   BTCUSD: null,
   USOIL: null,
+};
+
+export interface ClosedBrickDecisionRecord {
+  symbol: SymbolEpic;
+  outcome: 'PLACED' | 'SKIPPED' | 'RETRYING' | 'REJECTED';
+  reason: string;
+  formattedOutcome: string;
+  brickKey: string;
+  brickSize: number;
+  brickOpen: number;
+  brickClose: number;
+  brickDirection: 'GREEN' | 'RED';
+  greenRun: number;
+  redRun: number;
+  waveState: WaveLifecycleState;
+  isLeader: boolean;
+  brokerConnected: boolean;
+  bid: number;
+  ask: number;
+  evaluatedAt: string;
+}
+
+export const lastBrickDecisionBySymbol: Record<SymbolEpic, ClosedBrickDecisionRecord | null> = {
+  XAUUSD: null,
+  US100: null,
+  ETHUSD: null,
+  BTCUSD: null,
+  USOIL: null,
+};
+
+const lastLoggedBrickDecisionDigestBySymbol: Record<SymbolEpic, string> = {
+  XAUUSD: '',
+  US100: '',
+  ETHUSD: '',
+  BTCUSD: '',
+  USOIL: '',
 };
 
 function createInitialBrokerSpecs(brokerEpic: string, minDeal: number, step: number, maxDeal: number): InstrumentBrokerSpecs {
@@ -5019,9 +5063,18 @@ function loadPersistentState() {
     if (raw.symbolConfigs) {
       for (const epic of validEpics) {
         if (raw.symbolConfigs[epic] && symbolsState[epic]) {
+          const rawCfg = raw.symbolConfigs[epic];
           symbolsState[epic].config = {
             ...symbolsState[epic].config,
-            ...raw.symbolConfigs[epic],
+            ...rawCfg,
+            lot1Size:
+              typeof rawCfg.lot1Size === 'number' && rawCfg.lot1Size > 0
+                ? rawCfg.lot1Size
+                : symbolsState[epic].config.lot1Size || symbolsState[epic].minDealSize || 0.01,
+            lot2Size:
+              typeof rawCfg.lot2Size === 'number' && rawCfg.lot2Size > 0
+                ? rawCfg.lot2Size
+                : symbolsState[epic].config.lot2Size || symbolsState[epic].minDealSize || 0.01,
             // Strictly enforce 1-confirmed-brick reversal exit (rExit=1, gCover=1) and confirmed candle close finality
             redExit: 1,
             greenCover: 1,
@@ -5455,16 +5508,23 @@ async function ensureCapitalSession(acct: LivePortfolio, forceRefresh = false): 
       acct.sessionCreatedAtMs = Date.now();
 
       if (acct.accountId && body.currentAccountId !== acct.accountId) {
-        await fetch(`${base}/session`, {
-          method: 'PUT',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-CAP-API-KEY': acct.apiKey!,
-            CST: cst,
-            'X-SECURITY-TOKEN': tok,
-          },
-          body: JSON.stringify({ accountId: acct.accountId }),
-        });
+        const putCtrl = new AbortController();
+        const putTimer = setTimeout(() => putCtrl.abort(), 12000);
+        try {
+          await fetch(`${base}/session`, {
+            method: 'PUT',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-CAP-API-KEY': acct.apiKey!,
+              CST: cst,
+              'X-SECURITY-TOKEN': tok,
+            },
+            body: JSON.stringify({ accountId: acct.accountId }),
+            signal: putCtrl.signal,
+          });
+        } finally {
+          clearTimeout(putTimer);
+        }
       }
 
       authStatus = 'CONNECTED';
@@ -7739,6 +7799,19 @@ export async function resolveExecutionIntentByOperator(params: {
         }
         ws.updatedAt = new Date().toISOString();
       }
+    } else if (
+      params.resolution === 'REJECTED' &&
+      updatedIntent.leg === 'LEG1' &&
+      isCreateOrderIntent &&
+      ws &&
+      ws.waveId === updatedIntent.waveId &&
+      !ws.leg1PositionId &&
+      !ws.leg1OrderId
+    ) {
+      if (updatedIntent.signalKey && targetBucket.consumedKeys[ep] === updatedIntent.signalKey) {
+        targetBucket.consumedKeys[ep] = null;
+      }
+      resetWaveToIdleAfterRejection(ep, symbolsState[ep], targetBucket.bucket);
     }
 
     durableIntentLinks[params.intentId] = {
@@ -10270,9 +10343,10 @@ export function recordRejectedSignalAttempt(
   const prev = bState.lastRejectedSignalAttempt[epic];
   const attemptCount = prev && prev.signalKey === signalKey ? prev.attemptCount + 1 : 1;
   // Outcome E: NETWORK_TIMEOUT and UNKNOWN_ORDER_STATUS are ambiguous submission states and must NEVER trigger automatic duplicate retries!
-  const isTransient = category === 'EXPIRED_SESSION';
-  const permanent = !isTransient || attemptCount >= 3;
-  const backoffDelaysMs = [15000, 45000, 120000];
+  // Local price/session pre-checks (EXPIRED_SESSION, INVALID_ORDER_PRICE) before broker transmission can retry after cooldown on subsequent cycles.
+  const isTransient = category === 'EXPIRED_SESSION' || category === 'INVALID_ORDER_PRICE';
+  const permanent = !isTransient;
+  const backoffDelaysMs = [15000, 30000, 45000];
   const delayMs = backoffDelaysMs[Math.min(attemptCount - 1, backoffDelaysMs.length - 1)];
 
   bState.lastRejectedSignalAttempt[epic] = {
@@ -10524,6 +10598,8 @@ export async function submitAutonomousLeg1Order(
 
       const leasePre = await verifyExecutionLeasePreFlight(sym.epic, `SUBMIT_LEG1_${direction}`);
       if (!leasePre.ok) {
+        instrumentDiagnostics[sym.epic].rejectionReason =
+          leasePre.reason || 'Fencing lease pre-flight verification failed';
         addLog('ERROR', 'Fencing-Guard', sym.epic, `[FENCING_REJECTED] Aborting Leg 1 order submission: ${leasePre.reason}`);
         resetWaveToIdleAfterRejection(sym.epic, sym, bucket);
         return false;
@@ -10634,6 +10710,7 @@ export async function submitAutonomousLeg1Order(
 
     if (res.status === 'ACCEPTED' && res.dealId) {
       bState.consumedSignalKeys[sym.epic] = signalKey;
+      bState.completedWaveDir[sym.epic] = direction === 'BUY' ? 1 : -1;
       bState.lastRejectedSignalAttempt[sym.epic] = null;
       diag.lastBrokerOrderResult = res.filledImmediately ? 'ACCEPTED_AND_FILLED' : `ACCEPTED (${res.dealId})`;
       diag.rejectionCategory = 'NONE';
@@ -11235,16 +11312,29 @@ export async function submitAutonomousLeg2Order(
   }
 }
 
-function computeSignalKeyForSymbol(sym: SymbolMarket): string | null {
+export function computeSignalKeyForSymbol(sym: SymbolMarket): string | null {
   const gBuy = sym.config.greenBuy;
   const rSell = sym.config.redSell;
+  const confirmed = Array.isArray(sym.bricksHistory)
+    ? sym.bricksHistory.filter(b => b.confirmed !== false)
+    : [];
   if (sym.trend === 1 && sym.greenRun >= gBuy) {
     const startIdx = Math.max(1, sym.totalBricks - sym.greenRun + 1);
-    return `BUY-${startIdx}`;
+    const runStartBrick =
+      confirmed.length >= sym.greenRun
+        ? confirmed[confirmed.length - sym.greenRun]
+        : confirmed[0];
+    const tsPart = runStartBrick && runStartBrick.timestamp > 0 ? `@${runStartBrick.timestamp}` : '';
+    return `BUY-${startIdx}${tsPart}`;
   }
   if (sym.trend === -1 && sym.redRun >= rSell) {
     const startIdx = Math.max(1, sym.totalBricks - sym.redRun + 1);
-    return `SELL-${startIdx}`;
+    const runStartBrick =
+      confirmed.length >= sym.redRun
+        ? confirmed[confirmed.length - sym.redRun]
+        : confirmed[0];
+    const tsPart = runStartBrick && runStartBrick.timestamp > 0 ? `@${runStartBrick.timestamp}` : '';
+    return `SELL-${startIdx}${tsPart}`;
   }
   return null;
 }
@@ -11754,7 +11844,12 @@ export async function initiateUnifiedStrategyExecution(params: {
     computeSignalKeyForSymbol(sym) ||
     `${epic}:${sym.waveCount}:${sym.trend}:${sym.totalBricks}:${sym.lastClose}`;
 
-  if (bucket === 'AUTO' && bState.consumedSignalKeys[epic] === resolvedSignalKey) {
+  const runDir: 1 | -1 = direction === 'BUY' ? 1 : -1;
+  if (
+    bucket === 'AUTO' &&
+    bState.consumedSignalKeys[epic] &&
+    (bState.consumedSignalKeys[epic] === resolvedSignalKey || bState.completedWaveDir[epic] === runDir)
+  ) {
     return {
       ok: false,
       category: 'DUPLICATE_ORDER_RESPONSE',
@@ -11982,15 +12077,20 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
   );
 
   // 0.5. Self-heal any orphaned pre-submission wave stuck in BUY_SETUP_CONFIRMED / SELL_SETUP_CONFIRMED
-  // after an aborted claim or restart when zero broker orders/positions were ever placed.
+  // (or in live production, a stale MANUAL_REVIEW_REQUIRED wave where zero broker positions or working orders exist on this symbol)
   if (
     !executingEpics.has(epic) &&
-    (ws.state === 'BUY_SETUP_CONFIRMED' || ws.state === 'SELL_SETUP_CONFIRMED') &&
-    ws.leg1Status === 'NONE' &&
-    !ws.leg1OrderId &&
-    !ws.leg1PositionId &&
     activeAutoOpen.length === 0 &&
-    activeAutoWorking.length === 0
+    activeAutoWorking.length === 0 &&
+    (((ws.state === 'BUY_SETUP_CONFIRMED' || ws.state === 'SELL_SETUP_CONFIRMED') &&
+      ws.leg1Status === 'NONE' &&
+      !ws.leg1OrderId &&
+      !ws.leg1PositionId) ||
+      (!activeTestBrokerAdapter &&
+        hasAuthoritativeBrokerPositions &&
+        ws.state === 'MANUAL_REVIEW_REQUIRED' &&
+        !positions.some(p => p.epic === epic) &&
+        !manualExternalPositions.some(p => p.brokerEpic === epic)))
   ) {
     addLog(
       'WARN',
@@ -12682,8 +12782,16 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
   // 6. Clear post-wave & signal-consumption locks once an opposite brick changes signal
   if (bState.completedWaveDir[epic] === 1 && finalTrend === -1 && sym.redRun >= 1) {
     bState.completedWaveDir[epic] = null;
+    bState.consumedSignalKeys[epic] = null;
   } else if (bState.completedWaveDir[epic] === -1 && finalTrend === 1 && sym.greenRun >= 1) {
     bState.completedWaveDir[epic] = null;
+    bState.consumedSignalKeys[epic] = null;
+  } else if (
+    bState.consumedSignalKeys[epic] &&
+    ((finalTrend === 1 && sym.greenRun >= 1 && bState.consumedSignalKeys[epic]!.startsWith('SELL')) ||
+      (finalTrend === -1 && sym.redRun >= 1 && bState.consumedSignalKeys[epic]!.startsWith('BUY')))
+  ) {
+    bState.consumedSignalKeys[epic] = null;
   }
 
   const currentSignalKey = computeSignalKeyForSymbol(sym);
@@ -12698,14 +12806,35 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
   const waveIdle =
     ws.state === 'WAITING_FOR_SIGNAL' || ws.state === 'WAITING_FOR_NEXT_SIGNAL';
 
-  const prevSnap = prevRunSnapshot[epic];
-  const isFreshCrossover =
-    finalTrend === 1
-      ? prevSnap.trend !== 1 || prevSnap.greenRun < gBuy
-      : prevSnap.trend !== -1 || prevSnap.redRun < rSell;
-
   let isQualifiedByBricks = false;
   const stGateForEntry = evaluateSupertrendGate(sym);
+  let attemptedThisCycle = false;
+  let execResultThisCycle: Awaited<ReturnType<typeof initiateUnifiedStrategyExecution>> | null = null;
+  let execDirectionThisCycle: 'BUY' | 'SELL' = finalTrend === 1 ? 'BUY' : 'SELL';
+
+  const isRunAlreadyConsumed = (sigKey: string | null): boolean => {
+    if (!sigKey) return false;
+    if (!bState.consumedSignalKeys[epic]) return false;
+    return bState.consumedSignalKeys[epic] === sigKey || bState.completedWaveDir[epic] === finalTrend;
+  };
+
+  const hasActiveManualWave = (): boolean => {
+    const manWsCheck = manualWaveStates[epic];
+    return Boolean(
+      manWsCheck &&
+        manWsCheck.waveId &&
+        manWsCheck.state !== 'WAITING_FOR_SIGNAL' &&
+        manWsCheck.state !== 'WAITING_FOR_NEXT_SIGNAL'
+    );
+  };
+
+  const hasAnyManualStrategyPosition = (): boolean =>
+    positions.some(
+      p =>
+        p.epic === epic &&
+        (p.origin === 'MANUAL' || isExplicitlyBotOwnedDeal(p.dealId || p.id, epic, 'MANUAL')) &&
+        (p.orderStatus === 'FILLED' || p.orderStatus === 'WORKING')
+    );
 
   if (waveIdle) {
     sym.isFrozenSignal = false;
@@ -12715,22 +12844,11 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
 
     const canAttemptSignalKey = (sigKey: string | null): boolean => {
       if (!sigKey) return false;
-      if (bState.consumedSignalKeys[epic] === sigKey) return false;
+      if (isRunAlreadyConsumed(sigKey)) return false;
       if (autoOpenPositions.length > 0 || autoWorkingOrders.length > 0) return false;
-      const manWsCheck = manualWaveStates[epic];
-      if (manWsCheck && manWsCheck.waveId && manWsCheck.state !== 'WAITING_FOR_SIGNAL' && manWsCheck.state !== 'WAITING_FOR_NEXT_SIGNAL') {
+      if (hasActiveManualWave() || hasAnyManualStrategyPosition()) return false;
+      if (sym.config.entryMode === 'first_crossover' && firstCrossoverWaitSignalKey[epic] === sigKey) {
         return false;
-      }
-      const anyManualStrategyActive = positions.some(
-        p =>
-          p.epic === epic &&
-          (p.origin === 'MANUAL' || isExplicitlyBotOwnedDeal(p.dealId || p.id, epic, 'MANUAL')) &&
-          (p.orderStatus === 'FILLED' || p.orderStatus === 'WORKING')
-      );
-      if (anyManualStrategyActive) return false;
-      if (sym.config.entryMode === 'first_crossover') {
-        if (firstCrossoverWaitSignalKey[epic] === sigKey) return false;
-        return newConfirmedBrickClosed && isFreshCrossover;
       }
       const lastAttempt = bState.lastRejectedSignalAttempt[epic];
       if (lastAttempt && lastAttempt.signalKey === sigKey && !autoJustActivated) {
@@ -12767,7 +12885,9 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
         canAttemptSignalKey(currentSignalKey);
 
       if (shouldAttemptLong && currentSignalKey) {
-        await initiateUnifiedStrategyExecution({
+        attemptedThisCycle = true;
+        execDirectionThisCycle = 'BUY';
+        execResultThisCycle = await initiateUnifiedStrategyExecution({
           sym,
           direction: 'BUY',
           initiationMode: 'AUTO',
@@ -12796,7 +12916,9 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
         canAttemptSignalKey(currentSignalKey);
 
       if (shouldAttemptShort && currentSignalKey) {
-        await initiateUnifiedStrategyExecution({
+        attemptedThisCycle = true;
+        execDirectionThisCycle = 'SELL';
+        execResultThisCycle = await initiateUnifiedStrategyExecution({
           sym,
           direction: 'SELL',
           initiationMode: 'AUTO',
@@ -12804,6 +12926,8 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
         });
       }
     }
+  } else {
+    isQualifiedByBricks = finalTrend === 1 ? sym.greenRun >= gBuy : sym.redRun >= rSell;
   }
 
   // Re-evaluate post-submission wave status for accurate frozen state & diagnostics (strictly p.origin === 'AUTO')
@@ -12816,6 +12940,136 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
   );
 
   updateDiagnosticsForSymbol(sym, postAutoOpen.length, postAutoWork.length, currentSignalKey, isQualifiedByBricks);
+
+  // Record structured closed-brick decision for /api/setup/status and emit structured log line
+  const confirmedBricks = Array.isArray(sym.bricksHistory)
+    ? sym.bricksHistory.filter(b => b.confirmed !== false)
+    : [];
+  const latestBrick = confirmedBricks.length > 0 ? confirmedBricks[confirmedBricks.length - 1] : null;
+  const brickOpen = latestBrick ? latestBrick.open : rnd(finalTrend === 1 ? lc - bs : lc + bs, sym.tick);
+  const brickClose = latestBrick ? latestBrick.close : lc;
+  const brickDirection: 'GREEN' | 'RED' = finalTrend === 1 ? 'GREEN' : 'RED';
+  const resolvedBrickKey =
+    currentSignalKey ||
+    `${brickDirection}-${sym.totalBricks}@${latestBrick?.timestamp || sym.lastConfirmedCandleTs || 0}`;
+  const isLeaderNow = Boolean(activeTestBrokerAdapter) || isLeaderWorker;
+  const brokerConnectedNow =
+    Boolean(activeTestBrokerAdapter) || (authStatus === 'CONNECTED' && Boolean(portfolios[0]?.connected));
+
+  let decisionOutcome: 'PLACED' | 'SKIPPED' | 'RETRYING' | 'REJECTED' = 'SKIPPED';
+  let decisionReason = 'CONDITIONS_NOT_MET';
+
+  if (attemptedThisCycle && execResultThisCycle?.ok) {
+    decisionOutcome = 'PLACED';
+    decisionReason = `${execDirectionThisCycle}1_LIMIT_AT_${ws.leg1SetupPrice}_DEAL_${execResultThisCycle.leg1DealId || 'CONFIRMED'}`;
+  } else if (attemptedThisCycle && execResultThisCycle && !execResultThisCycle.ok) {
+    const lastAttempt = bState.lastRejectedSignalAttempt[epic];
+    if (lastAttempt && !lastAttempt.permanent) {
+      decisionOutcome = 'RETRYING';
+      decisionReason = `${lastAttempt.category}: ${lastAttempt.reason}`;
+    } else {
+      decisionOutcome = 'REJECTED';
+      decisionReason = `${execResultThisCycle.category || lastAttempt?.category || 'BROKER_REJECTED'}: ${
+        execResultThisCycle.reason || lastAttempt?.reason || instrumentDiagnostics[epic]?.rejectionReason || 'Order rejected'
+      }`;
+    }
+  } else {
+    const lastAttempt = bState.lastRejectedSignalAttempt[epic];
+    const stEntryPassedNow = finalTrend === 1 ? stGateForEntry.buyEntryPassed : stGateForEntry.sellEntryPassed;
+    if (!sym.config.autoMode) {
+      decisionOutcome = 'SKIPPED';
+      decisionReason = 'MANUAL_MODE';
+    } else if (emergencyStop) {
+      decisionOutcome = 'SKIPPED';
+      decisionReason = 'EMERGENCY_STOP_ACTIVE';
+    } else if (globalPaused) {
+      decisionOutcome = 'SKIPPED';
+      decisionReason = 'GLOBAL_PAUSED';
+    } else if (!activeTestBrokerAdapter && !isTradingWorkerEnabled()) {
+      decisionOutcome = 'SKIPPED';
+      decisionReason = 'TRADING_WORKER_DISABLED';
+    } else if (!activeTestBrokerAdapter && !isLeaderWorker) {
+      decisionOutcome = 'SKIPPED';
+      decisionReason = `NOT_LEADER_WORKER(${lastWorkerLeaseDenialReason || 'standby'})`;
+    } else if (!waveIdle) {
+      decisionOutcome = 'SKIPPED';
+      decisionReason = `ACTIVE_WAVE_IN_PROGRESS(${ws.state})`;
+    } else if (!isQualifiedByBricks) {
+      decisionOutcome = 'SKIPPED';
+      decisionReason =
+        finalTrend === 1
+          ? `BRICK_RUN_INSUFFICIENT(${sym.greenRun}/${gBuy}G)`
+          : `BRICK_RUN_INSUFFICIENT(${sym.redRun}/${rSell}R)`;
+    } else if (!stEntryPassedNow) {
+      decisionOutcome = 'SKIPPED';
+      decisionReason = `SUPERTREND_FILTER_BLOCKED(close=${lc},st=${stGateForEntry.value})`;
+    } else if (isRunAlreadyConsumed(currentSignalKey)) {
+      decisionOutcome = 'SKIPPED';
+      decisionReason = `SIGNAL_ALREADY_CONSUMED(${bState.consumedSignalKeys[epic] || currentSignalKey})`;
+    } else if (autoOpenPositions.length > 0 || autoWorkingOrders.length > 0) {
+      decisionOutcome = 'SKIPPED';
+      decisionReason = `EXISTING_AUTO_EXPOSURE(open=${autoOpenPositions.length},working=${autoWorkingOrders.length})`;
+    } else if (hasActiveManualWave() || hasAnyManualStrategyPosition()) {
+      decisionOutcome = 'SKIPPED';
+      decisionReason = 'ACTIVE_MANUAL_STRATEGY_ON_SYMBOL';
+    } else if (sym.config.entryMode === 'first_crossover' && firstCrossoverWaitSignalKey[epic] === currentSignalKey) {
+      decisionOutcome = 'SKIPPED';
+      decisionReason = `FIRST_CROSSOVER_WAIT_NEXT_WAVE(${currentSignalKey})`;
+    } else if (lastAttempt && currentSignalKey && lastAttempt.signalKey === currentSignalKey) {
+      if (!lastAttempt.permanent && Date.now() < lastAttempt.nextRetryTs) {
+        decisionOutcome = 'RETRYING';
+        decisionReason = `${lastAttempt.category}_BACKOFF_${Math.max(1, Math.ceil((lastAttempt.nextRetryTs - Date.now()) / 1000))}S: ${lastAttempt.reason}`;
+      } else {
+        decisionOutcome = 'REJECTED';
+        decisionReason = `${lastAttempt.category}: ${lastAttempt.reason}`;
+      }
+    } else {
+      decisionOutcome = 'SKIPPED';
+      decisionReason = instrumentDiagnostics[epic]?.blockingCondition || 'CONDITIONS_NOT_MET';
+    }
+  }
+
+  const formattedOutcome =
+    decisionOutcome === 'PLACED' ? 'PLACED' : `${decisionOutcome}(${decisionReason})`;
+
+  lastBrickDecisionBySymbol[epic] = {
+    symbol: epic,
+    outcome: decisionOutcome,
+    reason: decisionReason,
+    formattedOutcome,
+    brickKey: resolvedBrickKey,
+    brickSize: bs,
+    brickOpen,
+    brickClose,
+    brickDirection,
+    greenRun: sym.greenRun,
+    redRun: sym.redRun,
+    waveState: ws.state,
+    isLeader: isLeaderNow,
+    brokerConnected: brokerConnectedNow,
+    bid: sym.bid,
+    ask: sym.ask,
+    evaluatedAt: new Date().toISOString(),
+  };
+
+  const decisionLogDigest = `${sym.totalBricks}:${resolvedBrickKey}:${ decisionOutcome === 'RETRYING' ? 'RETRYING' : formattedOutcome }`;
+  if (newConfirmedBrickClosed || lastLoggedBrickDecisionDigestBySymbol[epic] !== decisionLogDigest) {
+    lastLoggedBrickDecisionDigestBySymbol[epic] = decisionLogDigest;
+    const structuredBrickLog = `[BRICK_DECISION] symbol=${epic} outcome=${formattedOutcome} brickKey=${resolvedBrickKey} brickSize=${bs} brickOpen=${brickOpen} brickClose=${brickClose} waveState=${ws.state} isLeader=${isLeaderNow} brokerConnected=${brokerConnectedNow} bid=${sym.bid} ask=${sym.ask}`;
+    console.log(structuredBrickLog);
+    addLog(
+      decisionOutcome === 'PLACED'
+        ? 'SUCCESS'
+        : decisionOutcome === 'REJECTED'
+        ? 'ERROR'
+        : decisionOutcome === 'RETRYING'
+        ? 'WARN'
+        : 'INFO',
+      'Brick-Decision',
+      epic,
+      structuredBrickLog
+    );
+  }
 
   if (postWaveIdle) {
     if (sym.isQualified) {
@@ -13046,6 +13300,59 @@ export function populateReadOnlyChartSignalLevelsForSymbol(sym: SymbolMarket): v
   );
   updateDiagnosticsForSymbol(sym, postAutoOpen.length, postAutoWork.length, currentSignalKey, isQualifiedByBricks);
 
+  if (!lastBrickDecisionBySymbol[epic] || (!activeTestBrokerAdapter && (!isTradingWorkerEnabled() || !isLeaderWorker))) {
+    const confirmedBricks = Array.isArray(sym.bricksHistory)
+      ? sym.bricksHistory.filter(b => b.confirmed !== false)
+      : [];
+    const latestBrick = confirmedBricks.length > 0 ? confirmedBricks[confirmedBricks.length - 1] : null;
+    const brickOpen = latestBrick ? latestBrick.open : rnd(finalTrend === 1 ? lc - bs : lc + bs, sym.tick);
+    const brickClose = latestBrick ? latestBrick.close : lc;
+    const brickDirection: 'GREEN' | 'RED' = finalTrend === 1 ? 'GREEN' : 'RED';
+    const resolvedBrickKey =
+      currentSignalKey ||
+      `${brickDirection}-${sym.totalBricks}@${latestBrick?.timestamp || sym.lastConfirmedCandleTs || 0}`;
+    const isLeaderNow = Boolean(activeTestBrokerAdapter) || isLeaderWorker;
+    const brokerConnectedNow =
+      Boolean(activeTestBrokerAdapter) || (authStatus === 'CONNECTED' && Boolean(portfolios[0]?.connected));
+    const skipReason = !sym.config.autoMode
+      ? 'MANUAL_MODE'
+      : emergencyStop
+      ? 'EMERGENCY_STOP_ACTIVE'
+      : globalPaused
+      ? 'GLOBAL_PAUSED'
+      : !isTradingWorkerEnabled()
+      ? 'TRADING_WORKER_DISABLED'
+      : !isLeaderWorker
+      ? `NOT_LEADER_WORKER(${lastWorkerLeaseDenialReason || 'standby'})`
+      : !waveIdle
+      ? `ACTIVE_WAVE_IN_PROGRESS(${ws.state})`
+      : !isQualifiedByBricks
+      ? finalTrend === 1
+        ? `BRICK_RUN_INSUFFICIENT(${sym.greenRun}/${gBuy}G)`
+        : `BRICK_RUN_INSUFFICIENT(${sym.redRun}/${rSell}R)`
+      : sym.diagnostics?.blockingCondition || 'CHART_READ_ONLY_SYNC';
+    const formattedOutcome = `SKIPPED(${skipReason})`;
+    lastBrickDecisionBySymbol[epic] = {
+      symbol: epic,
+      outcome: 'SKIPPED',
+      reason: skipReason,
+      formattedOutcome,
+      brickKey: resolvedBrickKey,
+      brickSize: bs,
+      brickOpen,
+      brickClose,
+      brickDirection,
+      greenRun: sym.greenRun,
+      redRun: sym.redRun,
+      waveState: ws.state,
+      isLeader: isLeaderNow,
+      brokerConnected: brokerConnectedNow,
+      bid: sym.bid,
+      ask: sym.ask,
+      evaluatedAt: new Date().toISOString(),
+    };
+  }
+
   if (waveIdle) {
     if (sym.isQualified) {
       sym.statusBanner = sym.diagnostics?.blockingCondition || (
@@ -13261,8 +13568,15 @@ export async function recomputeRenkoForSymbol(
       ? 'YAHOO'
       : undefined;
   const rawExistingCp = cpLookupSource ? renkoCheckpoints[sym.epic]?.[cpLookupSource] : undefined;
+  const activeWs = waveStates[sym.epic];
+  const targetBs =
+    activeWs && activeWs.waveId && activeWs.frozenBrickSize > 0
+      ? activeWs.frozenBrickSize
+      : computedBs;
   const cpMatchesAtrLookback =
-    !!rawExistingCp && rawExistingCp.atrTfMin === APPROVED_ATR_LOOKBACK_MINUTES;
+    !!rawExistingCp &&
+    rawExistingCp.atrTfMin === APPROVED_ATR_LOOKBACK_MINUTES &&
+    Math.abs(rawExistingCp.brickSize - targetBs) <= sym.tick;
   const cpCandleIdx =
     rawExistingCp &&
     cpMatchesAtrLookback &&
@@ -13276,18 +13590,8 @@ export async function recomputeRenkoForSymbol(
       : -1;
   const validCp = cpCandleIdx >= 0 ? rawExistingCp : undefined;
 
-  const activeWs = waveStates[sym.epic];
-  if (rawExistingCp && !cpMatchesAtrLookback && !(activeWs && activeWs.waveId && activeWs.frozenBrickSize > 0)) {
-    // Discard pre-fix checkpoints lacking explicit 1,380m (23h) ATR lookback metadata so brickSize recalculates cleanly
-    sym.brickSize = 0;
-  }
-  if (activeWs && activeWs.waveId && activeWs.frozenBrickSize > 0) {
-    sym.brickSize = activeWs.frozenBrickSize;
-  } else if (validCp && validCp.brickSize > 0) {
-    sym.brickSize = validCp.brickSize;
-  } else if (!sym.brickSize || sym.brickSize <= 0) {
-    sym.brickSize = computedBs;
-  }
+  // Guarantee identical brickSize (ATR of 23h / 5 when idle, or frozenBrickSize during active wave) for both chart and auto worker
+  sym.brickSize = targetBs;
 
   const bs = sym.brickSize;
   // Deterministic canonical zero-origin brick-grid anchor: { k * bs }
@@ -13788,6 +14092,9 @@ async function fetchLiveMarketDataForSymbol(epic: SymbolEpic) {
 export async function syncCapitalBrokerState(): Promise<boolean> {
   if (!portfolios.length) return false;
   const acct = portfolios[0];
+  if (!acct.apiKey || !acct.identifier || !acct.password) {
+    await hydrateBrokerCredsFromVault();
+  }
   if (!acct.apiKey || !acct.identifier || !acct.password) return false;
 
   const ok = await ensureCapitalSession(acct, false);
@@ -15035,7 +15342,9 @@ export function startTradingWorkerBackgroundLoops(): void {
     }
     for (const ep of getActiveEpics()) {
       if ((candleCache[ep]?.length || 0) > 0) {
-        await recomputeRenkoForSymbol(symbolsState[ep], candleCache[ep], symbolsState[ep].cmp);
+        await recomputeRenkoForSymbol(symbolsState[ep], candleCache[ep], symbolsState[ep].cmp, false, {
+          chartOnlyReadOnly: true,
+        });
       }
     }
     if (!emergencyStop) {
@@ -15378,6 +15687,7 @@ export class ReadOnlyCapitalMarketDataService {
   private rateLimitBackoffUntilMs: number = 0;
   private lastAccountBalanceSyncMs: number = 0;
   private lastSuccessfulQuotePollAt: string | null = null;
+  private lastHydratedCredSource: string | null = null;
 
   public isRunning(): boolean {
     return this.intervalId !== null;
@@ -15408,6 +15718,7 @@ export class ReadOnlyCapitalMarketDataService {
       eff.source === 'environment' ||
       eff.source === 'ephemeral_preview_memory'
     ) {
+      this.lastHydratedCredSource = eff.source;
       acct.identifier = eff.identifier;
       acct.password = eff.password;
       acct.apiKey = eff.apiKey;
@@ -15415,6 +15726,17 @@ export class ReadOnlyCapitalMarketDataService {
         acct.accountId = eff.preferredAccountId;
       }
       return { ready: true, source: eff.source };
+    }
+
+    // Preserve already-hydrated production Firestore vault credentials across transient Firestore read hiccups
+    if (
+      this.lastHydratedCredSource === 'firestore_encrypted_vault' &&
+      eff.source === 'locked_unavailable' &&
+      acct.identifier &&
+      acct.password &&
+      acct.apiKey
+    ) {
+      return { ready: true, source: 'firestore_encrypted_vault' };
     }
 
     // No valid credentials or temporary preview session expired: wipe in-memory secrets immediately
@@ -17341,6 +17663,13 @@ app.post('/api/bot/symbol-config', async (req: Request, res: Response) => {
       await cancelUnfilledAutonomousOrdersOnManualSwitch(epic);
     } else {
       lastRejectedSignalAttempt[epic] = null;
+      if (
+        waveStates[epic]?.state === 'MANUAL_REVIEW_REQUIRED' &&
+        !positions.some(p => p.epic === epic) &&
+        !manualExternalPositions.some(p => p.brokerEpic === epic)
+      ) {
+        resetWaveToIdleAfterRejection(epic, sym, 'AUTO');
+      }
       const curSigKey = computeSignalKeyForSymbol(sym);
       if (sym.config.entryMode === 'first_crossover' && sym.isQualified && curSigKey) {
         firstCrossoverWaitSignalKey[epic] = curSigKey;
@@ -24270,7 +24599,7 @@ export async function startServer() {
   }
 
   // Hydrate encrypted broker credentials and Renko checkpoints from Firestore vault on server boot
-  void hydrateBrokerCredsFromVault();
+  await hydrateBrokerCredsFromVault();
 
   // Always initialize read-only Renko chart history from cached candles on startup
   // without starting the worker, acquiring a lease, or evaluating orders.
