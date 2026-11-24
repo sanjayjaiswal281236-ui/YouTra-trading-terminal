@@ -6,10 +6,13 @@ import {
   Menu,
   Moon,
   Sun,
+  Smartphone,
+  Monitor,
 } from 'lucide-react';
 import { PortfolioAccount, Position, SymbolMarket, SymbolEpic } from '../types/trading';
 import { useTheme, NavTabId } from '../context/ThemeContext';
 import { useAnimatedNumber } from '../hooks/usePriceFlash';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface HeaderProps {
   running: boolean;
@@ -39,17 +42,10 @@ interface HeaderProps {
 }
 
 export const Header: React.FC<HeaderProps> = ({
-  globalPaused = false,
   emergencyStop,
-  autoTradingEnabled = false,
-  workerEnabled = false,
-  workerLeaseIsLeader = false,
-  workerLeaseDenialReason = null,
   authStatus = 'CONNECTED',
   lastAuthError = null,
-  onToggleGlobalPause,
   onResumeEmergency,
-  onAuthorizeRevision,
   portfolios,
   positions,
   symbols,
@@ -60,6 +56,8 @@ export const Header: React.FC<HeaderProps> = ({
   const {
     theme,
     toggleTheme,
+    isMobileLayout,
+    setViewMode,
     headerClass,
     textPrimary,
     textMuted,
@@ -110,24 +108,32 @@ export const Header: React.FC<HeaderProps> = ({
     }
   };
 
+  const handleToggleDisplayMode = () => {
+    setViewMode(isMobileLayout ? 'desktop' : 'mobile');
+  };
+
   const autoModeActive = !emergencyStop && autoCount > 0;
   const autoTooltipText = autoModeActive
     ? `AUTO mode active on ${autoCount} instrument(s). Manual mode disabled for AUTO instruments.`
     : 'All instruments are in MANUAL mode.';
 
   return (
-    <header className={`shrink-0 z-40 transition-colors ${headerClass}`}>
+    <header className={`shrink-0 z-40 transition-colors pt-[env(safe-area-inset-top)] ${headerClass}`}>
       <div className="w-full h-[52px] flex items-center justify-between">
-        {/* LEFT ZONE: Top-Left Logo (aligned above vertical sidebar) + Exact Capital.com Moon/Sun Slide Toggle */}
+        {/* LEFT ZONE: Top-Left Logo + Theme Slide Toggle */}
         <div className="flex items-center h-full shrink-0">
-          {/* Logo Column matching desktop sidebar width */}
-          <div className={`h-full px-3 lg:w-[180px] flex items-center gap-2 lg:border-r shrink-0 ${borderClass}`}>
-            {onOpenMobileMenu && (
+          {/* Logo Column matching desktop sidebar width when in desktop layout */}
+          <div
+            className={`h-full px-3 flex items-center gap-2 shrink-0 ${
+              !isMobileLayout ? `w-[180px] border-r ${borderClass}` : ''
+            }`}
+          >
+            {isMobileLayout && onOpenMobileMenu && (
               <button
                 type="button"
                 onClick={onOpenMobileMenu}
                 aria-label="Open navigation menu"
-                className={`lg:hidden p-1.5 -ml-1 rounded-lg transition-colors ${
+                className={`p-1.5 -ml-1 rounded-lg transition-colors cursor-pointer ${
                   isLight ? 'hover:bg-gray-100 text-gray-800' : 'hover:bg-white/10 text-white'
                 }`}
               >
@@ -141,7 +147,7 @@ export const Header: React.FC<HeaderProps> = ({
               title="YouTra Multi Portfolio Bot"
             >
               <img
-                src="/app-icon.jpg"
+                src="/pwa-192x192.png"
                 alt="YouTra"
                 referrerPolicy="no-referrer"
                 className="w-7 h-7 rounded-md shrink-0 object-cover"
@@ -153,7 +159,7 @@ export const Header: React.FC<HeaderProps> = ({
           </div>
 
           {/* Exact Capital.com-style Oval Moon / Sun Theme Slide Button (Only 2 Themes: Dark & Light) */}
-          <div className="px-3 flex items-center shrink-0">
+          <div className="px-2 sm:px-3 flex items-center shrink-0">
             <button
               type="button"
               role="switch"
@@ -161,28 +167,25 @@ export const Header: React.FC<HeaderProps> = ({
               aria-label={isLight ? 'Switch to Dark Theme' : 'Switch to Light Theme'}
               title={isLight ? 'Light Theme active — click for Dark Theme' : 'Dark Theme active — click for Light Theme'}
               onClick={toggleTheme}
-              className={`relative inline-flex items-center justify-between w-[62px] h-[30px] px-[7px] rounded-full border transition-colors cursor-pointer shrink-0 ${
+              className={`relative inline-flex items-center justify-between w-[58px] sm:w-[62px] h-[28px] sm:h-[30px] px-[7px] rounded-full border transition-colors cursor-pointer shrink-0 ${
                 isLight
                   ? 'bg-[#fafafa] border-[#d8cfc8] hover:border-[#b07d56]'
                   : 'bg-[#12151c] border-[#2d3440] hover:border-[#b07d56]'
               }`}
             >
-              {/* Sliding Warm Bronze Circle Knob */}
               <span
                 aria-hidden="true"
-                className={`absolute top-[3px] left-[3px] w-[22px] h-[22px] rounded-full bg-[#b07d56] shadow-xs transition-transform duration-200 ease-out ${
-                  theme === 'light' ? 'translate-x-[32px]' : 'translate-x-0'
+                className={`absolute top-[2px] sm:top-[3px] left-[3px] w-[22px] h-[22px] rounded-full bg-[#b07d56] shadow-xs transition-transform duration-200 ease-out ${
+                  theme === 'light' ? 'translate-x-[28px] sm:translate-x-[32px]' : 'translate-x-0'
                 }`}
               />
-              {/* Left Icon: Moon (Dark Theme) */}
               <Moon
-                className={`relative z-10 w-[14px] h-[14px] transition-colors duration-200 ${
+                className={`relative z-10 w-[13px] h-[13px] transition-colors duration-200 ${
                   theme === 'dark' ? 'text-white' : 'text-gray-500'
                 }`}
               />
-              {/* Right Icon: Sun (Light Theme) */}
               <Sun
-                className={`relative z-10 w-[15px] h-[15px] transition-colors duration-200 ${
+                className={`relative z-10 w-[14px] h-[14px] transition-colors duration-200 ${
                   theme === 'light' ? 'text-white' : 'text-gray-400'
                 }`}
               />
@@ -372,12 +375,30 @@ export const Header: React.FC<HeaderProps> = ({
             </span>
           </div>
 
+          <div className="hidden md:flex items-center">
+            <PWAInstallButton compact />
+          </div>
+
+          <button
+            type="button"
+            onClick={handleToggleDisplayMode}
+            title={isMobileLayout ? 'Switch to Desktop Mode' : 'Switch to Mobile App Mode'}
+            aria-label={isMobileLayout ? 'Switch to Desktop Mode' : 'Switch to Mobile App Mode'}
+            className={`inline-flex h-7 w-7 items-center justify-center rounded-md border transition shrink-0 cursor-pointer ${
+              isLight
+                ? 'border-gray-200 text-gray-600 hover:bg-gray-100 hover:text-gray-900'
+                : 'border-[#1f242d] text-gray-400 hover:bg-white/10 hover:text-white'
+            }`}
+          >
+            {isMobileLayout ? <Monitor className="w-3.5 h-3.5" /> : <Smartphone className="w-3.5 h-3.5" />}
+          </button>
+
           <button
             type="button"
             onClick={handleCopyLink}
             title="Copy Terminal URL"
             aria-label="Copy Terminal URL"
-            className={`hidden sm:inline-flex h-7 w-7 items-center justify-center rounded-md border transition shrink-0 ${
+            className={`hidden sm:inline-flex h-7 w-7 items-center justify-center rounded-md border transition shrink-0 cursor-pointer ${
               isLight
                 ? 'border-gray-200 text-gray-600 hover:bg-gray-100 hover:text-gray-900'
                 : 'border-[#1f242d] text-gray-400 hover:bg-white/10 hover:text-white'

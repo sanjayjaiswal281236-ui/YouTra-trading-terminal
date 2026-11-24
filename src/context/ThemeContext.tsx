@@ -3,6 +3,7 @@ import React, { createContext, useContext, useState, useEffect } from 'react';
 export type ThemeId = 'dark' | 'light';
 export type AccentId = 'emerald' | 'cyan' | 'blue' | 'violet' | 'amber';
 export type FontSizeId = 'small' | 'medium' | 'large';
+export type ViewMode = 'auto' | 'mobile' | 'desktop';
 
 export type NavTabId =
   | 'overview'
@@ -11,6 +12,7 @@ export type NavTabId =
   | 'positions'
   | 'orders'
   | 'history'
+  | 'members'
   | 'portfolios'
   | 'risk'
   | 'settings';
@@ -21,6 +23,7 @@ export interface ThemePreferences {
   fontSize: FontSizeId;
   highContrast: boolean;
   reducedMotion: boolean;
+  viewMode: ViewMode;
 }
 
 interface ThemeContextValue extends ThemePreferences {
@@ -30,8 +33,11 @@ interface ThemeContextValue extends ThemePreferences {
   setFontSize: (size: FontSizeId) => void;
   setHighContrast: (hc: boolean) => void;
   setReducedMotion: (rm: boolean) => void;
+  setViewMode: (mode: ViewMode) => void;
   resetPreferences: () => void;
   isLight: boolean;
+  isMobileLayout: boolean;
+  isStandalonePwa: boolean;
   cardClass: string;
   insetClass: string;
   headerClass: string;
@@ -51,6 +57,7 @@ const DEFAULT_PREFS: ThemePreferences = {
   fontSize: 'medium',
   highContrast: false,
   reducedMotion: false,
+  viewMode: 'auto',
 };
 
 const ACCENT_HEX_MAP: Record<AccentId, string> = {
@@ -64,6 +71,11 @@ const ACCENT_HEX_MAP: Record<AccentId, string> = {
 function normalizeTheme(raw: unknown): ThemeId {
   if (raw === 'light' || raw === 'arctic') return 'light';
   return 'dark';
+}
+
+function normalizeViewMode(raw: unknown): ViewMode {
+  if (raw === 'mobile' || raw === 'desktop' || raw === 'auto') return raw;
+  return 'auto';
 }
 
 const ThemeContext = createContext<ThemeContextValue | null>(null);
@@ -83,6 +95,7 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           fontSize: ['small', 'medium', 'large'].includes(parsed.fontSize) ? parsed.fontSize : 'medium',
           highContrast: Boolean(parsed.highContrast),
           reducedMotion: Boolean(parsed.reducedMotion),
+          viewMode: normalizeViewMode(parsed.viewMode),
         };
       }
     } catch {
@@ -90,6 +103,38 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
     return DEFAULT_PREFS;
   });
+
+  const [viewportWidth, setViewportWidth] = useState<number>(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1280
+  );
+
+  const [isStandalonePwa, setIsStandalonePwa] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return (
+      window.matchMedia('(display-mode: standalone)').matches ||
+      (window.navigator as { standalone?: boolean }).standalone === true
+    );
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onResize = () => setViewportWidth(window.innerWidth);
+    window.addEventListener('resize', onResize, { passive: true });
+    const mq = window.matchMedia('(display-mode: standalone)');
+    const onDisplayMode = () => {
+      setIsStandalonePwa(
+        mq.matches || (window.navigator as { standalone?: boolean }).standalone === true
+      );
+    };
+    mq.addEventListener?.('change', onDisplayMode);
+    return () => {
+      window.removeEventListener('resize', onResize);
+      mq.removeEventListener?.('change', onDisplayMode);
+    };
+  }, []);
+
+  const isMobileLayout =
+    prefs.viewMode === 'mobile' || (prefs.viewMode === 'auto' && viewportWidth < 1024);
 
   useEffect(() => {
     try {
@@ -103,6 +148,8 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     root.setAttribute('data-font-size', prefs.fontSize);
     root.setAttribute('data-high-contrast', String(prefs.highContrast));
     root.setAttribute('data-reduced-motion', String(prefs.reducedMotion));
+    root.setAttribute('data-view-mode', prefs.viewMode);
+    root.setAttribute('data-layout-mode', isMobileLayout ? 'mobile' : 'desktop');
     root.style.setProperty('--accent-primary', ACCENT_HEX_MAP[prefs.accentColor]);
 
     if (prefs.theme === 'light') {
@@ -110,7 +157,7 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     } else {
       root.classList.add('dark');
     }
-  }, [prefs]);
+  }, [prefs, isMobileLayout]);
 
   const isLight = prefs.theme === 'light';
 
@@ -145,8 +192,11 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setFontSize: fontSize => setPrefs(p => ({ ...p, fontSize })),
         setHighContrast: highContrast => setPrefs(p => ({ ...p, highContrast })),
         setReducedMotion: reducedMotion => setPrefs(p => ({ ...p, reducedMotion })),
+        setViewMode: viewMode => setPrefs(p => ({ ...p, viewMode })),
         resetPreferences: () => setPrefs(DEFAULT_PREFS),
         isLight,
+        isMobileLayout,
+        isStandalonePwa,
         cardClass,
         insetClass,
         headerClass,

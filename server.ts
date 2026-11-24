@@ -1805,9 +1805,12 @@ interface SymbolMarket {
   config: SymbolStrategyConfig;
 }
 
+export type AccountRole = 'ADMIN' | 'MEMBER';
+
 interface LivePortfolio {
   id: string;
   name: string;
+  role?: AccountRole;
   identifier: string;
   password?: string;
   apiKey?: string;
@@ -1821,6 +1824,13 @@ interface LivePortfolio {
   availableMargin: number;
   marginUsed: number;
   dayStartEquity: number;
+  realizedPnl?: number;
+  unrealizedPnl?: number;
+  totalPnl?: number;
+  openPositionsCount?: number;
+  workingOrdersCount?: number;
+  copyTradingEnabled?: boolean;
+  lotMultiplier?: number;
   hedgingMode: boolean;
   connected: boolean;
   riskMode: 'percent_risk' | 'percent_capital' | 'fixed';
@@ -1829,6 +1839,9 @@ interface LivePortfolio {
   leverage: number;
   symbols: SymbolEpic[];
   circuitBreaker: boolean;
+  connectedAt?: string | null;
+  lastSyncAt?: string | null;
+  lastError?: string | null;
 }
 
 interface ActivePosition {
@@ -1976,43 +1989,87 @@ let selectedEpicState: SymbolEpic = 'XAUUSD';
 
 export const DEFAULT_MAX_MARGIN_ALLOCATION_USD = 100;
 
-export let portfolios: LivePortfolio[] = [
-  {
-    id: 'live-sanjay-1',
-    name: 'Sanjay Jaiswal (Live)',
-    identifier: process.env.CAPITAL_IDENTIFIER || '',
-    password: process.env.CAPITAL_PASSWORD || '',
-    apiKey: process.env.CAPITAL_API_KEY || '',
-    accountId: process.env.CAPITAL_ACCOUNT_ID || '',
-    cst: '',
-    securityToken: '',
-    currency: 'USD',
-    balance: 0,
-    equity: 0,
-    availableMargin: 0,
-    marginUsed: 0,
-    dayStartEquity: 0,
-    hedgingMode: true,
-    connected: false,
-    riskMode: 'percent_capital',
-    riskPercent: 1.0,
-    maxMarginAllocationUsd: DEFAULT_MAX_MARGIN_ALLOCATION_USD,
-    leverage: 0,
-    symbols: ['XAUUSD', 'US100', 'ETHUSD', 'BTCUSD', 'USOIL'],
-    circuitBreaker: false,
-  },
-];
+function createEnvAdminPortfolioIfConfigured(): LivePortfolio[] {
+  const envId = (process.env.CAPITAL_IDENTIFIER || '').trim();
+  const envPw = process.env.CAPITAL_PASSWORD || '';
+  const envKey = (process.env.CAPITAL_API_KEY || '').trim();
+  if (!envId || !envPw || !envKey) {
+    // Fresh start: no hardcoded ghost account when no Capital.com credentials are configured.
+    return [];
+  }
+  return [
+    {
+      id: 'admin-live-1',
+      name: (process.env.CAPITAL_ACCOUNT_LABEL || 'Admin Account (Live)').trim(),
+      role: 'ADMIN',
+      identifier: envId,
+      password: envPw,
+      apiKey: envKey,
+      accountId: (process.env.CAPITAL_ACCOUNT_ID || '').trim(),
+      cst: '',
+      securityToken: '',
+      currency: 'USD',
+      balance: 0,
+      equity: 0,
+      availableMargin: 0,
+      marginUsed: 0,
+      dayStartEquity: 0,
+      realizedPnl: 0,
+      unrealizedPnl: 0,
+      totalPnl: 0,
+      openPositionsCount: 0,
+      workingOrdersCount: 0,
+      copyTradingEnabled: true,
+      lotMultiplier: 1,
+      hedgingMode: true,
+      connected: false,
+      riskMode: 'percent_capital',
+      riskPercent: 1.0,
+      maxMarginAllocationUsd: DEFAULT_MAX_MARGIN_ALLOCATION_USD,
+      leverage: 0,
+      symbols: ['XAUUSD', 'US100', 'ETHUSD', 'BTCUSD', 'USOIL'],
+      circuitBreaker: false,
+      connectedAt: null,
+      lastSyncAt: null,
+      lastError: null,
+    },
+  ];
+}
+
+export let portfolios: LivePortfolio[] = createEnvAdminPortfolioIfConfigured();
+
+function maskIdentifierForClient(identifier?: string): string {
+  const raw = String(identifier || '').trim();
+  if (!raw) return '';
+  const atIdx = raw.indexOf('@');
+  if (atIdx > 1) {
+    const local = raw.slice(0, atIdx);
+    const domain = raw.slice(atIdx);
+    return `${local.slice(0, 2)}***${domain}`;
+  }
+  if (raw.length <= 3) return '***';
+  return `${raw.slice(0, 2)}***${raw.slice(-1)}`;
+}
 
 export interface SafePublicPortfolio {
   id: string;
   name: string;
+  role: AccountRole;
   accountId: string;
+  emailHint: string;
   currency: string;
   balance: number;
   equity: number;
   availableMargin: number;
   marginUsed: number;
   dayStartEquity: number;
+  realizedPnl: number;
+  unrealizedPnl: number;
+  totalPnl: number;
+  openPositionsCount: number;
+  workingOrdersCount: number;
+  copyTradingEnabled: boolean;
+  lotMultiplier: number;
   hedgingMode: boolean;
   connected: boolean;
   riskMode: 'percent_risk' | 'percent_capital' | 'fixed';
@@ -2021,19 +2078,46 @@ export interface SafePublicPortfolio {
   leverage: number;
   symbols: SymbolEpic[];
   circuitBreaker: boolean;
+  connectedAt: string | null;
+  lastSyncAt: string | null;
+  lastError: string | null;
 }
 
-function sanitizePortfolioForClient(p: LivePortfolio): SafePublicPortfolio {
+function sanitizePortfolioForClient(p: LivePortfolio, index = 0): SafePublicPortfolio {
+  const balance = Number(p.balance) || 0;
+  const equity = Number(p.equity) || 0;
+  const unrealizedPnl = Number(p.unrealizedPnl ?? 0) || 0;
+  const realizedPnl =
+    typeof p.realizedPnl === 'number' && Number.isFinite(p.realizedPnl)
+      ? Number(p.realizedPnl.toFixed(2))
+      : Number((equity - balance - unrealizedPnl).toFixed(2));
+  const totalPnl =
+    typeof p.totalPnl === 'number' && Number.isFinite(p.totalPnl)
+      ? Number(p.totalPnl.toFixed(2))
+      : Number((realizedPnl + unrealizedPnl).toFixed(2));
+  const resolvedRole: AccountRole = p.role === 'ADMIN' || p.role === 'MEMBER' ? p.role : index === 0 ? 'ADMIN' : 'MEMBER';
   return {
     id: p.id,
     name: p.name,
+    role: resolvedRole,
     accountId: p.accountId || '',
+    emailHint: maskIdentifierForClient(p.identifier),
     currency: p.currency || 'USD',
-    balance: Number(p.balance) || 0,
-    equity: Number(p.equity) || 0,
+    balance,
+    equity,
     availableMargin: Number(p.availableMargin) || 0,
     marginUsed: Number(p.marginUsed) || 0,
     dayStartEquity: Number(p.dayStartEquity) || 0,
+    realizedPnl,
+    unrealizedPnl: Number(unrealizedPnl.toFixed(2)),
+    totalPnl,
+    openPositionsCount: Math.max(0, Math.floor(Number(p.openPositionsCount) || 0)),
+    workingOrdersCount: Math.max(0, Math.floor(Number(p.workingOrdersCount) || 0)),
+    copyTradingEnabled: p.copyTradingEnabled !== false,
+    lotMultiplier:
+      typeof p.lotMultiplier === 'number' && Number.isFinite(p.lotMultiplier) && p.lotMultiplier > 0
+        ? Number(p.lotMultiplier)
+        : 1,
     hedgingMode: Boolean(p.hedgingMode),
     connected: Boolean(p.connected),
     riskMode: p.riskMode || 'percent_capital',
@@ -2045,11 +2129,35 @@ function sanitizePortfolioForClient(p: LivePortfolio): SafePublicPortfolio {
     leverage: Number(p.leverage) || 0,
     symbols: Array.isArray(p.symbols) ? p.symbols : ['XAUUSD', 'US100', 'ETHUSD', 'BTCUSD', 'USOIL'],
     circuitBreaker: Boolean(p.circuitBreaker),
+    connectedAt: p.connectedAt || null,
+    lastSyncAt: p.lastSyncAt || null,
+    lastError: p.lastError || null,
   };
 }
 
 function sanitizePortfoliosForClient(list: LivePortfolio[]): SafePublicPortfolio[] {
-  return list.map(sanitizePortfolioForClient);
+  return list.map((p, idx) => sanitizePortfolioForClient(p, idx));
+}
+
+function computeMembersSummary(list: LivePortfolio[]) {
+  const sanitized = sanitizePortfoliosForClient(list);
+  const combinedBalance = Number(sanitized.reduce((s, m) => s + m.balance, 0).toFixed(2));
+  const combinedEquity = Number(sanitized.reduce((s, m) => s + m.equity, 0).toFixed(2));
+  const combinedAvailableMargin = Number(sanitized.reduce((s, m) => s + m.availableMargin, 0).toFixed(2));
+  const combinedUnrealizedPnl = Number(sanitized.reduce((s, m) => s + m.unrealizedPnl, 0).toFixed(2));
+  const combinedRealizedPnl = Number(sanitized.reduce((s, m) => s + m.realizedPnl, 0).toFixed(2));
+  const combinedTotalPnl = Number(sanitized.reduce((s, m) => s + m.totalPnl, 0).toFixed(2));
+  return {
+    totalAccounts: sanitized.length,
+    connectedCount: sanitized.filter(m => m.connected).length,
+    copyActiveCount: sanitized.filter(m => m.connected && m.copyTradingEnabled).length,
+    combinedBalance,
+    combinedEquity,
+    combinedAvailableMargin,
+    combinedUnrealizedPnl,
+    combinedRealizedPnl,
+    combinedTotalPnl,
+  };
 }
 
 let positions: ActivePosition[] = [];
@@ -4945,44 +5053,63 @@ function loadPersistentState() {
       selectedEpicState = 'XAUUSD';
     }
     if (Array.isArray(raw.portfolios) && raw.portfolios.length > 0) {
-      // Enforce single Capital.com account without Demo accounts, strictly the 5 authorized instruments,
-      // and NEVER load broker credentials from live_station_state.json (loaded asynchronously from Firestore vault).
-      const p0 = raw.portfolios[0];
+      // NEVER load broker credentials from live_station_state.json (credentials live only in server RAM / env / vault).
+      // Drop legacy unconfigured $0 placeholder ("live-sanjay-1") so fresh start stays cleanly empty.
       const envId = (process.env.CAPITAL_IDENTIFIER || '').trim();
       const envPw = process.env.CAPITAL_PASSWORD || '';
       const envKey = (process.env.CAPITAL_API_KEY || '').trim();
       const hasEnvCreds = Boolean(envId && envPw && envKey);
-      portfolios = [
-        {
-          id: p0.id || 'live-sanjay-1',
-          name: p0.name || 'Sanjay Jaiswal (Live)',
-          identifier: envId,
-          password: envPw,
-          apiKey: envKey,
-          accountId: p0.accountId || (process.env.CAPITAL_ACCOUNT_ID || '').trim(),
-          cst: '',
-          securityToken: '',
-          currency: p0.currency || 'USD',
-          balance: Number(p0.balance) || 0,
-          equity: Number(p0.equity) || 0,
-          availableMargin: Number(p0.availableMargin) || 0,
-          marginUsed: Number(p0.marginUsed) || 0,
-          dayStartEquity: Number(p0.dayStartEquity) || 0,
-          hedgingMode: Boolean(p0.hedgingMode ?? true),
-          connected: hasEnvCreds ? Boolean(p0.connected) : false,
-          riskMode: p0.riskMode || 'percent_capital',
-          riskPercent: Number(p0.riskPercent) > 0 ? Number(p0.riskPercent) : 1.0,
-          maxMarginAllocationUsd:
-            typeof p0.maxMarginAllocationUsd === 'number' && p0.maxMarginAllocationUsd > 0
-              ? Number(p0.maxMarginAllocationUsd)
-              : typeof raw.maxMarginAllocationUsd === 'number' && raw.maxMarginAllocationUsd > 0
-              ? Number(raw.maxMarginAllocationUsd)
-              : DEFAULT_MAX_MARGIN_ALLOCATION_USD,
-          leverage: Number(p0.leverage) || 0,
-          symbols: validEpics,
-          circuitBreaker: Boolean(p0.circuitBreaker),
-        },
-      ];
+
+      const cleaned = raw.portfolios.filter((p: any) => {
+        if (!p || typeof p !== 'object') return false;
+        // Always drop the legacy single-account placeholder when starting fresh without env creds
+        if (p.id === 'live-sanjay-1' && !hasEnvCreds) return false;
+        // Without env creds on boot, do not resurrect stale disconnected accounts with empty server sessions
+        if (!hasEnvCreds && isDirectStandaloneMode()) return false;
+        return true;
+      });
+
+      portfolios = cleaned.map((p: any, idx: number): LivePortfolio => ({
+        id: String(p.id || `member-${idx + 1}`),
+        name: String(p.name || (idx === 0 ? 'Admin Account (Live)' : `Member ${idx + 1}`)),
+        role: p.role === 'ADMIN' || p.role === 'MEMBER' ? p.role : idx === 0 ? 'ADMIN' : 'MEMBER',
+        identifier: idx === 0 ? envId : '',
+        password: idx === 0 ? envPw : '',
+        apiKey: idx === 0 ? envKey : '',
+        accountId: p.accountId || (idx === 0 ? (process.env.CAPITAL_ACCOUNT_ID || '').trim() : ''),
+        cst: '',
+        securityToken: '',
+        currency: p.currency || 'USD',
+        balance: Number(p.balance) || 0,
+        equity: Number(p.equity) || 0,
+        availableMargin: Number(p.availableMargin) || 0,
+        marginUsed: Number(p.marginUsed) || 0,
+        dayStartEquity: Number(p.dayStartEquity) || 0,
+        realizedPnl: Number(p.realizedPnl) || 0,
+        unrealizedPnl: Number(p.unrealizedPnl) || 0,
+        totalPnl: Number(p.totalPnl) || 0,
+        openPositionsCount: Number(p.openPositionsCount) || 0,
+        workingOrdersCount: Number(p.workingOrdersCount) || 0,
+        copyTradingEnabled: p.copyTradingEnabled !== false,
+        lotMultiplier:
+          typeof p.lotMultiplier === 'number' && p.lotMultiplier > 0 ? Number(p.lotMultiplier) : 1,
+        hedgingMode: Boolean(p.hedgingMode ?? true),
+        connected: idx === 0 && hasEnvCreds ? Boolean(p.connected) : false,
+        riskMode: p.riskMode || 'percent_capital',
+        riskPercent: Number(p.riskPercent) > 0 ? Number(p.riskPercent) : 1.0,
+        maxMarginAllocationUsd:
+          typeof p.maxMarginAllocationUsd === 'number' && p.maxMarginAllocationUsd > 0
+            ? Number(p.maxMarginAllocationUsd)
+            : typeof raw.maxMarginAllocationUsd === 'number' && raw.maxMarginAllocationUsd > 0
+            ? Number(raw.maxMarginAllocationUsd)
+            : DEFAULT_MAX_MARGIN_ALLOCATION_USD,
+        leverage: Number(p.leverage) || 0,
+        symbols: Array.isArray(p.symbols) && p.symbols.length > 0 ? p.symbols : validEpics,
+        circuitBreaker: Boolean(p.circuitBreaker),
+        connectedAt: p.connectedAt || null,
+        lastSyncAt: p.lastSyncAt || null,
+        lastError: p.lastError || null,
+      }));
       if (!hasEnvCreds) {
         authStatus = 'DISCONNECTED';
       }
@@ -5459,16 +5586,56 @@ async function hydrateBrokerCredsFromVault(): Promise<void> {
     }
 
     if (
+      creds.identifier &&
+      creds.password &&
+      creds.apiKey &&
       (creds.source === 'firestore_encrypted_vault' ||
         creds.source === 'environment' ||
-        creds.source === 'ephemeral_preview_memory') &&
-      portfolios[0]
+        creds.source === 'ephemeral_preview_memory')
     ) {
-      portfolios[0].identifier = creds.identifier;
-      portfolios[0].password = creds.password;
-      portfolios[0].apiKey = creds.apiKey;
-      if (creds.preferredAccountId && !portfolios[0].accountId) {
-        portfolios[0].accountId = creds.preferredAccountId;
+      if (!portfolios[0]) {
+        portfolios.unshift({
+          id: 'admin-live-1',
+          name: (process.env.CAPITAL_ACCOUNT_LABEL || 'Admin Account (Live)').trim(),
+          role: 'ADMIN',
+          identifier: creds.identifier,
+          password: creds.password,
+          apiKey: creds.apiKey,
+          accountId: creds.preferredAccountId || (process.env.CAPITAL_ACCOUNT_ID || '').trim(),
+          cst: '',
+          securityToken: '',
+          currency: 'USD',
+          balance: 0,
+          equity: 0,
+          availableMargin: 0,
+          marginUsed: 0,
+          dayStartEquity: 0,
+          realizedPnl: 0,
+          unrealizedPnl: 0,
+          totalPnl: 0,
+          openPositionsCount: 0,
+          workingOrdersCount: 0,
+          copyTradingEnabled: true,
+          lotMultiplier: 1,
+          hedgingMode: true,
+          connected: false,
+          riskMode: 'percent_capital',
+          riskPercent: 1.0,
+          maxMarginAllocationUsd: DEFAULT_MAX_MARGIN_ALLOCATION_USD,
+          leverage: 0,
+          symbols: getActiveEpics(),
+          circuitBreaker: false,
+          connectedAt: new Date().toISOString(),
+          lastSyncAt: null,
+          lastError: null,
+        });
+      } else {
+        portfolios[0].identifier = creds.identifier;
+        portfolios[0].password = creds.password;
+        portfolios[0].apiKey = creds.apiKey;
+        if (creds.preferredAccountId && !portfolios[0].accountId) {
+          portfolios[0].accountId = creds.preferredAccountId;
+        }
       }
       return;
     }
@@ -5666,6 +5833,665 @@ async function ensureCapitalSession(acct: LivePortfolio, forceRefresh = false): 
   })();
 
   return sessionRefreshPromise;
+}
+
+// ============================================================================
+// MULTI-ACCOUNT CAPITAL.COM SESSION, LIVE SYNC & PARALLEL ORDER FAN-OUT ENGINE
+// ============================================================================
+const CAPITAL_LIVE_API_BASE = 'https://api-capital.backend-capital.com/api/v1';
+const memberSessionInFlight = new Map<string, Promise<{ ok: boolean; error?: string; accounts?: any[]; currentAccountId?: string }>>();
+
+export interface MirroredMemberDeal {
+  portfolioId: string;
+  portfolioName: string;
+  dealId: string;
+  dealReference?: string;
+  epic: SymbolEpic;
+  brokerEpic: string;
+  type: 'WORKING' | 'POSITION';
+  createdAt: string;
+}
+
+export const memberDealMap: Record<string, MirroredMemberDeal[]> = {};
+
+export type SecondaryMemberTransportFn = (req: {
+  portfolio: LivePortfolio;
+  action: 'WORKING_LIMIT' | 'MARKET' | 'CANCEL_WORKING' | 'CLOSE_POSITION' | 'SYNC';
+  epic?: SymbolEpic;
+  brokerEpic?: string;
+  direction?: 'BUY' | 'SELL';
+  size?: number;
+  level?: number;
+  tp?: number | null;
+  sl?: number | null;
+  dealId?: string;
+}) => Promise<{
+  ok: boolean;
+  dealId?: string;
+  dealReference?: string;
+  error?: string;
+  balance?: number;
+  equity?: number;
+  availableMargin?: number;
+  unrealizedPnl?: number;
+  openPositionsCount?: number;
+  workingOrdersCount?: number;
+}>;
+
+let secondaryMemberTransportForTest: SecondaryMemberTransportFn | null = null;
+
+export function setSecondaryMemberTransportForTest(fn: SecondaryMemberTransportFn | null) {
+  if (process.env.NODE_ENV === 'production') {
+    secondaryMemberTransportForTest = null;
+    return;
+  }
+  secondaryMemberTransportForTest = fn;
+}
+
+export function clearMemberDealMapForTest() {
+  for (const key of Object.keys(memberDealMap)) {
+    delete memberDealMap[key];
+  }
+}
+
+async function memberCapitalRequest(
+  acct: LivePortfolio,
+  endpoint: string,
+  init: RequestInit = {},
+  timeoutMs = 12000
+): Promise<{ ok: boolean; status: number; data: any; headers?: Headers; error?: string }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      ...(acct.apiKey ? { 'X-CAP-API-KEY': acct.apiKey } : {}),
+      ...(acct.cst ? { CST: acct.cst } : {}),
+      ...(acct.securityToken ? { 'X-SECURITY-TOKEN': acct.securityToken } : {}),
+      ...(init.headers as Record<string, string> | undefined),
+    };
+    const res = await fetch(`${CAPITAL_LIVE_API_BASE}${endpoint}`, {
+      ...init,
+      headers,
+      signal: controller.signal,
+    });
+    const text = await res.text();
+    let data: any = null;
+    try {
+      data = text ? JSON.parse(text) : null;
+    } catch {
+      data = { raw: text };
+    }
+    return {
+      ok: res.ok,
+      status: res.status,
+      data,
+      headers: res.headers,
+      error: res.ok ? undefined : data?.errorMessage || data?.errorCode || `HTTP ${res.status}`,
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      status: 0,
+      data: null,
+      error: err?.name === 'AbortError' ? 'Capital.com request timeout' : err?.message || 'Network error',
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function ensureMemberCapitalSession(
+  acct: LivePortfolio,
+  forceRefresh = false
+): Promise<{ ok: boolean; error?: string; accounts?: any[]; currentAccountId?: string }> {
+  if (!acct.apiKey || !acct.identifier || !acct.password) {
+    acct.connected = false;
+    acct.lastError = 'Missing Capital.com login credentials';
+    return { ok: false, error: acct.lastError };
+  }
+  const PROACTIVE_REFRESH_MS = 45 * 60 * 1000;
+  const needsRefresh = Boolean(
+    acct.sessionCreatedAtMs && Date.now() - acct.sessionCreatedAtMs >= PROACTIVE_REFRESH_MS
+  );
+  if (!forceRefresh && !needsRefresh && acct.cst && acct.securityToken && acct.connected) {
+    return { ok: true, currentAccountId: acct.accountId };
+  }
+
+  const inflight = memberSessionInFlight.get(acct.id);
+  if (inflight) return inflight;
+
+  const task = (async () => {
+    try {
+      const sr = await memberCapitalRequest(acct, '/session', {
+        method: 'POST',
+        headers: { 'X-CAP-API-KEY': acct.apiKey! },
+        body: JSON.stringify({
+          identifier: acct.identifier.trim(),
+          password: acct.password,
+          encryptedPassword: false,
+        }),
+      });
+      if (!sr.ok) {
+        const code = sr.data?.errorCode || '';
+        let msg = sr.data?.errorMessage || code || sr.error || 'Capital.com authentication failed.';
+        if (code === 'error.invalid.details') {
+          msg = 'Capital.com rejected email, password, or API key. Please double-check all 3 fields.';
+        } else if (code === 'error.security.api-key-disabled' || code === 'error.invalid.api-key') {
+          msg = 'Capital.com API key is invalid or disabled. Enable it in Settings → API integrations.';
+        }
+        acct.connected = false;
+        acct.lastError = msg;
+        return { ok: false, error: msg };
+      }
+
+      const cst = sr.headers?.get('CST') || '';
+      const tok = sr.headers?.get('X-SECURITY-TOKEN') || '';
+      if (!cst || !tok) {
+        acct.connected = false;
+        acct.lastError = 'Capital.com session did not return CST/security token.';
+        return { ok: false, error: acct.lastError };
+      }
+      acct.cst = cst;
+      acct.securityToken = tok;
+      acct.sessionCreatedAtMs = Date.now();
+
+      const acctRes = await memberCapitalRequest(acct, '/accounts', { method: 'GET' });
+      const rawAccounts: any[] = acctRes.ok && Array.isArray(acctRes.data?.accounts) ? acctRes.data.accounts : [];
+      const liveAccounts = rawAccounts.filter(a => String(a.accountType || '').toUpperCase() !== 'DEMO');
+      if (rawAccounts.length > 0 && liveAccounts.length === 0) {
+        acct.connected = false;
+        acct.cst = '';
+        acct.securityToken = '';
+        acct.lastError = 'Only DEMO accounts found. Please connect a Capital.com LIVE account.';
+        return { ok: false, error: acct.lastError };
+      }
+      for (const la of liveAccounts) {
+        if (la.accountId) registerVerifiedLiveCapitalAccountId(String(la.accountId), la.accountType);
+      }
+
+      const desiredId = String(acct.accountId || sr.data?.currentAccountId || '').trim();
+      const chosen =
+        liveAccounts.find(a => String(a.accountId) === desiredId) ||
+        liveAccounts[0] ||
+        rawAccounts[0] ||
+        null;
+      const activeAccountId = String(chosen?.accountId || desiredId || '').trim();
+      if (activeAccountId && sr.data?.currentAccountId && String(sr.data.currentAccountId) !== activeAccountId) {
+        await memberCapitalRequest(acct, '/session', {
+          method: 'PUT',
+          body: JSON.stringify({ accountId: activeAccountId }),
+        });
+      }
+
+      if (activeAccountId) acct.accountId = activeAccountId;
+      if (chosen?.balance) {
+        const balObj = chosen.balance;
+        const cashBalance = Number(balObj.deposit ?? balObj.balance ?? acct.balance ?? 0);
+        const equity = Number(balObj.balance ?? chosen.equity ?? cashBalance);
+        const avail = Number(balObj.available ?? equity);
+        acct.currency = String(chosen.currency || acct.currency || 'USD');
+        acct.balance = cashBalance;
+        acct.equity = equity;
+        acct.availableMargin = avail;
+        acct.marginUsed = Math.max(0, Number((equity - avail).toFixed(2)));
+        if (!acct.dayStartEquity) acct.dayStartEquity = equity;
+      }
+
+      acct.connected = true;
+      acct.lastError = null;
+      if (!acct.connectedAt) acct.connectedAt = new Date().toISOString();
+      acct.lastSyncAt = new Date().toISOString();
+      return {
+        ok: true,
+        accounts: liveAccounts.length > 0 ? liveAccounts : rawAccounts,
+        currentAccountId: activeAccountId,
+      };
+    } catch (err: any) {
+      acct.connected = false;
+      acct.lastError = err?.message || 'Failed to connect to Capital.com';
+      return { ok: false, error: acct.lastError };
+    } finally {
+      memberSessionInFlight.delete(acct.id);
+    }
+  })();
+
+  memberSessionInFlight.set(acct.id, task);
+  return task;
+}
+
+async function syncSingleMemberAccount(acct: LivePortfolio): Promise<{ ok: boolean; error?: string }> {
+  if (secondaryMemberTransportForTest) {
+    const r = await secondaryMemberTransportForTest({ portfolio: acct, action: 'SYNC' });
+    if (!r.ok) {
+      acct.connected = false;
+      acct.lastError = r.error || 'Sync failed';
+      return { ok: false, error: acct.lastError };
+    }
+    if (typeof r.balance === 'number') acct.balance = r.balance;
+    if (typeof r.equity === 'number') acct.equity = r.equity;
+    if (typeof r.availableMargin === 'number') acct.availableMargin = r.availableMargin;
+    if (typeof r.unrealizedPnl === 'number') acct.unrealizedPnl = r.unrealizedPnl;
+    acct.realizedPnl = Number(((acct.equity || 0) - (acct.balance || 0) - (acct.unrealizedPnl || 0)).toFixed(2));
+    acct.totalPnl = Number(((acct.equity || 0) - (acct.balance || 0)).toFixed(2));
+    if (typeof r.openPositionsCount === 'number') acct.openPositionsCount = r.openPositionsCount;
+    if (typeof r.workingOrdersCount === 'number') acct.workingOrdersCount = r.workingOrdersCount;
+    acct.connected = true;
+    acct.lastError = null;
+    acct.lastSyncAt = new Date().toISOString();
+    return { ok: true };
+  }
+
+  const sess = await ensureMemberCapitalSession(acct, false);
+  if (!sess.ok) {
+    return { ok: false, error: sess.error };
+  }
+
+  let [acctRes, posRes, woRes, prefRes] = await Promise.all([
+    memberCapitalRequest(acct, '/accounts', { method: 'GET' }),
+    memberCapitalRequest(acct, '/positions', { method: 'GET' }),
+    memberCapitalRequest(acct, '/workingorders', { method: 'GET' }),
+    memberCapitalRequest(acct, '/accounts/preferences', { method: 'GET' }),
+  ]);
+
+  if (acctRes.status === 401 || posRes.status === 401) {
+    const retrySess = await ensureMemberCapitalSession(acct, true);
+    if (!retrySess.ok) return { ok: false, error: retrySess.error };
+    [acctRes, posRes, woRes, prefRes] = await Promise.all([
+      memberCapitalRequest(acct, '/accounts', { method: 'GET' }),
+      memberCapitalRequest(acct, '/positions', { method: 'GET' }),
+      memberCapitalRequest(acct, '/workingorders', { method: 'GET' }),
+      memberCapitalRequest(acct, '/accounts/preferences', { method: 'GET' }),
+    ]);
+  }
+
+  if (acctRes.ok && Array.isArray(acctRes.data?.accounts)) {
+    const sub =
+      acctRes.data.accounts.find((a: any) => String(a.accountId) === String(acct.accountId)) ||
+      acctRes.data.accounts[0];
+    if (sub?.balance) {
+      const cashBalance = Number(sub.balance.deposit ?? sub.balance.balance ?? acct.balance);
+      const liveEquity = Number(sub.balance.balance ?? sub.equity ?? acct.equity);
+      const liveAvail = Number(sub.balance.available ?? acct.availableMargin);
+      acct.currency = String(sub.currency || acct.currency || 'USD');
+      acct.balance = cashBalance;
+      acct.equity = liveEquity;
+      acct.availableMargin = liveAvail;
+      acct.marginUsed = Math.max(0, Number((liveEquity - liveAvail).toFixed(2)));
+      if (!acct.dayStartEquity) acct.dayStartEquity = liveEquity;
+    }
+  }
+
+  if (posRes.ok && Array.isArray(posRes.data?.positions)) {
+    const openPositions = posRes.data.positions;
+    const upl = openPositions.reduce((sum: number, item: any) => sum + Number(item?.position?.upl || 0), 0);
+    acct.openPositionsCount = openPositions.length;
+    acct.unrealizedPnl = Number(upl.toFixed(2));
+  }
+
+  if (woRes.ok && Array.isArray(woRes.data?.workingOrders)) {
+    acct.workingOrdersCount = woRes.data.workingOrders.length;
+  }
+
+  if (prefRes.ok && prefRes.data && typeof prefRes.data.hedgingMode === 'boolean') {
+    acct.hedgingMode = prefRes.data.hedgingMode;
+  }
+
+  const uplVal = Number(acct.unrealizedPnl || 0);
+  const totalPnlVal = Number(((acct.equity || 0) - (acct.balance || 0)).toFixed(2));
+  acct.realizedPnl = Number((totalPnlVal - uplVal).toFixed(2));
+  acct.totalPnl = totalPnlVal;
+  acct.connected = true;
+  acct.lastError = null;
+  acct.lastSyncAt = new Date().toISOString();
+  return { ok: true };
+}
+
+let lastSecondaryMemberSyncMs = 0;
+
+async function syncSecondaryMemberAccounts(force = false): Promise<void> {
+  const secondary = portfolios.slice(1);
+  if (secondary.length === 0) return;
+  const now = Date.now();
+  if (!force && now - lastSecondaryMemberSyncMs < 15_000) return;
+  lastSecondaryMemberSyncMs = now;
+  await Promise.allSettled(secondary.map(acct => syncSingleMemberAccount(acct)));
+}
+
+function scaleMemberOrderSize(epic: SymbolEpic, baseSize: number, multiplier?: number): number {
+  const sym = symbolsState[epic];
+  const mult = typeof multiplier === 'number' && Number.isFinite(multiplier) && multiplier > 0 ? multiplier : 1;
+  const raw = Math.max(0, baseSize * mult);
+  const minSz = sym?.brokerSpecs?.minDealSize ?? sym?.minDealSize ?? 0.001;
+  const inc = sym?.brokerSpecs?.minSizeIncrement ?? sym?.dealSizeIncrement ?? 0.001;
+  const maxSz = sym?.brokerSpecs?.maxDealSize ?? sym?.maxDealSize ?? 10000;
+  const clamped = Math.min(maxSz, Math.max(minSz, raw));
+  const steps = Math.max(1, Math.round(clamped / inc));
+  const decimals = Math.max(0, (String(inc).split('.')[1] || '').length);
+  return Number((steps * inc).toFixed(Math.min(6, decimals + 1)));
+}
+
+async function mirrorLimitOrderToSecondaryAccounts(
+  primaryDealId: string,
+  params: {
+    epic: SymbolEpic;
+    brokerEpic: string;
+    direction: 'BUY' | 'SELL';
+    size: number;
+    level: number;
+    tp: number | null;
+    sl: number | null;
+  }
+): Promise<void> {
+  const targets = portfolios
+    .slice(1)
+    .filter(p => p.connected && p.copyTradingEnabled !== false && (!p.symbols?.length || p.symbols.includes(params.epic)));
+  if (targets.length === 0 || !primaryDealId) return;
+
+  await Promise.allSettled(
+    targets.map(async member => {
+      const scaledSize = scaleMemberOrderSize(params.epic, params.size, member.lotMultiplier);
+      try {
+        if (secondaryMemberTransportForTest) {
+          const r = await secondaryMemberTransportForTest({
+            portfolio: member,
+            action: 'WORKING_LIMIT',
+            epic: params.epic,
+            brokerEpic: params.brokerEpic,
+            direction: params.direction,
+            size: scaledSize,
+            level: params.level,
+            tp: params.tp,
+            sl: params.sl,
+          });
+          if (r.ok && r.dealId) {
+            memberDealMap[primaryDealId] = memberDealMap[primaryDealId] || [];
+            memberDealMap[primaryDealId].push({
+              portfolioId: member.id,
+              portfolioName: member.name,
+              dealId: r.dealId,
+              dealReference: r.dealReference,
+              epic: params.epic,
+              brokerEpic: params.brokerEpic,
+              type: 'WORKING',
+              createdAt: new Date().toISOString(),
+            });
+            member.lastError = null;
+          } else {
+            member.lastError = r.error || 'Mirror limit order failed';
+          }
+          return;
+        }
+
+        const sess = await ensureMemberCapitalSession(member, false);
+        if (!sess.ok) {
+          addLog('WARN', member.name, params.epic, `[MULTI-ACCOUNT MIRROR SKIPPED] Session unavailable: ${sess.error}`);
+          return;
+        }
+
+        const payload: any = {
+          epic: params.brokerEpic,
+          direction: params.direction,
+          size: scaledSize,
+          level: params.level,
+          type: 'LIMIT',
+          guaranteedStop: false,
+        };
+        if (params.sl && params.sl > 0) payload.stopLevel = params.sl;
+        if (params.tp && params.tp > 0) payload.profitLevel = params.tp;
+
+        let woRes = await memberCapitalRequest(member, '/workingorders', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+        if (woRes.status === 401) {
+          const reAuth = await ensureMemberCapitalSession(member, true);
+          if (reAuth.ok) {
+            woRes = await memberCapitalRequest(member, '/workingorders', {
+              method: 'POST',
+              body: JSON.stringify(payload),
+            });
+          }
+        }
+
+        const dealRef = woRes.data?.dealReference ? String(woRes.data.dealReference) : '';
+        if (!woRes.ok || !dealRef) {
+          member.lastError = woRes.error || woRes.data?.errorCode || `HTTP ${woRes.status}`;
+          addLog('WARN', member.name, params.epic, `[MULTI-ACCOUNT MIRROR REJECTED] LIMIT ${params.direction} ${scaledSize} @ ${params.level}: ${member.lastError}`);
+          return;
+        }
+
+        const confRes = await memberCapitalRequest(member, `/confirms/${dealRef}`, { method: 'GET' });
+        const confStatus = String(confRes.data?.dealStatus || '').toUpperCase();
+        const mirroredDealId = String(confRes.data?.affectedDeals?.[0]?.dealId || confRes.data?.dealId || dealRef).trim();
+        if (confStatus === 'REJECTED') {
+          member.lastError = confRes.data?.rejectReason || 'Rejected by Capital.com';
+          addLog('WARN', member.name, params.epic, `[MULTI-ACCOUNT MIRROR REJECTED] ${member.lastError}`);
+          return;
+        }
+
+        memberDealMap[primaryDealId] = memberDealMap[primaryDealId] || [];
+        memberDealMap[primaryDealId].push({
+          portfolioId: member.id,
+          portfolioName: member.name,
+          dealId: mirroredDealId,
+          dealReference: dealRef,
+          epic: params.epic,
+          brokerEpic: params.brokerEpic,
+          type: 'WORKING',
+          createdAt: new Date().toISOString(),
+        });
+        member.lastError = null;
+        addLog(
+          'SUCCESS',
+          member.name,
+          params.epic,
+          `[MULTI-ACCOUNT MIRROR] Placed LIMIT ${params.direction} ${scaledSize} @ ${params.level} (dealId=${mirroredDealId}).`,
+          { provenance: 'LIVE_CAPITAL_API', brokerConfirmed: true, dealId: mirroredDealId, dealReference: dealRef }
+        );
+      } catch (err: any) {
+        member.lastError = err?.message || 'Mirror error';
+        addLog('WARN', member.name, params.epic, `[MULTI-ACCOUNT MIRROR ERROR] ${member.lastError}`);
+      }
+    })
+  );
+}
+
+async function mirrorMarketOrderToSecondaryAccounts(
+  primaryDealId: string,
+  params: {
+    epic: SymbolEpic;
+    brokerEpic: string;
+    direction: 'BUY' | 'SELL';
+    size: number;
+    tp: number | null;
+    sl: number | null;
+  }
+): Promise<void> {
+  const targets = portfolios
+    .slice(1)
+    .filter(p => p.connected && p.copyTradingEnabled !== false && (!p.symbols?.length || p.symbols.includes(params.epic)));
+  if (targets.length === 0 || !primaryDealId) return;
+
+  await Promise.allSettled(
+    targets.map(async member => {
+      const scaledSize = scaleMemberOrderSize(params.epic, params.size, member.lotMultiplier);
+      try {
+        if (secondaryMemberTransportForTest) {
+          const r = await secondaryMemberTransportForTest({
+            portfolio: member,
+            action: 'MARKET',
+            epic: params.epic,
+            brokerEpic: params.brokerEpic,
+            direction: params.direction,
+            size: scaledSize,
+            tp: params.tp,
+            sl: params.sl,
+          });
+          if (r.ok && r.dealId) {
+            memberDealMap[primaryDealId] = memberDealMap[primaryDealId] || [];
+            memberDealMap[primaryDealId].push({
+              portfolioId: member.id,
+              portfolioName: member.name,
+              dealId: r.dealId,
+              dealReference: r.dealReference,
+              epic: params.epic,
+              brokerEpic: params.brokerEpic,
+              type: 'POSITION',
+              createdAt: new Date().toISOString(),
+            });
+            member.lastError = null;
+          } else {
+            member.lastError = r.error || 'Mirror market order failed';
+          }
+          return;
+        }
+
+        const sess = await ensureMemberCapitalSession(member, false);
+        if (!sess.ok) {
+          addLog('WARN', member.name, params.epic, `[MULTI-ACCOUNT MIRROR SKIPPED] Session unavailable: ${sess.error}`);
+          return;
+        }
+
+        const payload: any = {
+          epic: params.brokerEpic,
+          direction: params.direction,
+          size: scaledSize,
+          guaranteedStop: false,
+        };
+        if (params.sl && params.sl > 0) payload.stopLevel = params.sl;
+        if (params.tp && params.tp > 0) payload.profitLevel = params.tp;
+
+        let posRes = await memberCapitalRequest(member, '/positions', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+        if (posRes.status === 401) {
+          const reAuth = await ensureMemberCapitalSession(member, true);
+          if (reAuth.ok) {
+            posRes = await memberCapitalRequest(member, '/positions', {
+              method: 'POST',
+              body: JSON.stringify(payload),
+            });
+          }
+        }
+
+        const dealRef = posRes.data?.dealReference ? String(posRes.data.dealReference) : '';
+        if (!posRes.ok || !dealRef) {
+          member.lastError = posRes.error || posRes.data?.errorCode || `HTTP ${posRes.status}`;
+          addLog('WARN', member.name, params.epic, `[MULTI-ACCOUNT MIRROR REJECTED] MARKET ${params.direction} ${scaledSize}: ${member.lastError}`);
+          return;
+        }
+
+        const confRes = await memberCapitalRequest(member, `/confirms/${dealRef}`, { method: 'GET' });
+        const confStatus = String(confRes.data?.dealStatus || '').toUpperCase();
+        const mirroredDealId = String(confRes.data?.affectedDeals?.[0]?.dealId || confRes.data?.dealId || dealRef).trim();
+        if (confStatus === 'REJECTED') {
+          member.lastError = confRes.data?.rejectReason || 'Rejected by Capital.com';
+          addLog('WARN', member.name, params.epic, `[MULTI-ACCOUNT MIRROR REJECTED] ${member.lastError}`);
+          return;
+        }
+
+        memberDealMap[primaryDealId] = memberDealMap[primaryDealId] || [];
+        memberDealMap[primaryDealId].push({
+          portfolioId: member.id,
+          portfolioName: member.name,
+          dealId: mirroredDealId,
+          dealReference: dealRef,
+          epic: params.epic,
+          brokerEpic: params.brokerEpic,
+          type: 'POSITION',
+          createdAt: new Date().toISOString(),
+        });
+        member.lastError = null;
+        addLog(
+          'SUCCESS',
+          member.name,
+          params.epic,
+          `[MULTI-ACCOUNT MIRROR] Placed MARKET ${params.direction} ${scaledSize} (dealId=${mirroredDealId}).`,
+          { provenance: 'LIVE_CAPITAL_API', brokerConfirmed: true, dealId: mirroredDealId, dealReference: dealRef }
+        );
+      } catch (err: any) {
+        member.lastError = err?.message || 'Mirror error';
+        addLog('WARN', member.name, params.epic, `[MULTI-ACCOUNT MIRROR ERROR] ${member.lastError}`);
+      }
+    })
+  );
+}
+
+async function mirrorCancelWorkingOrderToSecondaryAccounts(primaryDealId: string, epic: SymbolEpic): Promise<void> {
+  const mirrored = memberDealMap[primaryDealId];
+  if (!mirrored || mirrored.length === 0) return;
+
+  await Promise.allSettled(
+    mirrored.map(async entry => {
+      const member = portfolios.find(p => p.id === entry.portfolioId);
+      if (!member || !member.connected) return;
+      try {
+        if (secondaryMemberTransportForTest) {
+          await secondaryMemberTransportForTest({
+            portfolio: member,
+            action: 'CANCEL_WORKING',
+            epic,
+            dealId: entry.dealId,
+          });
+          return;
+        }
+        const sess = await ensureMemberCapitalSession(member, false);
+        if (!sess.ok) return;
+        const delWo = await memberCapitalRequest(member, `/workingorders/${encodeURIComponent(entry.dealId)}`, {
+          method: 'DELETE',
+        });
+        if (!delWo.ok && delWo.status === 404) {
+          // If the member's working order had already filled into a position, close it cleanly
+          await memberCapitalRequest(member, `/positions/${encodeURIComponent(entry.dealId)}`, {
+            method: 'DELETE',
+          });
+        }
+        addLog('INFO', member.name, epic, `[MULTI-ACCOUNT MIRROR] Cancelled mirrored order ${entry.dealId}.`);
+      } catch (err: any) {
+        member.lastError = err?.message || 'Mirror cancel error';
+      }
+    })
+  );
+  delete memberDealMap[primaryDealId];
+}
+
+async function mirrorClosePositionToSecondaryAccounts(primaryDealId: string, epic: SymbolEpic): Promise<void> {
+  const mirrored = memberDealMap[primaryDealId];
+  if (!mirrored || mirrored.length === 0) return;
+
+  await Promise.allSettled(
+    mirrored.map(async entry => {
+      const member = portfolios.find(p => p.id === entry.portfolioId);
+      if (!member || !member.connected) return;
+      try {
+        if (secondaryMemberTransportForTest) {
+          await secondaryMemberTransportForTest({
+            portfolio: member,
+            action: 'CLOSE_POSITION',
+            epic,
+            dealId: entry.dealId,
+          });
+          return;
+        }
+        const sess = await ensureMemberCapitalSession(member, false);
+        if (!sess.ok) return;
+        const delPos = await memberCapitalRequest(member, `/positions/${encodeURIComponent(entry.dealId)}`, {
+          method: 'DELETE',
+        });
+        if (!delPos.ok && delPos.status === 404) {
+          await memberCapitalRequest(member, `/workingorders/${encodeURIComponent(entry.dealId)}`, {
+            method: 'DELETE',
+          });
+        }
+        addLog('INFO', member.name, epic, `[MULTI-ACCOUNT MIRROR] Closed mirrored position ${entry.dealId}.`);
+      } catch (err: any) {
+        member.lastError = err?.message || 'Mirror close error';
+      }
+    })
+  );
+  delete memberDealMap[primaryDealId];
 }
 
 function classifyBrokerRejection(status: number, errorCodeOrReason: string): RejectionCategory {
@@ -8524,7 +9350,11 @@ export async function brokerSubmitWorkingLimit(params: {
   }
 
   if (activeTestBrokerAdapter) {
-    return activeTestBrokerAdapter.submitWorkingLimitOrder(params);
+    const adapterRes = await activeTestBrokerAdapter.submitWorkingLimitOrder(params);
+    if (adapterRes.status === 'ACCEPTED' && adapterRes.dealId) {
+      await mirrorLimitOrderToSecondaryAccounts(adapterRes.dealId, params);
+    }
+    return adapterRes;
   }
   if (!portfolios.length) {
     return { status: 'REJECTED', dealId: '', category: 'BROKER_REJECTED', reason: 'No connected Capital.com account' };
@@ -8793,6 +9623,7 @@ export async function brokerSubmitWorkingLimit(params: {
         brokerDealId: resolvedDealId,
         brokerDealReference: dealRef,
       });
+      await mirrorLimitOrderToSecondaryAccounts(resolvedDealId, params);
       return { status: 'ACCEPTED', dealId: resolvedDealId };
     }
 
@@ -8822,6 +9653,7 @@ export async function brokerSubmitWorkingLimit(params: {
       isManual ? 'MANUAL' : 'AUTO'
     );
     if (diffResult.outcome === 'CONFIRMED' && diffResult.dealId) {
+      await mirrorLimitOrderToSecondaryAccounts(diffResult.dealId, params);
       return {
         status: 'ACCEPTED',
         dealId: diffResult.dealId,
@@ -8915,7 +9747,11 @@ export async function brokerSubmitMarketOrder(params: {
   }
 
   if (activeTestBrokerAdapter) {
-    return activeTestBrokerAdapter.submitMarketOrder(params);
+    const adapterRes = await activeTestBrokerAdapter.submitMarketOrder(params);
+    if (adapterRes.status === 'ACCEPTED' && adapterRes.dealId) {
+      await mirrorMarketOrderToSecondaryAccounts(adapterRes.dealId, params);
+    }
+    return adapterRes;
   }
   if (!portfolios.length) {
     return { status: 'REJECTED', dealId: '', entryPrice: estPrice, category: 'BROKER_REJECTED', reason: 'No connected Capital.com account' };
@@ -9176,6 +10012,7 @@ export async function brokerSubmitMarketOrder(params: {
         brokerDealId: resolvedDealId,
         brokerDealReference: dealRef,
       });
+      await mirrorMarketOrderToSecondaryAccounts(resolvedDealId, params);
       return { status: 'ACCEPTED', dealId: resolvedDealId, entryPrice: fillPrice };
     }
 
@@ -9205,6 +10042,7 @@ export async function brokerSubmitMarketOrder(params: {
       'AUTO'
     );
     if (diffResult.outcome === 'CONFIRMED' && diffResult.dealId) {
+      await mirrorMarketOrderToSecondaryAccounts(diffResult.dealId, params);
       return {
         status: 'ACCEPTED',
         dealId: diffResult.dealId,
@@ -9255,6 +10093,7 @@ export async function brokerCancelWorkingOrder(
     }
     markDealClosed(dealId);
     positions = positions.filter(p => p.id !== dealId && p.dealId !== dealId);
+    await mirrorCancelWorkingOrderToSecondaryAccounts(dealId, epic);
     return true;
   }
   if (!portfolios.length) return true;
@@ -9436,6 +10275,7 @@ export async function brokerCancelWorkingOrder(
         });
         markDealClosed(dealId);
         positions = positions.filter(p => p.id !== dealId && p.dealId !== dealId);
+        await mirrorCancelWorkingOrderToSecondaryAccounts(dealId, epic);
         return true;
       }
       await updateIntent(effIntentId, 'REJECTED', {
@@ -9478,6 +10318,7 @@ export async function brokerCancelWorkingOrder(
       });
       markDealClosed(dealId);
       positions = positions.filter(p => p.id !== dealId && p.dealId !== dealId);
+      await mirrorCancelWorkingOrderToSecondaryAccounts(dealId, epic);
       return true;
     }
     const diffRes = await reconcileIntentByDiff(
@@ -9492,6 +10333,7 @@ export async function brokerCancelWorkingOrder(
     if (diffRes.outcome === 'CONFIRMED') {
       markDealClosed(dealId);
       positions = positions.filter(p => p.id !== dealId && p.dealId !== dealId);
+      await mirrorCancelWorkingOrderToSecondaryAccounts(dealId, epic);
       return true;
     }
     return false;
@@ -9510,6 +10352,7 @@ export async function brokerCancelWorkingOrder(
     if (diffRes.outcome === 'CONFIRMED') {
       markDealClosed(dealId);
       positions = positions.filter(p => p.id !== dealId && p.dealId !== dealId);
+      await mirrorCancelWorkingOrderToSecondaryAccounts(dealId, epic);
       return true;
     }
     return false;
@@ -9543,6 +10386,7 @@ export async function brokerClosePosition(
     }
     markDealClosed(dealId);
     positions = positions.filter(p => p.id !== dealId && p.dealId !== dealId);
+    await mirrorClosePositionToSecondaryAccounts(dealId, epic);
     return true;
   }
   if (!portfolios.length) return true;
@@ -9728,6 +10572,7 @@ export async function brokerClosePosition(
         });
         markDealClosed(dealId);
         positions = positions.filter(p => p.id !== dealId && p.dealId !== dealId);
+        await mirrorClosePositionToSecondaryAccounts(dealId, epic);
         return true;
       }
       await updateIntent(effIntentId, 'REJECTED', {
@@ -9770,6 +10615,7 @@ export async function brokerClosePosition(
       });
       markDealClosed(dealId);
       positions = positions.filter(p => p.id !== dealId && p.dealId !== dealId);
+      await mirrorClosePositionToSecondaryAccounts(dealId, epic);
       return true;
     }
     const diffRes = await reconcileIntentByDiff(
@@ -9784,6 +10630,7 @@ export async function brokerClosePosition(
     if (diffRes.outcome === 'CONFIRMED') {
       markDealClosed(dealId);
       positions = positions.filter(p => p.id !== dealId && p.dealId !== dealId);
+      await mirrorClosePositionToSecondaryAccounts(dealId, epic);
       return true;
     }
     return false;
@@ -9802,6 +10649,7 @@ export async function brokerClosePosition(
     if (diffRes.outcome === 'CONFIRMED') {
       markDealClosed(dealId);
       positions = positions.filter(p => p.id !== dealId && p.dealId !== dealId);
+      await mirrorClosePositionToSecondaryAccounts(dealId, epic);
       return true;
     }
     return false;
@@ -15206,6 +16054,21 @@ export async function syncCapitalBrokerState(): Promise<boolean> {
 
       positions = syncedPositions;
       manualExternalPositions = syncedExternalManual;
+      const openPosItems = syncedPositions.filter(p => p.orderStatus === 'FILLED');
+      const workingOrderItems = syncedPositions.filter(p => p.orderStatus === 'WORKING');
+      const totalUpl =
+        openPosItems.reduce((sum, p) => sum + Number(p.unrealizedPnl || 0), 0) +
+        syncedExternalManual
+          .filter(e => e.orderStatus === 'FILLED')
+          .reduce((sum, e) => sum + Number(e.unrealizedPnl || 0), 0);
+      const totalPnl = Number(((acct.equity || 0) - (acct.balance || 0)).toFixed(2));
+      acct.unrealizedPnl = Number(totalUpl.toFixed(2));
+      acct.totalPnl = totalPnl;
+      acct.realizedPnl = Number((totalPnl - acct.unrealizedPnl).toFixed(2));
+      acct.openPositionsCount = openPosItems.length + syncedExternalManual.filter(e => e.orderStatus === 'FILLED').length;
+      acct.workingOrdersCount = workingOrderItems.length + syncedExternalManual.filter(e => e.orderStatus === 'WORKING').length;
+      acct.lastSyncAt = new Date().toISOString();
+      acct.lastError = null;
     } else {
       lastBrokerOrdersSyncHealthy = false;
     }
@@ -15621,6 +16484,7 @@ export function startTradingWorkerBackgroundLoops(): void {
         if (!ok) return;
       }
       await syncAllLiveMarkets();
+      void syncSecondaryMemberAccounts(false).catch(() => {});
       return;
     }
 
@@ -20908,12 +21772,14 @@ app.post('/api/bot/sizing-settings', async (req: Request, res: Response) => {
 });
 
 app.post('/api/bot/portfolios', async (req: Request, res: Response) => {
-  const newAcct = req.body;
-  if (!newAcct.name) {
+  const newAcct = req.body || {};
+  const label = String(newAcct.name || '').trim().slice(0, 80);
+  if (!label) {
     return res.status(400).json({ error: 'Portfolio name is required' });
   }
 
-  const existing = portfolios[0];
+  const targetIdx = newAcct.id ? portfolios.findIndex(p => p.id === String(newAcct.id)) : portfolios.length > 0 ? 0 : -1;
+  const existing = targetIdx >= 0 ? portfolios[targetIdx] : undefined;
   const effectiveCreds = await securityStore.getEffectiveBrokerCreds();
   const vRes = await securityStore.readVault();
   const preferredAccountId = vRes.ok ? vRes.data.preferredAccountId : undefined;
@@ -20924,37 +21790,67 @@ app.post('/api/bot/portfolios', async (req: Request, res: Response) => {
   const resolvedRiskPct = Number(newAcct.riskPercent ?? existing?.riskPercent) || 1.0;
 
   const portfolioObj: LivePortfolio = {
-    id: newAcct.id || existing?.id || 'live-sanjay-1',
-    name: newAcct.name,
-    identifier: effectiveCreds.identifier,
-    password: effectiveCreds.password,
-    apiKey: effectiveCreds.apiKey,
+    id: existing?.id || String(newAcct.id || `acct-${crypto.randomBytes(4).toString('hex')}`),
+    name: label,
+    role:
+      newAcct.role === 'ADMIN' || newAcct.role === 'MEMBER'
+        ? newAcct.role
+        : existing?.role || (portfolios.length === 0 || targetIdx === 0 ? 'ADMIN' : 'MEMBER'),
+    identifier: existing?.identifier || effectiveCreds.identifier,
+    password: existing?.password || effectiveCreds.password,
+    apiKey: existing?.apiKey || effectiveCreds.apiKey,
     accountId: newAcct.accountId ?? existing?.accountId ?? preferredAccountId ?? (process.env.CAPITAL_ACCOUNT_ID || '').trim(),
     cst: existing?.cst || '',
     securityToken: existing?.securityToken || '',
+    sessionCreatedAtMs: existing?.sessionCreatedAtMs,
     currency: newAcct.currency || existing?.currency || 'USD',
     balance: Number(newAcct.balance ?? existing?.balance) || 0,
     equity: Number(newAcct.equity ?? existing?.equity) || Number(newAcct.balance ?? existing?.balance) || 0,
     availableMargin: Number(newAcct.availableMargin ?? existing?.availableMargin) || Number(newAcct.equity ?? existing?.equity) || 0,
     marginUsed: Number(newAcct.marginUsed ?? existing?.marginUsed) || 0,
     dayStartEquity: Number(newAcct.equity ?? existing?.dayStartEquity) || Number(newAcct.balance ?? existing?.balance) || 0,
+    realizedPnl: existing?.realizedPnl ?? 0,
+    unrealizedPnl: existing?.unrealizedPnl ?? 0,
+    totalPnl: existing?.totalPnl ?? 0,
+    openPositionsCount: existing?.openPositionsCount ?? 0,
+    workingOrdersCount: existing?.workingOrdersCount ?? 0,
+    copyTradingEnabled:
+      typeof newAcct.copyTradingEnabled === 'boolean'
+        ? newAcct.copyTradingEnabled
+        : existing?.copyTradingEnabled !== false,
+    lotMultiplier:
+      typeof newAcct.lotMultiplier === 'number' && Number.isFinite(newAcct.lotMultiplier) && newAcct.lotMultiplier > 0
+        ? Math.min(20, Math.max(0.05, Number(newAcct.lotMultiplier)))
+        : existing?.lotMultiplier || 1,
     hedgingMode: Boolean(newAcct.hedgingMode ?? existing?.hedgingMode ?? true),
     connected: Boolean(newAcct.connected ?? existing?.connected ?? false),
     riskMode: newAcct.riskMode || existing?.riskMode || 'percent_capital',
     riskPercent: resolvedRiskPct,
     maxMarginAllocationUsd: resolvedMaxCap,
     leverage: Number(newAcct.leverage ?? existing?.leverage) || 20,
-    symbols: getActiveEpics(),
+    symbols:
+      Array.isArray(newAcct.symbols) && newAcct.symbols.length > 0
+        ? newAcct.symbols.filter((s: unknown): s is SymbolEpic => typeof s === 'string' && Boolean(symbolsState[s]))
+        : existing?.symbols || getActiveEpics(),
     circuitBreaker: false,
+    connectedAt: existing?.connectedAt || new Date().toISOString(),
+    lastSyncAt: existing?.lastSyncAt || null,
+    lastError: existing?.lastError || null,
   };
 
-  // Enforce single Capital.com trading account (Requirement: ONE Capital.com trading account)
-  portfolios = [portfolioObj];
-  const perLegPct = Number((resolvedRiskPct / 2).toFixed(2));
-  for (const ep of Object.keys(symbolsState) as SymbolEpic[]) {
-    symbolsState[ep].config.lot1MarginPct = perLegPct;
-    symbolsState[ep].config.lot2MarginPct = perLegPct;
-    symbolsState[ep].activeMarginPct = Number((perLegPct * 2).toFixed(1));
+  if (targetIdx >= 0) {
+    portfolios[targetIdx] = portfolioObj;
+  } else {
+    portfolios.push(portfolioObj);
+  }
+
+  if (targetIdx <= 0) {
+    const perLegPct = Number((resolvedRiskPct / 2).toFixed(2));
+    for (const ep of Object.keys(symbolsState) as SymbolEpic[]) {
+      symbolsState[ep].config.lot1MarginPct = perLegPct;
+      symbolsState[ep].config.lot2MarginPct = perLegPct;
+      symbolsState[ep].activeMarginPct = Number((perLegPct * 2).toFixed(1));
+    }
   }
 
   savePersistentState();
@@ -20963,13 +21859,317 @@ app.post('/api/bot/portfolios', async (req: Request, res: Response) => {
     'SUCCESS',
     portfolioObj.name,
     'CAPITAL-API',
-    `Capital.com account saved (${portfolioObj.currency} Equity: $${portfolioObj.equity}, Allocation: ${portfolioObj.riskPercent}%, Max Cap: $${portfolioObj.maxMarginAllocationUsd}).`
+    `Capital.com account saved (${portfolioObj.role}, ${portfolioObj.currency} Equity: $${portfolioObj.equity}).`
   );
-  res.json({ success: true, portfolios: sanitizePortfoliosForClient(portfolios) });
+  res.json({ success: true, portfolios: sanitizePortfoliosForClient(portfolios), summary: computeMembersSummary(portfolios) });
 });
 
+function removePortfolioById(id: string): { removed: LivePortfolio | null } {
+  const idx = portfolios.findIndex(p => p.id === id);
+  if (idx < 0) return { removed: null };
+  const [removed] = portfolios.splice(idx, 1);
+
+  // Clean up mirrored deal tracking references for this portfolio WITHOUT touching open positions on Capital.com
+  for (const primaryId of Object.keys(memberDealMap)) {
+    memberDealMap[primaryId] = memberDealMap[primaryId].filter(entry => entry.portfolioId !== id);
+    if (memberDealMap[primaryId].length === 0) {
+      delete memberDealMap[primaryId];
+    }
+  }
+
+  // Ensure remaining accounts always have an Admin at index 0
+  if (portfolios.length > 0 && !portfolios.some(p => p.role === 'ADMIN')) {
+    portfolios[0].role = 'ADMIN';
+  }
+
+  if (portfolios.length === 0) {
+    authStatus = 'DISCONNECTED';
+    lastAuthError = null;
+    positions = [];
+    manualExternalPositions = [];
+    securityStore.clearEphemeralPreviewBrokerCreds();
+  }
+
+  savePersistentState();
+  addLog(
+    'INFO',
+    removed.name,
+    'CAPITAL-API',
+    `Disconnected and removed account "${removed.name}" from YouTra (existing Capital.com positions were left untouched).`
+  );
+  return { removed };
+}
+
 app.delete('/api/bot/portfolios/:id', (req: Request, res: Response) => {
-  res.json({ success: true, portfolios: sanitizePortfoliosForClient(portfolios) });
+  const id = String(req.params.id || '').trim();
+  const { removed } = removePortfolioById(id);
+  if (!removed) {
+    return res.status(404).json({
+      success: false,
+      error: 'Account not found.',
+      portfolios: sanitizePortfoliosForClient(portfolios),
+    });
+  }
+  res.json({
+    success: true,
+    removedId: id,
+    portfolios: sanitizePortfoliosForClient(portfolios),
+    summary: computeMembersSummary(portfolios),
+  });
+});
+
+// ============================================================================
+// CONNECTED MEMBERS (ADMIN MULTI-ACCOUNT MANAGEMENT) API
+// ============================================================================
+app.get('/api/members', (_req: Request, res: Response) => {
+  res.json({
+    success: true,
+    members: sanitizePortfoliosForClient(portfolios),
+    summary: computeMembersSummary(portfolios),
+  });
+});
+
+app.post('/api/members', async (req: Request, res: Response) => {
+  const name = String(req.body?.name || '').trim().slice(0, 80);
+  const identifier = String(req.body?.identifier || '').trim();
+  const password = String(req.body?.password || '');
+  const apiKey = String(req.body?.apiKey || '').trim();
+  const accountId = String(req.body?.accountId || '').trim();
+  const requestedRole: AccountRole =
+    req.body?.role === 'ADMIN' || portfolios.length === 0 ? 'ADMIN' : 'MEMBER';
+  const copyTradingEnabled = req.body?.copyTradingEnabled !== false;
+  const rawMult = Number(req.body?.lotMultiplier ?? 1);
+  const lotMultiplier =
+    Number.isFinite(rawMult) && rawMult >= 0.05 && rawMult <= 20 ? Number(rawMult.toFixed(2)) : 1;
+  const requestedSymbols: SymbolEpic[] =
+    Array.isArray(req.body?.symbols) && req.body.symbols.length > 0
+      ? req.body.symbols.filter((s: unknown): s is SymbolEpic => typeof s === 'string' && Boolean(symbolsState[s]))
+      : getActiveEpics();
+
+  if (!name) {
+    return res.status(400).json({ success: false, message: 'Please enter a member or account name.' });
+  }
+  if (!identifier || !password || !apiKey) {
+    return res.status(400).json({
+      success: false,
+      message: 'Please enter the Capital.com email/login ID, password, and API key.',
+    });
+  }
+
+  const newPortfolio: LivePortfolio = {
+    id: `${requestedRole === 'ADMIN' ? 'admin' : 'member'}-${crypto.randomBytes(4).toString('hex')}`,
+    name,
+    role: requestedRole,
+    identifier,
+    password,
+    apiKey,
+    accountId,
+    cst: '',
+    securityToken: '',
+    currency: 'USD',
+    balance: 0,
+    equity: 0,
+    availableMargin: 0,
+    marginUsed: 0,
+    dayStartEquity: 0,
+    realizedPnl: 0,
+    unrealizedPnl: 0,
+    totalPnl: 0,
+    openPositionsCount: 0,
+    workingOrdersCount: 0,
+    copyTradingEnabled,
+    lotMultiplier,
+    hedgingMode: true,
+    connected: false,
+    riskMode: 'percent_capital',
+    riskPercent: 1.0,
+    maxMarginAllocationUsd: getConfiguredMaxMarginAllocationUsd(),
+    leverage: 20,
+    symbols: requestedSymbols.length > 0 ? requestedSymbols : getActiveEpics(),
+    circuitBreaker: false,
+    connectedAt: new Date().toISOString(),
+    lastSyncAt: null,
+    lastError: null,
+  };
+
+  // Verify LIVE Capital.com credentials before adding (uses test transport if configured in unit tests)
+  let verifiedAccounts: any[] = [];
+  if (secondaryMemberTransportForTest) {
+    const syncRes = await syncSingleMemberAccount(newPortfolio);
+    if (!syncRes.ok) {
+      return res.status(401).json({ success: false, message: syncRes.error || 'Authentication failed' });
+    }
+  } else {
+    const sess = await ensureMemberCapitalSession(newPortfolio, true);
+    if (!sess.ok) {
+      return res.status(401).json({ success: false, message: sess.error || 'Capital.com login failed.' });
+    }
+    verifiedAccounts = sess.accounts || [];
+    await syncSingleMemberAccount(newPortfolio).catch(() => {});
+  }
+
+  // Prevent accidentally connecting the exact same Capital.com sub-account ID twice
+  if (
+    newPortfolio.accountId &&
+    portfolios.some(p => p.accountId && p.accountId === newPortfolio.accountId && p.identifier.toLowerCase() === identifier.toLowerCase())
+  ) {
+    return res.status(409).json({
+      success: false,
+      message: `This Capital.com account (${newPortfolio.accountId}) is already connected.`,
+    });
+  }
+
+  if (requestedRole === 'ADMIN' && portfolios.length > 0) {
+    // Place Admin at index 0 so primary strategy execution runs on Admin and mirrors to all Members
+    portfolios.forEach(p => {
+      if (p.role === 'ADMIN') p.role = 'MEMBER';
+    });
+    portfolios.unshift(newPortfolio);
+  } else {
+    portfolios.push(newPortfolio);
+  }
+
+  // If this is the primary Admin account (index 0), also keep standalone RAM creds synced and trigger market/broker sync
+  if (portfolios[0]?.id === newPortfolio.id) {
+    authStatus = 'CONNECTED';
+    lastAuthError = null;
+    if (isDirectStandaloneMode()) {
+      const DIRECT_RAM_TTL_MS = 365 * 24 * 60 * 60 * 1000;
+      securityStore.setEphemeralPreviewBrokerCreds(
+        {
+          identifier,
+          password,
+          apiKey,
+          preferredAccountId: newPortfolio.accountId || undefined,
+        },
+        DIRECT_RAM_TTL_MS
+      );
+    }
+    if (!secondaryMemberTransportForTest) {
+      startReadOnlyMarketDataLoop();
+      if (isTradingWorkerEnabled()) {
+        void syncCapitalBrokerState().catch(() => {});
+      }
+      void syncReadOnlyCapitalMarketData().catch(() => {});
+    }
+  }
+
+  savePersistentState();
+  addLog(
+    'SUCCESS',
+    newPortfolio.name,
+    'MULTI-ACCOUNT',
+    `Connected ${newPortfolio.role} Capital.com LIVE account (${newPortfolio.currency} Balance: $${newPortfolio.balance.toFixed(2)}, Equity: $${newPortfolio.equity.toFixed(2)}, Copy: ${newPortfolio.copyTradingEnabled ? 'ON' : 'OFF'}, Multiplier: ${newPortfolio.lotMultiplier}x).`
+  );
+
+  return res.status(201).json({
+    success: true,
+    message: `${newPortfolio.name} connected to Capital.com LIVE successfully.`,
+    member: sanitizePortfolioForClient(newPortfolio, portfolios.indexOf(newPortfolio)),
+    accounts: verifiedAccounts,
+    members: sanitizePortfoliosForClient(portfolios),
+    summary: computeMembersSummary(portfolios),
+  });
+});
+
+app.patch('/api/members/:id', async (req: Request, res: Response) => {
+  const id = String(req.params.id || '').trim();
+  const idx = portfolios.findIndex(p => p.id === id);
+  if (idx < 0) {
+    return res.status(404).json({ success: false, message: 'Member account not found.' });
+  }
+  const member = portfolios[idx];
+
+  if (typeof req.body?.name === 'string' && req.body.name.trim()) {
+    member.name = req.body.name.trim().slice(0, 80);
+  }
+  if (typeof req.body?.copyTradingEnabled === 'boolean') {
+    member.copyTradingEnabled = req.body.copyTradingEnabled;
+  }
+  if (req.body?.lotMultiplier !== undefined) {
+    const m = Number(req.body.lotMultiplier);
+    if (!Number.isFinite(m) || m < 0.05 || m > 20) {
+      return res.status(400).json({ success: false, message: 'Lot multiplier must be between 0.05x and 20x.' });
+    }
+    member.lotMultiplier = Number(m.toFixed(2));
+  }
+  if (Array.isArray(req.body?.symbols) && req.body.symbols.length > 0) {
+    const valid = req.body.symbols.filter((s: unknown): s is SymbolEpic => typeof s === 'string' && Boolean(symbolsState[s]));
+    if (valid.length > 0) member.symbols = valid;
+  }
+  if (req.body?.role === 'ADMIN' && idx > 0) {
+    portfolios.forEach(p => {
+      p.role = 'MEMBER';
+    });
+    member.role = 'ADMIN';
+    portfolios.splice(idx, 1);
+    portfolios.unshift(member);
+  }
+
+  savePersistentState();
+  return res.json({
+    success: true,
+    member: sanitizePortfolioForClient(member, portfolios.indexOf(member)),
+    members: sanitizePortfoliosForClient(portfolios),
+    summary: computeMembersSummary(portfolios),
+  });
+});
+
+app.post('/api/members/sync-all', async (_req: Request, res: Response) => {
+  if (portfolios[0]) {
+    if (secondaryMemberTransportForTest) {
+      await syncSingleMemberAccount(portfolios[0]).catch(() => {});
+    } else if (isTradingWorkerEnabled()) {
+      await syncCapitalBrokerState().catch(() => syncSingleMemberAccount(portfolios[0]).catch(() => {}));
+    } else {
+      await syncSingleMemberAccount(portfolios[0]).catch(() => {});
+    }
+  }
+  await syncSecondaryMemberAccounts(true);
+  savePersistentState();
+  return res.json({
+    success: true,
+    members: sanitizePortfoliosForClient(portfolios),
+    summary: computeMembersSummary(portfolios),
+  });
+});
+
+app.post('/api/members/:id/sync', async (req: Request, res: Response) => {
+  const id = String(req.params.id || '').trim();
+  const idx = portfolios.findIndex(p => p.id === id);
+  if (idx < 0) {
+    return res.status(404).json({ success: false, message: 'Member account not found.' });
+  }
+  const member = portfolios[idx];
+  const syncRes =
+    idx === 0 && !secondaryMemberTransportForTest && isTradingWorkerEnabled()
+      ? (await syncCapitalBrokerState())
+        ? { ok: true }
+        : await syncSingleMemberAccount(member)
+      : await syncSingleMemberAccount(member);
+  savePersistentState();
+  return res.json({
+    success: syncRes.ok,
+    message: syncRes.ok ? `Synced ${member.name} successfully.` : syncRes.error || 'Sync failed',
+    member: sanitizePortfolioForClient(member, idx),
+    members: sanitizePortfoliosForClient(portfolios),
+    summary: computeMembersSummary(portfolios),
+  });
+});
+
+app.delete('/api/members/:id', (req: Request, res: Response) => {
+  const id = String(req.params.id || '').trim();
+  const { removed } = removePortfolioById(id);
+  if (!removed) {
+    return res.status(404).json({ success: false, message: 'Member account not found.' });
+  }
+  return res.json({
+    success: true,
+    removedId: id,
+    message: `Removed ${removed.name}. Existing positions on Capital.com were not modified.`,
+    members: sanitizePortfoliosForClient(portfolios),
+    summary: computeMembersSummary(portfolios),
+  });
 });
 
 async function authenticateCapitalLive(params: {
@@ -21132,7 +22332,45 @@ async function authenticateCapitalLive(params: {
     const liveAvail = Number(balObj.available ?? portfolios[0]?.availableMargin ?? liveEquity);
     const liveCurrency = String(matchedAcct?.currency || portfolios[0]?.currency || 'USD');
 
-    if (portfolios[0]) {
+    if (!portfolios[0]) {
+      portfolios.unshift({
+        id: 'admin-live-1',
+        name: matchedAcct?.accountName ? `${matchedAcct.accountName} (Admin)` : 'Admin Account (Live)',
+        role: 'ADMIN',
+        identifier: identifier.trim(),
+        password,
+        apiKey: apiKey.trim(),
+        accountId: activeAccountId || '',
+        cst,
+        securityToken: tok,
+        sessionCreatedAtMs: Date.now(),
+        currency: liveCurrency,
+        balance: liveBalance,
+        equity: liveEquity,
+        availableMargin: liveAvail,
+        marginUsed: Math.max(0, Number((liveEquity - liveAvail).toFixed(2))),
+        dayStartEquity: liveEquity,
+        realizedPnl: Number((liveEquity - liveBalance).toFixed(2)),
+        unrealizedPnl: 0,
+        totalPnl: Number((liveEquity - liveBalance).toFixed(2)),
+        openPositionsCount: 0,
+        workingOrdersCount: 0,
+        copyTradingEnabled: true,
+        lotMultiplier: 1,
+        hedgingMode: true,
+        connected: Boolean(cst && tok),
+        riskMode: 'percent_capital',
+        riskPercent: 1.0,
+        maxMarginAllocationUsd: getConfiguredMaxMarginAllocationUsd(),
+        leverage: 20,
+        symbols: getActiveEpics(),
+        circuitBreaker: false,
+        connectedAt: new Date().toISOString(),
+        lastSyncAt: new Date().toISOString(),
+        lastError: null,
+      });
+    } else {
+      portfolios[0].role = 'ADMIN';
       portfolios[0].identifier = identifier.trim();
       portfolios[0].password = password;
       portfolios[0].apiKey = apiKey.trim();
@@ -21145,6 +22383,10 @@ async function authenticateCapitalLive(params: {
       if (liveBalance > 0 || balObj.balance !== undefined) portfolios[0].balance = liveBalance;
       if (liveEquity > 0 || balObj.balance !== undefined) portfolios[0].equity = liveEquity;
       if (liveAvail > 0 || balObj.available !== undefined) portfolios[0].availableMargin = liveAvail;
+      portfolios[0].marginUsed = Math.max(0, Number((portfolios[0].equity - portfolios[0].availableMargin).toFixed(2)));
+      portfolios[0].lastSyncAt = new Date().toISOString();
+      portfolios[0].lastError = null;
+      if (!portfolios[0].connectedAt) portfolios[0].connectedAt = new Date().toISOString();
     }
 
     authStatus = cst && tok ? 'CONNECTED' : 'DISCONNECTED';

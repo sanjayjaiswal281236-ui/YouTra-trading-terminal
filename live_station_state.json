@@ -1,37 +1,11 @@
 {
-  "globalPaused": true,
+  "globalPaused": false,
   "botRunning": false,
-  "emergencyStop": true,
+  "emergencyStop": false,
   "activeTabState": "terminal",
   "selectedEpicState": "BTCUSD",
   "maxMarginAllocationUsd": 100,
-  "portfolios": [
-    {
-      "id": "live-sanjay-1",
-      "name": "Sanjay Jaiswal (Live)",
-      "accountId": "199818912450303172",
-      "currency": "USD",
-      "balance": 902.63,
-      "equity": 902.63,
-      "availableMargin": 902.63,
-      "marginUsed": 0,
-      "dayStartEquity": 902.63,
-      "hedgingMode": true,
-      "connected": true,
-      "riskMode": "percent_capital",
-      "riskPercent": 1,
-      "maxMarginAllocationUsd": 100,
-      "leverage": 0,
-      "symbols": [
-        "XAUUSD",
-        "US100",
-        "ETHUSD",
-        "BTCUSD",
-        "USOIL"
-      ],
-      "circuitBreaker": false
-    }
-  ],
+  "portfolios": [],
   "positions": [],
   "frozenPackages": {
     "XAUUSD": null,
@@ -40,7 +14,21 @@
     "BTCUSD": null,
     "USOIL": null
   },
+  "manualFrozenPackages": {
+    "XAUUSD": null,
+    "US100": null,
+    "ETHUSD": null,
+    "BTCUSD": null,
+    "USOIL": null
+  },
   "completedWaveDir": {
+    "XAUUSD": null,
+    "US100": null,
+    "ETHUSD": null,
+    "BTCUSD": null,
+    "USOIL": null
+  },
+  "manualCompletedWaveDir": {
     "XAUUSD": null,
     "US100": null,
     "ETHUSD": null,
@@ -64,6 +52,7 @@
       "leg2OrderId": null,
       "leg2PositionId": null,
       "leg2ActualEntryPrice": 0,
+      "leg2TargetTp": 0,
       "leg2Status": "NONE",
       "reversalExitPrice": 0,
       "finalExitPrice": 0,
@@ -75,6 +64,8 @@
       "entryCandleTs": null,
       "closedAtTs": null,
       "cooldownUntilTs": 0,
+      "initiationMode": "AUTO",
+      "executionCategory": "AUTO",
       "updatedAt": "2026-11-15T00:00:00.000Z"
     },
     "US100": {
@@ -93,6 +84,7 @@
       "leg2OrderId": null,
       "leg2PositionId": null,
       "leg2ActualEntryPrice": 0,
+      "leg2TargetTp": 0,
       "leg2Status": "NONE",
       "reversalExitPrice": 0,
       "finalExitPrice": 0,
@@ -104,6 +96,8 @@
       "entryCandleTs": null,
       "closedAtTs": null,
       "cooldownUntilTs": 0,
+      "initiationMode": "AUTO",
+      "executionCategory": "AUTO",
       "updatedAt": "2026-11-13T09:55:29.822Z"
     },
     "ETHUSD": {
@@ -122,6 +116,7 @@
       "leg2OrderId": null,
       "leg2PositionId": null,
       "leg2ActualEntryPrice": 0,
+      "leg2TargetTp": 0,
       "leg2Status": "NONE",
       "reversalExitPrice": 0,
       "finalExitPrice": 0,
@@ -133,6 +128,8 @@
       "entryCandleTs": null,
       "closedAtTs": null,
       "cooldownUntilTs": 0,
+      "initiationMode": "AUTO",
+      "executionCategory": "AUTO",
       "updatedAt": "2026-11-13T09:55:29.822Z"
     },
     "BTCUSD": {
@@ -151,6 +148,7 @@
       "leg2OrderId": null,
       "leg2PositionId": null,
       "leg2ActualEntryPrice": 0,
+      "leg2TargetTp": 0,
       "leg2Status": "NONE",
       "reversalExitPrice": 0,
       "finalExitPrice": 0,
@@ -162,6 +160,8 @@
       "entryCandleTs": null,
       "closedAtTs": null,
       "cooldownUntilTs": 0,
+      "initiationMode": "AUTO",
+      "executionCategory": "AUTO",
       "updatedAt": "2026-11-13T09:55:29.822Z"
     },
     "USOIL": {
@@ -180,6 +180,7 @@
       "leg2OrderId": null,
       "leg2PositionId": null,
       "leg2ActualEntryPrice": 0,
+      "leg2TargetTp": 0,
       "leg2Status": "NONE",
       "reversalExitPrice": 0,
       "finalExitPrice": 0,
@@ -191,7 +192,171 @@
       "entryCandleTs": null,
       "closedAtTs": null,
       "cooldownUntilTs": 0,
+      "initiationMode": "AUTO",
+      "executionCategory": "AUTO",
       "updatedAt": "2026-11-13T09:55:29.822Z"
+    }
+  },
+  "manualWaveStates": {
+    "XAUUSD": {
+      "waveId": null,
+      "state": "WAITING_FOR_SIGNAL",
+      "direction": null,
+      "setupBrickIndex": 0,
+      "frozenBrickSize": 0,
+      "leg1SetupPrice": 0,
+      "leg1OrderId": null,
+      "leg1PositionId": null,
+      "leg1ActualEntryPrice": 0,
+      "leg1TargetTp": 0,
+      "leg1Status": "NONE",
+      "leg2MidpointPrice": 0,
+      "leg2OrderId": null,
+      "leg2PositionId": null,
+      "leg2ActualEntryPrice": 0,
+      "leg2TargetTp": 0,
+      "leg2Status": "NONE",
+      "reversalExitPrice": 0,
+      "finalExitPrice": 0,
+      "lastExitReason": null,
+      "plannedRiskUsd": 0,
+      "leg2PlannedQty": 0,
+      "brokerStopLevel": null,
+      "brokerStopVerified": false,
+      "entryCandleTs": null,
+      "closedAtTs": null,
+      "cooldownUntilTs": 0,
+      "initiationMode": "MANUAL",
+      "executionCategory": "MANUAL",
+      "updatedAt": "2026-11-24T17:36:27.104Z"
+    },
+    "US100": {
+      "waveId": null,
+      "state": "WAITING_FOR_SIGNAL",
+      "direction": null,
+      "setupBrickIndex": 0,
+      "frozenBrickSize": 0,
+      "leg1SetupPrice": 0,
+      "leg1OrderId": null,
+      "leg1PositionId": null,
+      "leg1ActualEntryPrice": 0,
+      "leg1TargetTp": 0,
+      "leg1Status": "NONE",
+      "leg2MidpointPrice": 0,
+      "leg2OrderId": null,
+      "leg2PositionId": null,
+      "leg2ActualEntryPrice": 0,
+      "leg2TargetTp": 0,
+      "leg2Status": "NONE",
+      "reversalExitPrice": 0,
+      "finalExitPrice": 0,
+      "lastExitReason": null,
+      "plannedRiskUsd": 0,
+      "leg2PlannedQty": 0,
+      "brokerStopLevel": null,
+      "brokerStopVerified": false,
+      "entryCandleTs": null,
+      "closedAtTs": null,
+      "cooldownUntilTs": 0,
+      "initiationMode": "MANUAL",
+      "executionCategory": "MANUAL",
+      "updatedAt": "2026-11-24T17:36:27.104Z"
+    },
+    "ETHUSD": {
+      "waveId": null,
+      "state": "WAITING_FOR_SIGNAL",
+      "direction": null,
+      "setupBrickIndex": 0,
+      "frozenBrickSize": 0,
+      "leg1SetupPrice": 0,
+      "leg1OrderId": null,
+      "leg1PositionId": null,
+      "leg1ActualEntryPrice": 0,
+      "leg1TargetTp": 0,
+      "leg1Status": "NONE",
+      "leg2MidpointPrice": 0,
+      "leg2OrderId": null,
+      "leg2PositionId": null,
+      "leg2ActualEntryPrice": 0,
+      "leg2TargetTp": 0,
+      "leg2Status": "NONE",
+      "reversalExitPrice": 0,
+      "finalExitPrice": 0,
+      "lastExitReason": null,
+      "plannedRiskUsd": 0,
+      "leg2PlannedQty": 0,
+      "brokerStopLevel": null,
+      "brokerStopVerified": false,
+      "entryCandleTs": null,
+      "closedAtTs": null,
+      "cooldownUntilTs": 0,
+      "initiationMode": "MANUAL",
+      "executionCategory": "MANUAL",
+      "updatedAt": "2026-11-24T17:36:27.104Z"
+    },
+    "BTCUSD": {
+      "waveId": null,
+      "state": "WAITING_FOR_SIGNAL",
+      "direction": null,
+      "setupBrickIndex": 0,
+      "frozenBrickSize": 0,
+      "leg1SetupPrice": 0,
+      "leg1OrderId": null,
+      "leg1PositionId": null,
+      "leg1ActualEntryPrice": 0,
+      "leg1TargetTp": 0,
+      "leg1Status": "NONE",
+      "leg2MidpointPrice": 0,
+      "leg2OrderId": null,
+      "leg2PositionId": null,
+      "leg2ActualEntryPrice": 0,
+      "leg2TargetTp": 0,
+      "leg2Status": "NONE",
+      "reversalExitPrice": 0,
+      "finalExitPrice": 0,
+      "lastExitReason": null,
+      "plannedRiskUsd": 0,
+      "leg2PlannedQty": 0,
+      "brokerStopLevel": null,
+      "brokerStopVerified": false,
+      "entryCandleTs": null,
+      "closedAtTs": null,
+      "cooldownUntilTs": 0,
+      "initiationMode": "MANUAL",
+      "executionCategory": "MANUAL",
+      "updatedAt": "2026-11-24T17:36:27.104Z"
+    },
+    "USOIL": {
+      "waveId": null,
+      "state": "WAITING_FOR_SIGNAL",
+      "direction": null,
+      "setupBrickIndex": 0,
+      "frozenBrickSize": 0,
+      "leg1SetupPrice": 0,
+      "leg1OrderId": null,
+      "leg1PositionId": null,
+      "leg1ActualEntryPrice": 0,
+      "leg1TargetTp": 0,
+      "leg1Status": "NONE",
+      "leg2MidpointPrice": 0,
+      "leg2OrderId": null,
+      "leg2PositionId": null,
+      "leg2ActualEntryPrice": 0,
+      "leg2TargetTp": 0,
+      "leg2Status": "NONE",
+      "reversalExitPrice": 0,
+      "finalExitPrice": 0,
+      "lastExitReason": null,
+      "plannedRiskUsd": 0,
+      "leg2PlannedQty": 0,
+      "brokerStopLevel": null,
+      "brokerStopVerified": false,
+      "entryCandleTs": null,
+      "closedAtTs": null,
+      "cooldownUntilTs": 0,
+      "initiationMode": "MANUAL",
+      "executionCategory": "MANUAL",
+      "updatedAt": "2026-11-24T17:36:27.104Z"
     }
   },
   "modeVersions": {
@@ -208,6 +373,13 @@
     "BTCUSD": null,
     "USOIL": null
   },
+  "manualConsumedSignalKeys": {
+    "XAUUSD": null,
+    "US100": null,
+    "ETHUSD": null,
+    "BTCUSD": null,
+    "USOIL": null
+  },
   "firstCrossoverWaitSignalKey": {
     "XAUUSD": null,
     "US100": null,
@@ -216,6 +388,13 @@
     "USOIL": null
   },
   "lastRejectedSignalAttempt": {
+    "XAUUSD": null,
+    "US100": null,
+    "ETHUSD": null,
+    "BTCUSD": null,
+    "USOIL": null
+  },
+  "manualLastRejectedSignalAttempt": {
     "XAUUSD": null,
     "US100": null,
     "ETHUSD": null,
@@ -318,6 +497,7 @@
     "USOIL": null
   },
   "autoDealRegistry": {},
+  "manualStrategyDealRegistry": {},
   "observedManualDealIds": {
     "00000000-735c-a954-02c5-e63e000154c4": {
       "brokerEpic": "US30",
@@ -352,10 +532,11 @@
       "useSupertrend": true,
       "exitOnSupertrendFlip": false,
       "autoMode": false,
+      "allocationMode": "lot",
       "lot1MarginPct": 0.5,
       "lot2MarginPct": 0.5,
-      "lot1Size": 0,
-      "lot2Size": 0
+      "lot1Size": 0.01,
+      "lot2Size": 0.01
     },
     "US100": {
       "atrLen": 5,
@@ -371,10 +552,11 @@
       "useSupertrend": true,
       "exitOnSupertrendFlip": false,
       "autoMode": false,
+      "allocationMode": "lot",
       "lot1MarginPct": 0.5,
       "lot2MarginPct": 0.5,
-      "lot1Size": 0,
-      "lot2Size": 0
+      "lot1Size": 0.1,
+      "lot2Size": 0.1
     },
     "ETHUSD": {
       "atrLen": 5,
@@ -390,10 +572,11 @@
       "useSupertrend": true,
       "exitOnSupertrendFlip": false,
       "autoMode": false,
+      "allocationMode": "lot",
       "lot1MarginPct": 0.5,
       "lot2MarginPct": 0.5,
-      "lot1Size": 0,
-      "lot2Size": 0,
+      "lot1Size": 0.001,
+      "lot2Size": 0.001,
       "preset": "custom"
     },
     "BTCUSD": {
@@ -410,10 +593,11 @@
       "useSupertrend": true,
       "exitOnSupertrendFlip": false,
       "autoMode": false,
+      "allocationMode": "lot",
       "lot1MarginPct": 0.5,
       "lot2MarginPct": 0.5,
-      "lot1Size": 0,
-      "lot2Size": 0
+      "lot1Size": 0.0001,
+      "lot2Size": 0.0001
     },
     "USOIL": {
       "atrLen": 5,
@@ -429,12 +613,14 @@
       "useSupertrend": true,
       "exitOnSupertrendFlip": false,
       "autoMode": false,
+      "allocationMode": "lot",
       "lot1MarginPct": 0.5,
       "lot2MarginPct": 0.5,
-      "lot1Size": 0,
-      "lot2Size": 0
+      "lot1Size": 1,
+      "lot2Size": 1
     }
   },
+  "customInstruments": {},
   "renkoCheckpoints": {
     "XAUUSD": {
       "CAPITAL": {

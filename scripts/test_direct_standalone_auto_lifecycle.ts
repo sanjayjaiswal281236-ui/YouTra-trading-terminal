@@ -167,6 +167,30 @@ async function runDirectStandaloneLifecycleTest() {
   const server = http.createServer(app);
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', () => resolve()));
   try {
+    if (!portfolios[0]) {
+      portfolios.push({
+        id: 'admin-live-test',
+        name: 'Admin Test (Live)',
+        role: 'ADMIN',
+        identifier: 'test@example.com',
+        password: 'test-password',
+        apiKey: 'test-api-key',
+        accountId: 'ACCT-1',
+        currency: 'USD',
+        balance: 1000,
+        equity: 1000,
+        availableMargin: 1000,
+        marginUsed: 0,
+        dayStartEquity: 1000,
+        hedgingMode: true,
+        connected: false,
+        riskMode: 'percent_capital',
+        riskPercent: 1,
+        leverage: 20,
+        symbols: ['XAUUSD', 'US100', 'ETHUSD', 'BTCUSD', 'USOIL'],
+        circuitBreaker: false,
+      });
+    }
     portfolios[0].connected = false;
     const healthBeforeConnect = await fetchJson(server, '/api/health');
     assert.equal(healthBeforeConnect.status, 503, '/api/health must flag 503 PROBLEM when Capital.com is disconnected');

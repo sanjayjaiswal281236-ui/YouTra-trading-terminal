@@ -1,6 +1,7 @@
 import React from 'react';
-import { useTheme, ThemeId, AccentId, FontSizeId } from '../context/ThemeContext';
+import { useTheme, ThemeId, AccentId, FontSizeId, ViewMode } from '../context/ThemeContext';
 import { PythonExporter } from './PythonExporter';
+import { PWAInstallButton } from './PWAInstallButton';
 import {
   Palette,
   Type,
@@ -9,6 +10,9 @@ import {
   RotateCcw,
   Check,
   ShieldCheck,
+  Smartphone,
+  Monitor,
+  Laptop,
 } from 'lucide-react';
 
 export const SettingsPanel: React.FC = () => {
@@ -23,11 +27,14 @@ export const SettingsPanel: React.FC = () => {
     setHighContrast,
     reducedMotion,
     setReducedMotion,
+    viewMode,
+    setViewMode,
+    isMobileLayout,
+    isStandalonePwa,
     resetPreferences,
     cardClass,
     insetClass,
     textPrimary,
-    textSecondary,
     textMuted,
   } = useTheme();
 
@@ -96,6 +103,81 @@ export const SettingsPanel: React.FC = () => {
             <RotateCcw className="w-3.5 h-3.5" />
             <span>Reset Defaults</span>
           </button>
+        </div>
+      </div>
+
+      {/* 0. Display Mode (Mobile App / Desktop) & Home Screen App */}
+      <div className={`rounded-xl p-6 space-y-4 ${cardClass}`}>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h2 className={`text-sm font-bold flex items-center gap-2 ${textPrimary}`}>
+              <Smartphone className="w-4 h-4 text-emerald-500" />
+              <span>Display Mode &amp; Mobile Home Screen App</span>
+            </h2>
+            <p className={`text-xs mt-0.5 ${textMuted}`}>
+              Use the exact same link on your phone and computer. In Auto mode, phones open in Mobile App layout and computers open in Desktop layout—or switch manually anytime.
+            </p>
+          </div>
+          <div className="shrink-0">
+            <PWAInstallButton />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          {(
+            [
+              {
+                id: 'auto' as ViewMode,
+                title: 'Auto (Recommended)',
+                desc: 'Mobile layout on phones, Desktop sidebar on larger screens',
+                icon: <Laptop className="w-4 h-4 text-emerald-500" />,
+              },
+              {
+                id: 'mobile' as ViewMode,
+                title: 'Mobile App Mode',
+                desc: 'Bottom tab bar and touch-friendly stacked cards',
+                icon: <Smartphone className="w-4 h-4 text-cyan-500" />,
+              },
+              {
+                id: 'desktop' as ViewMode,
+                title: 'Desktop Mode',
+                desc: 'Left navigation sidebar and full wide data tables',
+                icon: <Monitor className="w-4 h-4 text-[#b07d56]" />,
+              },
+            ]
+          ).map(opt => {
+            const active = viewMode === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setViewMode(opt.id)}
+                className={`p-3.5 rounded-xl text-left border transition cursor-pointer ${
+                  active ? 'ring-2 ring-emerald-500 border-emerald-500' : 'hover:border-gray-400 dark:hover:border-gray-600'
+                } ${insetClass}`}
+              >
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    {opt.icon}
+                    <span className={`text-xs font-bold ${textPrimary}`}>{opt.title}</span>
+                  </div>
+                  {active && <Check className="w-4 h-4 text-emerald-500 shrink-0" />}
+                </div>
+                <p className={`text-[11px] mt-1.5 leading-snug ${textMuted}`}>{opt.desc}</p>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className={`p-3.5 rounded-xl text-xs space-y-1 ${insetClass}`}>
+          <div className={`font-semibold ${textPrimary}`}>
+            {isStandalonePwa
+              ? 'Installed Home Screen App Active'
+              : `Currently viewing in ${isMobileLayout ? 'Mobile App' : 'Desktop'} layout`}
+          </div>
+          <p className={textMuted}>
+            On <strong>iPhone Safari</strong>: tap <strong>Share → Add to Home Screen</strong>. On <strong>Android Chrome</strong>: tap <strong>Install App</strong> above or menu <strong>⋮ → Add to Home screen</strong>. Opening the icon launches YouTra full-screen like a native app.
+          </p>
         </div>
       </div>
 

@@ -1,18 +1,32 @@
 {
-  "id": "youtra-multi-portfolio-bot",
+  "id": "/",
   "name": "Youtra Multi Portfolio Bot",
-  "short_name": "Youtra Bot",
-  "description": "Youtra Multi Portfolio Bot — Multi-portfolio algorithmic trading workspace for Capital.com.",
+  "short_name": "YouTra",
+  "description": "Autonomous multi-account Capital.com Renko algorithmic trading platform with Desktop & Mobile app modes.",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
+  "orientation": "any",
   "background_color": "#04070e",
   "theme_color": "#050811",
   "icons": [
     {
-      "src": "/app-icon.jpg",
+      "src": "/pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-512x512.png",
       "sizes": "512x512",
-      "type": "image/jpeg",
-      "purpose": "any maskable"
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
     }
   ]
 }

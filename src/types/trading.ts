@@ -61,16 +61,27 @@ export interface InstrumentWaveState {
   updatedAt: string;
 }
 
+export type AccountRole = 'ADMIN' | 'MEMBER';
+
 export interface PortfolioAccount {
   id: string;
   name: string;
+  role?: AccountRole;
   accountId?: string;
+  emailHint?: string;
   currency: string;
   balance: number;
   equity: number;
   availableMargin: number;
   marginUsed: number;
   dayStartEquity: number;
+  realizedPnl?: number;
+  unrealizedPnl?: number;
+  totalPnl?: number;
+  openPositionsCount?: number;
+  workingOrdersCount?: number;
+  copyTradingEnabled?: boolean;
+  lotMultiplier?: number;
   hedgingMode: boolean;
   connected: boolean;
   riskMode: 'percent_risk' | 'percent_capital' | 'fixed';
@@ -79,6 +90,21 @@ export interface PortfolioAccount {
   leverage: number;
   symbols: SymbolEpic[];
   circuitBreaker: boolean;
+  connectedAt?: string | null;
+  lastSyncAt?: string | null;
+  lastError?: string | null;
+}
+
+export interface ConnectedMembersSummary {
+  totalAccounts: number;
+  connectedCount: number;
+  copyActiveCount: number;
+  combinedBalance: number;
+  combinedEquity: number;
+  combinedAvailableMargin: number;
+  combinedUnrealizedPnl: number;
+  combinedRealizedPnl: number;
+  combinedTotalPnl: number;
 }
 
 export interface RenkoBrick {

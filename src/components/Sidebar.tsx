@@ -3,14 +3,18 @@ import {
   BarChart2,
   Briefcase,
   Shield,
+  Users,
   Building2,
   Settings,
   ShieldAlert,
   Lock,
   Smartphone,
+  Monitor,
+  Laptop,
   X,
 } from 'lucide-react';
-import { useTheme, NavTabId } from '../context/ThemeContext';
+import { useTheme, NavTabId, ViewMode } from '../context/ThemeContext';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface SidebarProps {
   activeTab: NavTabId;
@@ -39,7 +43,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
   mobileOpen = false,
   onCloseMobile,
 }) => {
-  const { isLight, sidebarClass, borderClass, textPrimary, textSecondary, textMuted } = useTheme();
+  const {
+    isLight,
+    isMobileLayout,
+    viewMode,
+    setViewMode,
+    sidebarClass,
+    borderClass,
+    textPrimary,
+    textSecondary,
+    textMuted,
+  } = useTheme();
 
   const navItems: Array<{
     id: NavTabId;
@@ -64,10 +78,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
       icon: <Shield className="w-[18px] h-[18px] shrink-0" />,
     },
     {
+      id: 'members',
+      label: 'Members',
+      icon: <Users className="w-[18px] h-[18px] shrink-0" />,
+      badge: portfoliosCount > 0 ? portfoliosCount : undefined,
+    },
+    {
       id: 'portfolios',
       label: 'Broker Account',
       icon: <Building2 className="w-[18px] h-[18px] shrink-0" />,
-      badge: portfoliosCount || 1,
+      badge: portfoliosCount > 0 ? portfoliosCount : undefined,
     },
     {
       id: 'settings',
@@ -80,6 +100,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
     setActiveTab(tab);
     if (onCloseMobile) onCloseMobile();
   };
+
+  const viewModes: Array<{ id: ViewMode; label: string; icon: React.ReactNode }> = [
+    { id: 'auto', label: 'Auto', icon: <Laptop className="w-3 h-3" /> },
+    { id: 'mobile', label: 'Mobile', icon: <Smartphone className="w-3 h-3" /> },
+    { id: 'desktop', label: 'Desktop', icon: <Monitor className="w-3 h-3" /> },
+  ];
 
   const renderSidebarBody = () => (
     <div className={`h-full flex flex-col justify-between select-none ${sidebarClass}`}>
@@ -96,7 +122,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               key={item.id}
               type="button"
               onClick={() => handleSelectTab(item.id)}
-              className={`w-full h-10 px-3 rounded-lg text-[13px] font-medium flex items-center justify-between gap-2 transition-colors whitespace-nowrap touch-manipulation ${
+              className={`w-full h-10 px-3 rounded-lg text-[13px] font-medium flex items-center justify-between gap-2 transition-colors whitespace-nowrap touch-manipulation cursor-pointer ${
                 isActive
                   ? isLight
                     ? 'bg-[#b07d56]/12 text-[#8d5d39] font-semibold'
@@ -140,8 +166,47 @@ export const Sidebar: React.FC<SidebarProps> = ({
         })}
       </nav>
 
-      {/* Bottom Anchored Safety & Session Actions */}
-      <div className={`p-2 border-t space-y-0.5 ${borderClass}`}>
+      {/* Bottom Anchored Display Mode, PWA Install, Safety & Session Actions */}
+      <div className={`p-2 border-t space-y-1.5 ${borderClass}`}>
+        {/* Auto / Mobile / Desktop Display Switch */}
+        <div className="px-1">
+          <div className={`text-[10px] font-medium mb-1 ${textMuted}`}>Display Mode</div>
+          <div
+            className={`grid grid-cols-3 gap-0.5 p-0.5 rounded-lg border ${
+              isLight ? 'bg-gray-100 border-gray-200' : 'bg-[#050608] border-[#1f242d]'
+            }`}
+          >
+            {viewModes.map(m => {
+              const active = viewMode === m.id;
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => {
+                    setViewMode(m.id);
+                    if (onCloseMobile) onCloseMobile();
+                  }}
+                  title={`Switch to ${m.label} display mode`}
+                  className={`h-7 rounded-md text-[10px] font-semibold flex items-center justify-center gap-1 transition cursor-pointer ${
+                    active
+                      ? isLight
+                        ? 'bg-white text-gray-900 shadow-xs'
+                        : 'bg-[#1a1f29] text-white'
+                      : textMuted
+                  }`}
+                >
+                  {m.icon}
+                  <span>{m.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="px-1">
+          <PWAInstallButton compact />
+        </div>
+
         {!emergencyStop ? (
           <button
             type="button"
@@ -150,7 +215,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               if (onCloseMobile) onCloseMobile();
             }}
             title="Emergency Stop (Halts all manual and autonomous trading)"
-            className={`w-full h-9 px-3 rounded-lg text-[13px] font-medium flex items-center gap-2.5 transition-colors whitespace-nowrap ${
+            className={`w-full h-9 px-3 rounded-lg text-[13px] font-medium flex items-center gap-2.5 transition-colors whitespace-nowrap cursor-pointer ${
               isLight
                 ? 'text-rose-700 hover:bg-rose-50'
                 : 'text-rose-400 hover:bg-rose-500/10'
@@ -167,7 +232,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               if (onCloseMobile) onCloseMobile();
             }}
             title="Resume trading and clear emergency stop"
-            className="w-full h-9 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[12px] font-semibold flex items-center gap-2 transition-colors whitespace-nowrap"
+            className="w-full h-9 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[12px] font-semibold flex items-center gap-2 transition-colors whitespace-nowrap cursor-pointer"
           >
             <Shield className="w-4 h-4 shrink-0" />
             <span>Resume Trading</span>
@@ -182,7 +247,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               if (onCloseMobile) onCloseMobile();
             }}
             title="Install Native Apps for Desktop, iPad, iPhone & Android"
-            className={`w-full h-9 px-3 rounded-lg text-[13px] font-medium flex items-center gap-2.5 transition-colors whitespace-nowrap ${
+            className={`w-full h-9 px-3 rounded-lg text-[13px] font-medium flex items-center gap-2.5 transition-colors whitespace-nowrap cursor-pointer ${
               isLight
                 ? `${textSecondary} hover:bg-gray-100 hover:text-gray-900`
                 : `${textSecondary} hover:bg-white/[0.06] hover:text-white`
@@ -201,7 +266,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               if (onCloseMobile) onCloseMobile();
             }}
             title="Lock Terminal & Revoke Current Session"
-            className={`w-full h-9 px-3 rounded-lg text-[13px] font-medium flex items-center gap-2.5 transition-colors whitespace-nowrap ${
+            className={`w-full h-9 px-3 rounded-lg text-[13px] font-medium flex items-center gap-2.5 transition-colors whitespace-nowrap cursor-pointer ${
               isLight
                 ? `${textSecondary} hover:bg-gray-100 hover:text-gray-900`
                 : `${textSecondary} hover:bg-white/[0.06] hover:text-white`
@@ -217,24 +282,26 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   return (
     <>
-      {/* Desktop Vertical Left Sidebar */}
-      <aside className="hidden lg:block w-[180px] shrink-0 h-full overflow-hidden">
-        {renderSidebarBody()}
-      </aside>
+      {/* Desktop Vertical Left Sidebar (rendered whenever Desktop Layout is active) */}
+      {!isMobileLayout && (
+        <aside className="w-[180px] shrink-0 h-full overflow-hidden">
+          {renderSidebarBody()}
+        </aside>
+      )}
 
-      {/* Mobile / Tablet Slide-Over Drawer */}
+      {/* Mobile Slide-Over Drawer */}
       {mobileOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden flex">
+        <div className="fixed inset-0 z-50 flex">
           <div
             className="fixed inset-0 bg-black/50 backdrop-blur-[1px]"
             onClick={onCloseMobile}
             aria-hidden="true"
           />
-          <aside className={`relative z-10 w-[230px] max-w-[80vw] h-full flex flex-col shadow-2xl ${sidebarClass}`}>
+          <aside className={`relative z-10 w-[240px] max-w-[82vw] h-full flex flex-col shadow-2xl ${sidebarClass}`}>
             <div className={`h-12 px-3 flex items-center justify-between border-b ${borderClass}`}>
               <div className="flex items-center gap-2">
                 <img
-                  src="/app-icon.jpg"
+                  src="/pwa-192x192.png"
                   alt="YouTra"
                   referrerPolicy="no-referrer"
                   className="w-6 h-6 rounded object-cover"

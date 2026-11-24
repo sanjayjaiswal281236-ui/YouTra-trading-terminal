@@ -4,12 +4,14 @@
  */
 
 import React, { useState, useEffect, useRef } from 'react';
-import { ThemeProvider, NavTabId } from './context/ThemeContext';
+import { ThemeProvider, NavTabId, useTheme } from './context/ThemeContext';
 import { Header } from './components/Header';
 import { Sidebar } from './components/Sidebar';
-import { OverviewDashboard } from './components/OverviewDashboard';
+import { MobileBottomNav } from './components/MobileBottomNav';
+import { OfflineIndicator } from './components/PWAInstallButton';
 import { RenkoMonitor } from './components/RenkoMonitor';
 import { PositionsOrdersHistory } from './components/PositionsOrdersHistory';
+import { ConnectedMembersPage } from './components/ConnectedMembersPage';
 import { PortfolioManager } from './components/PortfolioManager';
 import { RiskEngine } from './components/RiskEngine';
 import { SettingsPanel } from './components/SettingsPanel';
@@ -62,6 +64,7 @@ function TerminalWorkspace({
   const [positions, setPositions] = useState<Position[]>([]);
   const [manualExternalPositions, setManualExternalPositions] = useState<ExternalManualPosition[]>([]);
   const [portfolioRiskSummary, setPortfolioRiskSummary] = useState<PortfolioRiskSummary | null>(null);
+  const { isMobileLayout } = useTheme();
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const validTabs: NavTabId[] = [
     'overview',
@@ -70,6 +73,7 @@ function TerminalWorkspace({
     'positions',
     'orders',
     'history',
+    'members',
     'portfolios',
     'risk',
     'settings',
@@ -448,8 +452,8 @@ function TerminalWorkspace({
 
   const handleDeletePortfolio = async (id: string) => {
     try {
-      await apiFetch(`/api/bot/portfolios/${id}`, { method: 'DELETE' });
-      fetchBotStatus();
+      await apiFetch(`/api/bot/portfolios/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      await Promise.all([fetchBotStatus(), onRefreshSetup()]);
     } catch (err) {
       console.error(err);
     }
@@ -460,6 +464,7 @@ function TerminalWorkspace({
 
   return (
     <div className="h-terminal-viewport flex flex-col overflow-hidden theme-canvas">
+      <OfflineIndicator />
       <Header
         running={running}
         globalPaused={globalPaused}
@@ -552,6 +557,16 @@ function TerminalWorkspace({
           />
         )}
 
+        {activeTab === 'members' && (
+          <ConnectedMembersPage
+            portfolios={portfolios}
+            onRefresh={async () => {
+              await fetchBotStatus();
+              await onRefreshSetup();
+            }}
+          />
+        )}
+
         {activeTab === 'portfolios' && (
           <PortfolioManager
             portfolios={portfolios}
@@ -582,6 +597,15 @@ function TerminalWorkspace({
         {activeTab === 'settings' && <SettingsPanel />}
         </main>
       </div>
+
+      {isMobileLayout && (
+        <MobileBottomNav
+          activeTab={activeTab}
+          setActiveTab={setActiveTab}
+          positionsCount={positions.length}
+          membersCount={portfolios.length}
+        />
+      )}
 
       {showPanicModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 dark:bg-black/80 backdrop-blur-sm">
