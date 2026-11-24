@@ -7792,8 +7792,8 @@ export async function reconcileStaleHandoverIntentsAgainstBroker(
   if (!acct?.connected) {
     return { attempted: false, resolvedCount: 0, remainingCount: 0, notes: 'Skipped while broker is disconnected.' };
   }
-  if (!options?.force && nowMs - lastStaleHandoverReconcileAtMs < 60_000) {
-    return { attempted: false, resolvedCount: 0, remainingCount: 0, notes: 'Throttled (60s cooldown).' };
+  if (!options?.force && nowMs - lastStaleHandoverReconcileAtMs < 15_000) {
+    return { attempted: false, resolvedCount: 0, remainingCount: 0, notes: 'Throttled (15s cooldown).' };
   }
   lastStaleHandoverReconcileAtMs = nowMs;
 
@@ -7829,14 +7829,16 @@ export async function reconcileStaleHandoverIntentsAgainstBroker(
     };
   }
 
-  const STALE_INTENT_AGE_MS = 120_000;
+  const STALE_INTENT_AGE_MS = 45_000;
   const eligible = unresolved.filter(intent => {
-    if (intent.workerId === WORKER_ID) return false;
+    const updatedAt = Number(intent.updatedAtMs || intent.createdAtMs || 0);
+    const isStaleByAge = updatedAt > 0 && nowMs - updatedAt >= STALE_INTENT_AGE_MS;
+    if (intent.workerId === WORKER_ID) {
+      return isStaleByAge && !executingEpics.has(intent.epic as SymbolEpic);
+    }
     const fromSupersededRevision = Boolean(
       curKRev && curKRev !== 'local-dev' && intent.revision && intent.revision !== curKRev
     );
-    const updatedAt = Number(intent.updatedAtMs || intent.createdAtMs || 0);
-    const isStaleByAge = updatedAt > 0 && nowMs - updatedAt >= STALE_INTENT_AGE_MS;
     return fromSupersededRevision || isStaleByAge;
   });
 
@@ -7968,18 +7970,44 @@ export async function reconcileStaleHandoverIntentsAgainstBroker(
       }
       if (!resolution) {
         const brokerEpic = BROKER_EPIC_MAP[intent.epic as SymbolEpic] || intent.epic;
-        const matchingBrokerPos = livePositions.some(
-          x => String(x?.market?.epic || '') === brokerEpic && String(x?.position?.direction || '') === intent.direction
-        );
-        const matchingBrokerOrd = liveOrders.some(
-          x =>
-            String(x?.marketData?.epic || x?.workingOrderData?.epic || '') === brokerEpic &&
-            String(x?.workingOrderData?.direction || '') === intent.direction
-        );
-        if (!matchingBrokerPos && !matchingBrokerOrd) {
+        const intentTs = Number(intent.createdAtMs || intent.updatedAtMs || 0);
+        const intentSize = Number(intent.intendedSize || 0);
+        const isMatchingTimeAndSize = (createdUtc: any, sizeVal: any): boolean => {
+          const parsedTs = createdUtc ? Date.parse(String(createdUtc).endsWith('Z') ? String(createdUtc) : `${createdUtc}Z`) : NaN;
+          const timeOk = !intentTs || Number.isNaN(parsedTs) || Math.abs(parsedTs - intentTs) <= 120_000;
+          const numSize = Number(sizeVal || 0);
+          const sizeOk = !(intentSize > 0 && numSize > 0) || Math.abs(numSize - intentSize) <= Math.max(intentSize * 0.05, 1e-6);
+          return timeOk && sizeOk;
+        };
+        const matchedPos = livePositions.find(x => {
+          const dealId = String(x?.position?.dealId || x?.dealId || '');
+          if (!dealId || autoDealRegistry[dealId] || manualStrategyDealRegistry[dealId]) return false;
+          if (String(x?.market?.epic || '') !== brokerEpic || String(x?.position?.direction || '') !== intent.direction) return false;
+          return isMatchingTimeAndSize(x?.position?.createdDateUTC, x?.position?.size);
+        });
+        const matchedOrd = liveOrders.find(x => {
+          const dealId = String(x?.workingOrderData?.dealId || x?.dealId || '');
+          if (!dealId || autoDealRegistry[dealId] || manualStrategyDealRegistry[dealId]) return false;
+          if (
+            String(x?.marketData?.epic || x?.workingOrderData?.epic || '') !== brokerEpic ||
+            String(x?.workingOrderData?.direction || '') !== intent.direction
+          ) {
+            return false;
+          }
+          return isMatchingTimeAndSize(x?.workingOrderData?.createdDateUTC, x?.workingOrderData?.orderSize);
+        });
+        const matchedDealId =
+          String(matchedOrd?.workingOrderData?.dealId || matchedOrd?.dealId || '') ||
+          String(matchedPos?.position?.dealId || matchedPos?.dealId || '') ||
+          null;
+        if (matchedDealId) {
+          resolution = 'CONFIRMED';
+          brokerDealId = matchedDealId;
+          notes = `Auto-reconciled stale entry intent (${intent.intentId}): matched untracked live Capital.com deal ${matchedDealId} for ${brokerEpic} ${intent.direction}.`;
+        } else {
           resolution = 'REJECTED';
           brokerDealId = null;
-          notes = `Auto-reconciled stale entry intent (${intent.intentId}): verified zero open positions and zero working orders on Capital.com for ${brokerEpic} ${intent.direction}.`;
+          notes = `Auto-reconciled stale entry intent (${intent.intentId}): verified no matching untracked Capital.com position or working order created by this abandoned intent for ${brokerEpic} ${intent.direction}.`;
         }
       }
     }
@@ -10573,21 +10601,35 @@ export async function submitAutonomousLeg1Order(
       `[PRE-SUBMIT ${direction} 1 (${bucket})] Signal=${signalKey}, Qty1=${sizing.qty1}, Qty2=${sizing.qty2}, Planned2LegRisk=$${sizing.plannedRiskUsd}, ReqMargin=$${sizing.totalRequiredMargin} (Target=$${sizing.targetMarginBudgetUsd}, Cap=$${sizing.maxMarginAllocationUsd}), Avail=$${sizing.effectiveAvailableMargin}, Limit=$${ws.leg1SetupPrice}, SL=${targetStop ? `$${targetStop}` : 'None'}, TP=${leg1PlannedTp ? `$${leg1PlannedTp}` : 'None'}`
     );
 
-    const res = await brokerSubmitWorkingLimit({
-      epic: sym.epic,
-      brokerEpic,
-      direction,
-      size: sizing.qty1,
-      level: ws.leg1SetupPrice,
-      tp: leg1PlannedTp,
-      sl: targetStop,
-      intentId: deterministicIntentId,
-      origin: bucket,
-      explicitUserConfirmation: isUserInitiated ? true : undefined,
-      serverGrant: isUserInitiated
-        ? options?.manualServerGrant || mintInternalContingentProtectionGrant(sym.epic, ws.waveId || 'leg1')
-        : undefined,
-    });
+    let res: Awaited<ReturnType<typeof brokerSubmitWorkingLimit>>;
+    try {
+      res = await brokerSubmitWorkingLimit({
+        epic: sym.epic,
+        brokerEpic,
+        direction,
+        size: sizing.qty1,
+        level: ws.leg1SetupPrice,
+        tp: leg1PlannedTp,
+        sl: targetStop,
+        intentId: deterministicIntentId,
+        origin: bucket,
+        explicitUserConfirmation: isUserInitiated ? true : undefined,
+        serverGrant: isUserInitiated
+          ? options?.manualServerGrant || mintInternalContingentProtectionGrant(sym.epic, ws.waveId || 'leg1')
+          : undefined,
+      });
+    } catch (submitErr: any) {
+      const errMsg = submitErr?.message || String(submitErr);
+      await securityStore
+        .updateExecutionIntentStatus(deterministicIntentId, 'UNKNOWN_RECONCILIATION_REQUIRED', {
+          reconciliationNotes: `Leg 1 submission threw exception before completion: ${errMsg}`,
+          fencingToken: leaderFencingToken,
+          workerId: intentWorkerId,
+        })
+        .catch(() => {});
+      resetWaveToIdleAfterRejection(sym.epic, sym, bucket);
+      throw submitErr;
+    }
 
     if (res.status === 'ACCEPTED' && res.dealId) {
       bState.consumedSignalKeys[sym.epic] = signalKey;
@@ -11036,21 +11078,34 @@ export async function submitAutonomousLeg2Order(
       return false;
     }
 
-    const res = await brokerSubmitWorkingLimit({
-      epic: sym.epic,
-      brokerEpic,
-      direction: ws.direction,
-      size: size2,
-      level: ws.leg2MidpointPrice,
-      tp: leg2PlannedTp,
-      sl: targetStop,
-      intentId: deterministicIntentId,
-      origin: bucket,
-      explicitUserConfirmation: isUserInitiated ? true : undefined,
-      serverGrant: isUserInitiated
-        ? mintInternalContingentProtectionGrant(sym.epic, ws.waveId || 'leg2')
-        : undefined,
-    });
+    let res: Awaited<ReturnType<typeof brokerSubmitWorkingLimit>>;
+    try {
+      res = await brokerSubmitWorkingLimit({
+        epic: sym.epic,
+        brokerEpic,
+        direction: ws.direction,
+        size: size2,
+        level: ws.leg2MidpointPrice,
+        tp: leg2PlannedTp,
+        sl: targetStop,
+        intentId: deterministicIntentId,
+        origin: bucket,
+        explicitUserConfirmation: isUserInitiated ? true : undefined,
+        serverGrant: isUserInitiated
+          ? mintInternalContingentProtectionGrant(sym.epic, ws.waveId || 'leg2')
+          : undefined,
+      });
+    } catch (submitErr: any) {
+      const errMsg = submitErr?.message || String(submitErr);
+      await securityStore
+        .updateExecutionIntentStatus(deterministicIntentId, 'UNKNOWN_RECONCILIATION_REQUIRED', {
+          reconciliationNotes: `Leg 2 submission threw exception before completion: ${errMsg}`,
+          fencingToken: leaderFencingToken,
+          workerId: intentWorkerId,
+        })
+        .catch(() => {});
+      throw submitErr;
+    }
 
     if (res.status === 'ACCEPTED' && res.dealId) {
       await securityStore.updateExecutionIntentStatus(deterministicIntentId, 'CONFIRMED', {
@@ -11555,7 +11610,14 @@ export async function initiateUnifiedStrategyExecution(params: {
     };
   }
 
-  // Ensure signal levels are computed from latest confirmed brick state if wave is idle
+  // Mutual exclusion & cross-bucket duplicate protection: never start a new wave if EITHER AUTO or MANUAL strategy already has an active wave or open/working strategy deal on this symbol.
+  if (executingEpics.has(epic)) {
+    return {
+      ok: false,
+      category: 'DUPLICATE_ORDER_RESPONSE',
+      reason: `Order submission already in progress for ${epic}.`,
+    };
+  }
   const waveIdle = ws.state === 'WAITING_FOR_SIGNAL' || ws.state === 'WAITING_FOR_NEXT_SIGNAL';
   if (!waveIdle) {
     return {
@@ -11564,19 +11626,32 @@ export async function initiateUnifiedStrategyExecution(params: {
       reason: `Active ${bucket} strategy wave already in progress for ${epic} (${ws.state}).`,
     };
   }
+  const otherBucket: 'AUTO' | 'MANUAL' = bucket === 'AUTO' ? 'MANUAL' : 'AUTO';
+  const otherWs = getWaveBucketState(otherBucket).waveStates[epic];
+  const otherWaveIdle =
+    !otherWs || otherWs.state === 'WAITING_FOR_SIGNAL' || otherWs.state === 'WAITING_FOR_NEXT_SIGNAL';
+  if (!otherWaveIdle) {
+    return {
+      ok: false,
+      category: 'DUPLICATE_ORDER_RESPONSE',
+      reason: `Active ${otherBucket} strategy wave already in progress for ${epic} (${otherWs.state}).`,
+    };
+  }
 
   const existingStrategyItems = positions.filter(
     p =>
       p.epic === epic &&
-      p.origin === bucket &&
-      isExplicitlyBotOwnedDeal(p.dealId || p.id, epic, bucket) &&
+      (p.origin === 'AUTO' ||
+        p.origin === 'MANUAL' ||
+        isExplicitlyBotOwnedDeal(p.dealId || p.id, epic, 'AUTO') ||
+        isExplicitlyBotOwnedDeal(p.dealId || p.id, epic, 'MANUAL')) &&
       (p.orderStatus === 'FILLED' || p.orderStatus === 'WORKING')
   );
   if (existingStrategyItems.length > 0) {
     return {
       ok: false,
       category: 'DUPLICATE_ORDER_RESPONSE',
-      reason: `Conflicting ${bucket} strategy position or working order already exists on ${epic}.`,
+      reason: `Active strategy position or working order already exists on ${epic}.`,
     };
   }
 
@@ -12031,13 +12106,18 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
       if (cancelledOrderId) {
         delete bState.registry[cancelledOrderId];
       }
+      // Keep bState.consumedSignalKeys[epic] intact so AUTO never immediately re-fires a duplicate Leg 1 order on the same 2-brick signal!
+      const curKeyOnCancel = computeSignalKeyForSymbol(sym);
+      if (curKeyOnCancel) {
+        bState.consumedSignalKeys[epic] = curKeyOnCancel;
+      }
       recordCompletedWaveId(ws.waveId);
       resetWaveToIdleAfterRejection(epic, sym, bucket);
       addLog(
         'WARN',
         'Wave-State',
         epic,
-        `[LEG1_CANCELLED_OR_EXPIRED (${bucket})] Broker confirmed working order ${cancelledOrderId || 'LEG1'} cancelled or expired without fill (${disEvidence.details}). Released margin reservation and returned wave to WAITING_FOR_SIGNAL.`
+        `[LEG1_CANCELLED_OR_EXPIRED (${bucket})] Broker confirmed working order ${cancelledOrderId || 'LEG1'} cancelled or expired without fill (${disEvidence.details}). Released margin reservation and marked signal consumed until next reversal.`
       );
       await persistDurableTradingStateForTransition(epic, 'LEG1_CANCELLED_OR_EXPIRED', { enterManualReviewOnFailure: !isUserInitiatedWave });
     }
@@ -12562,6 +12642,17 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
       if (!sigKey) return false;
       if (bState.consumedSignalKeys[epic] === sigKey) return false;
       if (autoOpenPositions.length > 0 || autoWorkingOrders.length > 0) return false;
+      const manWsCheck = manualWaveStates[epic];
+      if (manWsCheck && manWsCheck.waveId && manWsCheck.state !== 'WAITING_FOR_SIGNAL' && manWsCheck.state !== 'WAITING_FOR_NEXT_SIGNAL') {
+        return false;
+      }
+      const anyManualStrategyActive = positions.some(
+        p =>
+          p.epic === epic &&
+          (p.origin === 'MANUAL' || isExplicitlyBotOwnedDeal(p.dealId || p.id, epic, 'MANUAL')) &&
+          (p.orderStatus === 'FILLED' || p.orderStatus === 'WORKING')
+      );
+      if (anyManualStrategyActive) return false;
       if (sym.config.entryMode === 'first_crossover') {
         if (firstCrossoverWaitSignalKey[epic] === sigKey) return false;
         return newConfirmedBrickClosed && isFreshCrossover;
@@ -14017,16 +14108,24 @@ export async function syncCapitalBrokerState(): Promise<boolean> {
                   const posSl = Number(p.stopLevel || 0);
                   const tickTol = Math.max(sym.tick * 2, 1e-4);
 
-                  if (
-                    parentWoItem &&
+                  const isPartialWithWorkingParent =
+                    Boolean(parentWoItem) &&
                     remSize > 0 &&
                     fillSize > 0 &&
                     intendedQty > 0 &&
-                    Math.abs(fillSize + remSize - intendedQty) <= 1e-6 &&
+                    Math.abs(fillSize + remSize - intendedQty) <= 1e-6;
+                  const isFullFillOfDisappearedParent =
+                    !parentWoItem &&
+                    fillSize > 0 &&
+                    (intendedQty <= 0 || Math.abs(fillSize - intendedQty) <= Math.max(intendedQty * 0.05, 1e-6));
+                  const fullFillPriceTol = Math.max(sym.tick * 10, (candWs.frozenBrickSize || sym.brickSize || 0) * 0.5, 1e-4);
+
+                  if (
+                    (isPartialWithWorkingParent || isFullFillOfDisappearedParent) &&
                     p.direction === candWs.direction &&
                     expectedPx > 0 &&
-                    Math.abs(posPx - expectedPx) <= tickTol &&
-                    (expectedSl <= 0 || Math.abs(posSl - expectedSl) <= tickTol)
+                    Math.abs(posPx - expectedPx) <= (isFullFillOfDisappearedParent ? fullFillPriceTol : tickTol) &&
+                    (expectedSl <= 0 || posSl <= 0 || Math.abs(posSl - expectedSl) <= fullFillPriceTol)
                   ) {
                     registerAutonomousDeal({
                       dealId: p.dealId,
@@ -16492,12 +16591,60 @@ export class ManualCapitalExecutionService {
           const sym = symbolsState[appEpic];
           const ws = waveStates[appEpic];
           const mws = manualWaveStates[appEpic];
-          const isAutoStrategyOwned =
+          let isAutoStrategyOwned =
             !manualDealRegistry[p.dealId] && isExplicitlyBotOwnedDeal(p.dealId, appEpic, 'AUTO');
-          const isManualStrategyOwned =
+          let isManualStrategyOwned =
             !manualDealRegistry[p.dealId] &&
             !isAutoStrategyOwned &&
             isExplicitlyBotOwnedDeal(p.dealId, appEpic, 'MANUAL');
+          if (!isAutoStrategyOwned && !isManualStrategyOwned && !manualDealRegistry[p.dealId] && !observedManualDealIds[p.dealId]) {
+            for (const candidateBucket of ['MANUAL', 'AUTO'] as const) {
+              const candWs = candidateBucket === 'MANUAL' ? mws : ws;
+              if (
+                candWs?.waveId &&
+                (candWs.state === 'BUY1_PENDING' ||
+                  candWs.state === 'SELL1_PENDING' ||
+                  candWs.state === 'BUY2_PENDING' ||
+                  candWs.state === 'SELL2_PENDING')
+              ) {
+                const isL2 = candWs.state === 'BUY2_PENDING' || candWs.state === 'SELL2_PENDING';
+                const parentOrdId = isL2 ? candWs.leg2OrderId : candWs.leg1OrderId;
+                if (parentOrdId && !workingDealIds.has(parentOrdId)) {
+                  const fillSize = Number(p.size || 0);
+                  const intendedQty = isL2
+                    ? Number(candWs.leg2PlannedQty || sym.config.lot2Size || 0)
+                    : Number(sym.config.lot1Size || 0);
+                  const expectedPx = isL2 ? candWs.leg2MidpointPrice : candWs.leg1SetupPrice;
+                  const posPx = Number(p.level || 0);
+                  const fullFillPriceTol = Math.max(sym.tick * 10, (candWs.frozenBrickSize || sym.brickSize || 0) * 0.5, 1e-4);
+                  if (
+                    fillSize > 0 &&
+                    (intendedQty <= 0 || Math.abs(fillSize - intendedQty) <= Math.max(intendedQty * 0.05, 1e-6)) &&
+                    p.direction === candWs.direction &&
+                    expectedPx > 0 &&
+                    Math.abs(posPx - expectedPx) <= fullFillPriceTol
+                  ) {
+                    registerAutonomousDeal({
+                      dealId: p.dealId,
+                      epic: appEpic,
+                      waveId: candWs.waveId,
+                      leg: isL2 ? 'LEG2' : 'LEG1',
+                      direction: p.direction,
+                      orderId: parentOrdId,
+                      provenance: 'LIVE_CAPITAL_API',
+                      bucket: candidateBucket,
+                    });
+                    if (candidateBucket === 'MANUAL') {
+                      isManualStrategyOwned = true;
+                    } else {
+                      isAutoStrategyOwned = true;
+                    }
+                    break;
+                  }
+                }
+              }
+            }
+          }
           const isStrategyOwned = isAutoStrategyOwned || isManualStrategyOwned;
           const activeStrategyWs = isManualStrategyOwned ? mws : ws;
           const activeStrategyReg = isManualStrategyOwned ? manualStrategyDealRegistry : autoDealRegistry;
