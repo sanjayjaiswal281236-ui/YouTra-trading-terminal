@@ -1610,7 +1610,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
       price: activeSymbol.cmp,
       trueYPct: priceToYPercent(activeSymbol.cmp),
       badgeYPct: priceToYPercent(activeSymbol.cmp),
-      lineClass: 'border-t border-amber-400/90',
+      lineClass: 'border-t border-dashed border-amber-400/95',
       badgeClass: 'bg-amber-400 text-slate-950 font-extrabold shadow-sm',
       isCmp: true,
       priority: 100,
@@ -2056,25 +2056,16 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
     }
   }
 
-  // Sort levels from top of chart to bottom and de-overlap right-axis badges cleanly
+  // Sort levels from top of chart to bottom.
+  // Right-hand price scale ONLY renders the live CMP badge, so pin CMP strictly to its exact trueYPct
+  // (clamped only to the visible vertical viewport) instead of offsetting it against non-CMP chart levels.
   const sortedLevels = [...rawLevels]
     .filter(l => l.price > 0)
-    .sort((a, b) => a.trueYPct - b.trueYPct);
-
-  const MIN_BADGE_GAP = 6.0;
-  for (let i = 1; i < sortedLevels.length; i++) {
-    if (sortedLevels[i].badgeYPct - sortedLevels[i - 1].badgeYPct < MIN_BADGE_GAP) {
-      sortedLevels[i].badgeYPct = sortedLevels[i - 1].badgeYPct + MIN_BADGE_GAP;
-    }
-  }
-  if (sortedLevels.length > 0 && sortedLevels[sortedLevels.length - 1].badgeYPct > 93.5) {
-    sortedLevels[sortedLevels.length - 1].badgeYPct = 93.5;
-    for (let i = sortedLevels.length - 2; i >= 0; i--) {
-      if (sortedLevels[i + 1].badgeYPct - sortedLevels[i].badgeYPct < MIN_BADGE_GAP) {
-        sortedLevels[i].badgeYPct = Math.max(4.5, sortedLevels[i + 1].badgeYPct - MIN_BADGE_GAP);
-      }
-    }
-  }
+    .sort((a, b) => a.trueYPct - b.trueYPct)
+    .map(l => ({
+      ...l,
+      badgeYPct: l.isCmp ? Math.max(2.5, Math.min(97.5, l.trueYPct)) : l.trueYPct,
+    }));
 
   const handleDeploy = async (sym: SymbolMarket, dir: 'BUY' | 'SELL') => {
     if (sym.activeSide !== null || sym.isFrozenSignal) return;
@@ -4407,7 +4398,8 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                   className="absolute inset-y-0 right-0 w-20 sm:w-24 bg-white/95 dark:bg-[#050608]/95 z-10 border-l border-gray-200 dark:border-[#1f242d] cursor-ns-resize select-none overflow-hidden touch-none"
                 >
                   {yGridTicks.map((t, idx) => {
-                    const collidesWithCMP = Math.abs(priceToYPercent(activeSymbol.cmp) - t.yPct) < 3.5;
+                    const clampedCmpYPct = Math.max(2.5, Math.min(97.5, priceToYPercent(activeSymbol.cmp)));
+                    const collidesWithCMP = activeSymbol.cmp > 0 && Math.abs(clampedCmpYPct - t.yPct) < 4.0;
                     const collidesWithCrosshair =
                       (crosshairEnabled || activeTool === 'crosshair') &&
                       crosshairPos !== null &&
@@ -4622,24 +4614,28 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                           </div>
                         </div>
                       ) : (
-                        <div
-                          style={{ top: `${lvl.trueYPct}%` }}
-                          className={`absolute left-2 right-20 sm:right-24 ${lvl.lineClass} z-15 pointer-events-none flex items-center`}
-                        >
-                          {!lvl.isCmp && (
-                            <span
-                              className={`ml-2 -translate-y-1/2 px-2 py-0.5 rounded text-[10px] sm:text-[10.5px] font-mono font-extrabold whitespace-nowrap tabular-nums shadow ${
-                                lvl.id === 'high23h'
-                                  ? 'bg-fuchsia-50/95 dark:bg-fuchsia-950/95 text-fuchsia-700 dark:text-fuchsia-100 border border-fuchsia-300 dark:border-fuchsia-400/75'
-                                  : lvl.id === 'low23h'
-                                  ? 'bg-sky-50/95 dark:bg-sky-950/95 text-sky-700 dark:text-sky-100 border border-sky-300 dark:border-sky-400/75'
-                                  : lvl.badgeClass || 'bg-white/95 dark:bg-slate-900/90 text-gray-900 dark:text-white border border-gray-300 dark:border-slate-600'
-                              }`}
-                            >
-                              {lvl.label}
-                            </span>
-                          )}
-                        </div>
+                        (!lvl.isCmp || (lvl.trueYPct >= 0 && lvl.trueYPct <= 100)) && (
+                          <div
+                            style={{ top: `${lvl.trueYPct}%` }}
+                            className={`absolute left-2 right-20 sm:right-24 ${lvl.lineClass} ${
+                              lvl.isCmp ? 'z-20' : 'z-15'
+                            } pointer-events-none flex items-center`}
+                          >
+                            {!lvl.isCmp && (
+                              <span
+                                className={`ml-2 -translate-y-1/2 px-2 py-0.5 rounded text-[10px] sm:text-[10.5px] font-mono font-extrabold whitespace-nowrap tabular-nums shadow ${
+                                  lvl.id === 'high23h'
+                                    ? 'bg-fuchsia-50/95 dark:bg-fuchsia-950/95 text-fuchsia-700 dark:text-fuchsia-100 border border-fuchsia-300 dark:border-fuchsia-400/75'
+                                    : lvl.id === 'low23h'
+                                    ? 'bg-sky-50/95 dark:bg-sky-950/95 text-sky-700 dark:text-sky-100 border border-sky-300 dark:border-sky-400/75'
+                                    : lvl.badgeClass || 'bg-white/95 dark:bg-slate-900/90 text-gray-900 dark:text-white border border-gray-300 dark:border-slate-600'
+                                }`}
+                              >
+                                {lvl.label}
+                              </span>
+                            )}
+                          </div>
+                        )
                       )}
 
                       {/* Right-Hand Price Scale Badge — ONLY CMP is rendered on the right price scale */}
