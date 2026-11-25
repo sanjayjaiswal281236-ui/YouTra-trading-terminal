@@ -304,9 +304,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   src="/pwa-192x192.png"
                   alt="YouTra"
                   referrerPolicy="no-referrer"
-                  className="w-6 h-6 rounded object-cover"
+                  className="w-7 h-7 rounded object-cover"
                 />
-                <span className={`font-bold text-sm tracking-tight ${textPrimary}`}>YouTra</span>
+                <div className="flex flex-col leading-tight">
+                  <span className={`font-bold text-sm tracking-tight leading-none ${textPrimary}`}>YouTra</span>
+                  <span className={`text-[10px] font-medium leading-tight mt-0.5 ${isLight ? 'text-gray-600' : 'text-[#d8a77e]'}`}>
+                    Multi Portfolio Bot
+                  </span>
+                </div>
               </div>
               <button
                 type="button"

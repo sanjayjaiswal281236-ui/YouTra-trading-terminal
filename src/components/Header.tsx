@@ -143,17 +143,22 @@ export const Header: React.FC<HeaderProps> = ({
             <button
               type="button"
               onClick={() => setActiveTab('terminal')}
-              className="flex items-center gap-2 min-w-0 cursor-pointer focus:outline-none"
+              className="flex items-center gap-2 min-w-0 text-left cursor-pointer focus:outline-none"
               title="YouTra Multi Portfolio Bot"
             >
               <img
                 src="/pwa-192x192.png"
                 alt="YouTra"
                 referrerPolicy="no-referrer"
-                className="w-7 h-7 rounded-md shrink-0 object-cover"
+                className="w-8 h-8 rounded-md shrink-0 object-cover"
               />
-              <span className={`font-bold text-[18px] tracking-tight leading-none whitespace-nowrap ${textPrimary}`}>
-                YouTra
+              <span className="flex flex-col min-w-0">
+                <span className={`font-bold text-[16px] tracking-tight leading-none whitespace-nowrap ${textPrimary}`}>
+                  YouTra
+                </span>
+                <span className={`text-[10px] font-medium tracking-tight leading-tight whitespace-nowrap mt-0.5 ${isLight ? 'text-gray-600' : 'text-[#d8a77e]'}`}>
+                  Multi Portfolio Bot
+                </span>
               </span>
             </button>
           </div>

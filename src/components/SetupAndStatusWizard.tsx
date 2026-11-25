@@ -19,6 +19,7 @@ import {
   Loader2,
 } from 'lucide-react';
 import { apiFetch, getRuntimeInfo, setDeviceSessionToken } from '../utils/nativeBridge';
+import { formatDubaiDateTime } from '../utils/dubaiTime';
 
 export interface SetupStatusPayload {
   needsSetup: boolean;
@@ -86,17 +87,7 @@ export interface SetupStatusPayload {
 }
 
 function formatDateTime(iso: string | null): string {
-  if (!iso) return 'Not connected yet';
-  try {
-    const dt = new Date(iso);
-    if (Number.isNaN(dt.getTime())) return 'Not connected yet';
-    return dt.toLocaleString(undefined, {
-      dateStyle: 'medium',
-      timeStyle: 'short',
-    });
-  } catch {
-    return 'Not connected yet';
-  }
+  return formatDubaiDateTime(iso, 'Not connected yet');
 }
 
 function formatRemainingTime(iso: string | null): string {

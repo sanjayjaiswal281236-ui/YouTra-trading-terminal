@@ -10,6 +10,7 @@ import {
 } from '../types/trading';
 import { useTheme } from '../context/ThemeContext';
 import { usePriceFlashes, useAnimatedNumber } from '../hooks/usePriceFlash';
+import { formatDubaiTime } from '../utils/dubaiTime';
 import {
   TrendingUp,
   TrendingDown,
@@ -251,7 +252,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
       quantity: Number(((l1.size || 0) + (l2Working ? (l2.size || 0) : 0)).toFixed(3)),
       status: statusLabel,
       dealId: l1.dealId || l2.dealId,
-      timestamp: new Date().toLocaleTimeString(),
+      timestamp: formatDubaiTime(new Date()),
     });
   };
 
@@ -379,7 +380,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
           <div className="flex items-center gap-3 text-xs font-mono">
             {lastBrokerReconciliationAt && (
               <span className={`hidden sm:inline ${textMuted}`}>
-                Synced: <strong className="text-gray-800 dark:text-slate-300">{new Date(lastBrokerReconciliationAt).toLocaleTimeString()}</strong>
+                Synced: <strong className="text-gray-800 dark:text-[#e5e7eb]">{formatDubaiTime(lastBrokerReconciliationAt)}</strong>
               </span>
             )}
             <span className={textMuted}>

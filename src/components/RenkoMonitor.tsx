@@ -5029,13 +5029,13 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                       0;
 
                     return (
-                      <div className="rounded-xl border border-indigo-200/90 dark:border-indigo-500/30 bg-indigo-50/35 dark:bg-[#0f131d] p-2.5 space-y-2">
+                      <div className="rounded-xl border border-gray-200 dark:border-[#1f242d] bg-gray-50/70 dark:bg-[#0b0d11] p-2.5 space-y-2">
                         <div className="flex items-center justify-between gap-1.5">
-                          <div className="flex items-center gap-1.5 text-indigo-950 dark:text-indigo-200 font-extrabold text-xs min-w-0">
-                            <Sliders className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                          <div className="flex items-center gap-1.5 text-gray-900 dark:text-white font-bold text-xs min-w-0">
+                            <Sliders className="w-3.5 h-3.5 text-[#b07d56] dark:text-[#d8a77e] shrink-0" />
                             <span className="truncate">Lot Size</span>
                           </div>
-                          <span className="text-[10px] font-bold text-indigo-700 dark:text-indigo-300 tabular-nums">
+                          <span className="text-[10px] font-semibold text-gray-600 dark:text-[#a1a8b3] tabular-nums whitespace-nowrap shrink-0">
                             Min {minLot} · Step {stepLot}
                           </span>
                         </div>
@@ -5060,8 +5060,8 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                                 }}
                                 className={`py-1.5 rounded-lg text-center transition cursor-pointer ${
                                   isSelected
-                                    ? 'bg-amber-100/90 dark:bg-amber-500/20 border-2 border-amber-400 dark:border-amber-400 text-amber-900 dark:text-amber-300 font-extrabold shadow-2xs'
-                                    : 'bg-white hover:bg-gray-50 dark:bg-[#151a26] dark:hover:bg-[#1b2232] border border-gray-200 dark:border-[#262e3f] text-gray-800 dark:text-slate-200 font-bold'
+                                    ? 'bg-[#b07d56]/15 dark:bg-[#b07d56]/20 border border-[#b07d56] text-[#8d5d39] dark:text-[#d8a77e] font-bold shadow-2xs'
+                                    : 'bg-white hover:bg-gray-50 dark:bg-[#12151c] dark:hover:bg-[#1a1f29] border border-gray-200 dark:border-[#262e3f] text-gray-800 dark:text-[#e5e7eb] font-semibold'
                                 }`}
                               >
                                 {presetLot}
@@ -5070,11 +5070,11 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                           })}
                         </div>
 
-                        {/* Editable Order Lot 1 Size & Order Lot 2 Size Inputs */}
-                        <div className="grid grid-cols-2 gap-2 pt-0.5">
-                          <div>
-                            <label className="block text-[10.5px] text-gray-600 dark:text-slate-300 font-medium mb-1">
-                              Order Lot 1 Size (Min {minLot})
+                        {/* Editable Order Lot 1 Size & Order Lot 2 Size Inputs — Strictly Baseline Aligned */}
+                        <div className="grid grid-cols-2 gap-2 pt-0.5 items-stretch">
+                          <div className="flex flex-col justify-between min-w-0">
+                            <label className="block text-[10.5px] leading-tight text-gray-600 dark:text-[#e5e7eb] font-medium mb-1 truncate" title={`Order Lot 1 Size (Min ${minLot})`}>
+                              Order Lot 1 (Min {minLot})
                             </label>
                             <input
                               type="number"
@@ -5093,13 +5093,13 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                                   lot2Size: currentLot2,
                                 });
                               }}
-                              className="w-full px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#0b0e14] border border-gray-300 dark:border-[#283042] text-gray-900 dark:text-white font-extrabold text-xs tabular-nums focus:outline-none focus:border-indigo-500"
+                              className="w-full h-9 px-2.5 rounded-lg bg-white dark:bg-[#08090c] border border-gray-300 dark:border-[#262e3f] text-gray-900 dark:text-white font-bold text-xs tabular-nums focus:outline-none focus:border-[#b07d56]"
                             />
                           </div>
 
-                          <div>
-                            <label className="block text-[10.5px] text-gray-600 dark:text-slate-300 font-medium mb-1">
-                              Order Lot 2 Size (50% Lmt)
+                          <div className="flex flex-col justify-between min-w-0">
+                            <label className="block text-[10.5px] leading-tight text-gray-600 dark:text-[#e5e7eb] font-medium mb-1 truncate" title="Order Lot 2 Size (50% Lmt)">
+                              Order Lot 2 (50% Lmt)
                             </label>
                             <input
                               type="number"
@@ -5117,28 +5117,28 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                                   lot2Size: snapped,
                                 });
                               }}
-                              className="w-full px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#0b0e14] border border-gray-300 dark:border-[#283042] text-gray-900 dark:text-white font-extrabold text-xs tabular-nums focus:outline-none focus:border-indigo-500"
+                              className="w-full h-9 px-2.5 rounded-lg bg-white dark:bg-[#08090c] border border-gray-300 dark:border-[#262e3f] text-gray-900 dark:text-white font-bold text-xs tabular-nums focus:outline-none focus:border-[#b07d56]"
                             />
                           </div>
                         </div>
 
                         {/* Informational Summary Bar */}
                         <div className="rounded-lg bg-emerald-50/90 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-500/35 px-2.5 py-1.5 flex items-center justify-between gap-1.5 text-[11px] tabular-nums">
-                          <div className="flex items-center gap-1.5 text-emerald-800 dark:text-emerald-300 font-extrabold truncate">
+                          <div className="flex items-center gap-1.5 text-emerald-800 dark:text-emerald-300 font-bold truncate">
                             <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
                             <span className="truncate">
                               Lots: {currentLot1} + {currentLot2}
                             </span>
                           </div>
                           <div
-                            className="text-gray-700 dark:text-slate-200 font-semibold whitespace-nowrap shrink-0"
+                            className="text-gray-700 dark:text-[#e5e7eb] font-semibold whitespace-nowrap shrink-0"
                             title={
                               availMarginUsd > 0
                                 ? `Broker Available Margin: $${availMarginUsd.toFixed(2)}`
                                 : undefined
                             }
                           >
-                            <span className="text-gray-300 dark:text-slate-600 mr-1.5">|</span>
+                            <span className="text-gray-300 dark:text-[#2d3440] mr-1.5">|</span>
                             Est. Margin:{' '}
                             <strong className="text-gray-900 dark:text-white">
                               {marginPerLotUnitUsd > 0

@@ -178,8 +178,8 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     : 'bg-[#090b0f] border-r border-[#1f242d] text-white';
 
   const textPrimary = isLight ? 'text-gray-900' : 'text-white';
-  const textSecondary = isLight ? 'text-gray-700' : 'text-gray-300';
-  const textMuted = isLight ? 'text-gray-500' : 'text-gray-400';
+  const textSecondary = isLight ? 'text-gray-700' : 'text-[#e5e7eb]';
+  const textMuted = isLight ? 'text-gray-500' : 'text-[#a1a8b3]';
   const borderClass = isLight ? 'border-gray-200' : 'border-[#1f242d]';
 
   return (

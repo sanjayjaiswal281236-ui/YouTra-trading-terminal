@@ -18,8 +18,8 @@
   --border-subtle: #1f242d;
   --border-strong: #2d3440;
   --text-primary: #ffffff;
-  --text-secondary: #d1d5db;
-  --text-muted: #9ca3af;
+  --text-secondary: #e5e7eb;
+  --text-muted: #a1a8b3;
   --chart-bg: #000000;
   --chart-grid: rgba(255, 255, 255, 0.08);
   --chart-axis-bg: #050608;
@@ -92,7 +92,8 @@ html[data-theme="light"][data-high-contrast="true"] {
   code,
   pre,
   kbd,
-  samp {
+  samp,
+  svg text {
     font-family: var(--font-sans);
   }
 }
@@ -100,6 +101,26 @@ html[data-theme="light"][data-high-contrast="true"] {
 .font-mono {
   font-family: var(--font-sans) !important;
   font-variant-numeric: tabular-nums;
+}
+
+/* Unified crisp typography color hierarchy across all pages in Dark Theme */
+.dark .text-slate-100,
+.dark .text-slate-200,
+.dark .text-gray-100,
+.dark .text-gray-200 {
+  color: #f3f4f6;
+}
+
+.dark .text-slate-300,
+.dark .text-gray-300 {
+  color: #e5e7eb;
+}
+
+.dark .text-slate-400,
+.dark .text-slate-500,
+.dark .text-gray-400,
+.dark .text-gray-500 {
+  color: #a1a8b3;
 }
 
 /* Theme Surface Adaptation */

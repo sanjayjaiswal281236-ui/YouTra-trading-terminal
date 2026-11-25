@@ -1,4 +1,5 @@
 import express, { Request, Response, NextFunction } from 'express';
+import http from 'http';
 import os from 'os';
 import path from 'path';
 import fs from 'fs';
@@ -2164,6 +2165,31 @@ let positions: ActivePosition[] = [];
 let logs: LogEntry[] = [];
 export let legacyUnverifiedLogsArchive: Array<LogEntry & { archivedAt: string; quarantineReason: string }> = [];
 
+const DUBAI_TIMEZONE = 'Asia/Dubai';
+
+function formatDubaiTime(
+  input: Date | number | string = new Date(),
+  options?: { hour12?: boolean; includeSeconds?: boolean; includeZone?: boolean }
+): string {
+  const hour12 = options?.hour12 ?? true;
+  const includeSeconds = options?.includeSeconds ?? true;
+  const includeZone = options?.includeZone ?? true;
+  try {
+    const dt = input instanceof Date ? input : new Date(input);
+    if (Number.isNaN(dt.getTime())) return String(input);
+    const formatted = dt.toLocaleTimeString(hour12 ? 'en-US' : 'en-GB', {
+      timeZone: DUBAI_TIMEZONE,
+      hour: '2-digit',
+      minute: '2-digit',
+      ...(includeSeconds ? { second: '2-digit' } : {}),
+      hour12,
+    });
+    return includeZone ? `${formatted} GST` : formatted;
+  } catch {
+    return new Date().toISOString();
+  }
+}
+
 function addLog(
   level: 'INFO' | 'WARN' | 'ERROR' | 'SUCCESS',
   account: string,
@@ -2179,7 +2205,7 @@ function addLog(
 ) {
   logs.unshift({
     id: 'log-' + Date.now() + '-' + Math.random().toString(36).substring(2, 6),
-    timestamp: new Date().toLocaleTimeString(),
+    timestamp: formatDubaiTime(new Date(), { hour12: true, includeSeconds: true, includeZone: true }),
     level,
     account,
     epic,
@@ -11445,6 +11471,38 @@ export function evaluateSupertrendGate(sym: SymbolMarket): {
  * - AUTO bucket (`bucket === 'AUTO'`): Leg 1 carries 5-brick Take Profit (`leg1TargetTp`) and NO Stop Loss (`sl: null`).
  * - MANUAL bucket (`bucket === 'MANUAL'`): Leg 1 carries 5-brick Take Profit (`leg1TargetTp`) AND 1-brick reversal Stop Loss (`sl: targetStop`).
  */
+function isEligibleForLeg1MarketFallback(category: RejectionCategory, reason: string): boolean {
+  if (
+    category === 'NETWORK_TIMEOUT' ||
+    category === 'EXPIRED_SESSION' ||
+    category === 'INSUFFICIENT_MARGIN' ||
+    category === 'RISK_LIMIT_EXCEEDED' ||
+    category === 'DUPLICATE_ORDER_RESPONSE' ||
+    category === 'STOP_VALIDATION_FAILED' ||
+    category === 'UNKNOWN_ORDER_STATUS'
+  ) {
+    return false;
+  }
+  const upper = String(reason || '').toUpperCase();
+  if (
+    upper.includes('MARKET_CLOSED') ||
+    upper.includes('MARKET_IS_CLOSED') ||
+    upper.includes('NOT TRADEABLE') ||
+    upper.includes('NOT_TRADEABLE') ||
+    upper.includes('TOO_MANY_REQUESTS') ||
+    upper.includes('RATE_LIMIT') ||
+    upper.includes('HTTP 429') ||
+    upper.includes('INSUFFICIENT') ||
+    upper.includes('MARGIN') ||
+    upper.includes('SESSION') ||
+    upper.includes('UNAUTHORIZED') ||
+    upper.includes('SUSPENDED')
+  ) {
+    return false;
+  }
+  return category === 'INVALID_ORDER_PRICE' || category === 'BROKER_REJECTED';
+}
+
 export async function submitAutonomousLeg1Order(
   sym: SymbolMarket,
   direction: 'BUY' | 'SELL',
@@ -11541,6 +11599,10 @@ export async function submitAutonomousLeg1Order(
         : null;
     ws.leg1TargetTp = leg1PlannedTp || 0;
 
+    let shouldFallbackToMarket = false;
+    let limitRejectedReason: string | null = null;
+    let limitRejectedCategory: RejectionCategory = 'NONE';
+
     const priceCheck = validateLimitOrderForBroker(sym, direction, ws.leg1SetupPrice, leg1PlannedTp);
     diag.quoteFresh = priceCheck.quoteFresh;
     diag.orderValidationResult = priceCheck.valid ? 'VALID' : 'INVALID';
@@ -11549,16 +11611,28 @@ export async function submitAutonomousLeg1Order(
     if (!priceCheck.valid) {
       const reason = priceCheck.reason || 'Invalid Capital.com LIMIT order price';
       addLog('WARN', portfolios[0]?.name || 'Price-Gate', sym.epic, `[${priceCheck.category}] ${reason}`);
-      recordRejectedSignalAttempt(sym.epic, signalKey, sym.totalBricks, priceCheck.category, reason, bucket);
-      resetWaveToIdleAfterRejection(sym.epic, sym, bucket);
-      savePersistentState();
-      return false;
+      const hasLiveQuoteForMarket = priceCheck.quoteFresh && sym.bid > 0 && sym.ask > 0;
+      if (hasLiveQuoteForMarket && isEligibleForLeg1MarketFallback(priceCheck.category, reason)) {
+        shouldFallbackToMarket = true;
+        limitRejectedReason = reason;
+        limitRejectedCategory = priceCheck.category;
+      } else {
+        recordRejectedSignalAttempt(sym.epic, signalKey, sym.totalBricks, priceCheck.category, reason, bucket);
+        resetWaveToIdleAfterRejection(sym.epic, sym, bucket);
+        savePersistentState();
+        return false;
+      }
     }
 
     // 3. Protective Stop Loss validation:
     // - AUTO bucket: No SL (`targetStop = null`), exits on 1 confirmed reversal brick.
     // - MANUAL bucket: 1-brick reversal SL (`targetStop = rnd(ws.reversalExitPrice, sym.tick)`).
     let targetStop: number | null = null;
+    const refEntryForStop = shouldFallbackToMarket
+      ? direction === 'BUY'
+        ? sym.ask || sym.cmp
+        : sym.bid || sym.cmp
+      : ws.leg1SetupPrice;
     if (bucket === 'MANUAL') {
       const candidateStop = rnd(ws.reversalExitPrice, sym.tick);
       if (!candidateStop || candidateStop <= 0) {
@@ -11569,7 +11643,7 @@ export async function submitAutonomousLeg1Order(
         savePersistentState();
         return false;
       }
-      const stopCheck = validateStopLevelForBroker(sym, direction, ws.leg1SetupPrice, candidateStop);
+      const stopCheck = validateStopLevelForBroker(sym, direction, refEntryForStop, candidateStop);
       diag.brokerStopValid = stopCheck.valid;
       if (!stopCheck.valid) {
         const reason = stopCheck.reason || 'Invalid broker protective stopLevel';
@@ -11587,160 +11661,482 @@ export async function submitAutonomousLeg1Order(
     sym.config.lot1Size = sizing.qty1;
     sym.config.lot2Size = sizing.qty2;
     const brokerEpic = BROKER_EPIC_MAP[sym.epic] || sym.epic;
-
-    if (!isUserInitiated) {
-      // Re-verify authorization immediately prior to broker call
-      const authPre = authorizeAutonomousExecution(sym.epic, expectedModeVersion, ws.waveId, 'AUTO', `${direction} 1`);
-      if (!authPre.authorized) {
-        resetWaveToIdleAfterRejection(sym.epic, sym, bucket);
-        return false;
-      }
-
-      const leasePre = await verifyExecutionLeasePreFlight(sym.epic, `SUBMIT_LEG1_${direction}`);
-      if (!leasePre.ok) {
-        instrumentDiagnostics[sym.epic].rejectionReason =
-          leasePre.reason || 'Fencing lease pre-flight verification failed';
-        addLog('ERROR', 'Fencing-Guard', sym.epic, `[FENCING_REJECTED] Aborting Leg 1 order submission: ${leasePre.reason}`);
-        resetWaveToIdleAfterRejection(sym.epic, sym, bucket);
-        return false;
-      }
-    }
-
-    // Atomic Claim of Deterministic Execution Intent for Broker Idempotency
-    const deterministicIntentId =
-      bucket === 'MANUAL'
-        ? `intent-manstrat-${sym.epic}-${ws.waveId}-LEG1`
-        : `intent-${sym.epic}-${ws.waveId}-LEG1`;
     const intentWorkerId = isUserInitiated ? 'manual-execution-service' : WORKER_ID;
-    const claimRes = await securityStore.claimExecutionIntent(
-      {
-        intentId: deterministicIntentId,
-        epic: sym.epic,
-        waveId: ws.waveId!,
-        leg: 'LEG1',
-        direction,
-        signalKey,
-        intendedPrice: ws.leg1SetupPrice,
-        intendedSize: sizing.qty1,
-        intendedStopLevel: targetStop || 0,
-        intendedProfitLevel: leg1PlannedTp,
-        intendedOrderType: 'LIMIT',
-        frozenBrickSize: ws.frozenBrickSize,
-        reversalExitPrice: ws.reversalExitPrice,
-        leg1TargetTp: ws.leg1TargetTp,
-        leg2TargetTp: ws.leg2TargetTp || null,
-        leg2MidpointPrice: ws.leg2MidpointPrice,
-        plannedRiskUsd: sizing.plannedRiskUsd,
-        leg2PlannedQty: sizing.qty2,
-        fencingToken: leaderFencingToken,
-        workerId: intentWorkerId,
-        revision: process.env.K_REVISION || 'local',
-      },
-      Date.now()
-    );
 
-    if (!claimRes.claimed) {
-      const claimReason = claimRes.reason || 'Idempotency intent claim blocked';
-      addLog(
-        'WARN',
-        'Idempotency',
-        sym.epic,
-        `[IDEMPOTENCY_CLAIM_BLOCKED] Could not claim Leg 1 intent ${deterministicIntentId}: ${claimReason} (Status: ${claimRes.existingStatus}). Duplicate order suppressed.`
-      );
-      if (claimRes.existingStatus === 'UNKNOWN_RECONCILIATION_REQUIRED') {
-        diag.lastBrokerOrderResult = 'RECONCILIATION_REQUIRED';
-        diag.rejectionCategory = 'NETWORK_TIMEOUT';
-        diag.rejectionReason = claimReason;
-      } else {
-        diag.lastBrokerOrderResult = 'CLAIM_BLOCKED';
-        diag.rejectionCategory = 'BROKER_REJECTED';
-        diag.rejectionReason = claimReason;
+    // 4. First attempt: submit Leg 1 as a LIMIT working order (unless pre-submit price check already triggered Market fallback)
+    if (!shouldFallbackToMarket) {
+      if (!isUserInitiated) {
+        // Re-verify authorization immediately prior to broker call
+        const authPre = authorizeAutonomousExecution(sym.epic, expectedModeVersion, ws.waveId, 'AUTO', `${direction} 1`);
+        if (!authPre.authorized) {
+          resetWaveToIdleAfterRejection(sym.epic, sym, bucket);
+          return false;
+        }
+
+        const leasePre = await verifyExecutionLeasePreFlight(sym.epic, `SUBMIT_LEG1_${direction}`);
+        if (!leasePre.ok) {
+          instrumentDiagnostics[sym.epic].rejectionReason =
+            leasePre.reason || 'Fencing lease pre-flight verification failed';
+          addLog('ERROR', 'Fencing-Guard', sym.epic, `[FENCING_REJECTED] Aborting Leg 1 order submission: ${leasePre.reason}`);
+          resetWaveToIdleAfterRejection(sym.epic, sym, bucket);
+          return false;
+        }
       }
-      if (claimRes.existingStatus !== 'CONFIRMED') {
-        recordRejectedSignalAttempt(
-          sym.epic,
+
+      // Atomic Claim of Deterministic Execution Intent for Broker Idempotency
+      const deterministicIntentId =
+        bucket === 'MANUAL'
+          ? `intent-manstrat-${sym.epic}-${ws.waveId}-LEG1`
+          : `intent-${sym.epic}-${ws.waveId}-LEG1`;
+      const claimRes = await securityStore.claimExecutionIntent(
+        {
+          intentId: deterministicIntentId,
+          epic: sym.epic,
+          waveId: ws.waveId!,
+          leg: 'LEG1',
+          direction,
           signalKey,
-          sym.totalBricks,
-          claimRes.existingStatus === 'UNKNOWN_RECONCILIATION_REQUIRED' ? 'NETWORK_TIMEOUT' : 'BROKER_REJECTED',
-          claimReason,
-          bucket
-        );
-        resetWaveToIdleAfterRejection(sym.epic, sym, bucket);
-        savePersistentState();
-      }
-      return false;
-    }
-
-    addLog(
-      'INFO',
-      portfolios[0]?.name || 'Strategy-Engine',
-      sym.epic,
-      `[PRE-SUBMIT ${direction} 1 (${bucket})] Signal=${signalKey}, Qty1=${sizing.qty1}, Qty2=${sizing.qty2}, Planned2LegRisk=$${sizing.plannedRiskUsd}, ReqMargin=$${sizing.totalRequiredMargin} (Target=$${sizing.targetMarginBudgetUsd}, Cap=$${sizing.maxMarginAllocationUsd}), Avail=$${sizing.effectiveAvailableMargin}, Limit=$${ws.leg1SetupPrice}, SL=${targetStop ? `$${targetStop}` : 'None'}, TP=${leg1PlannedTp ? `$${leg1PlannedTp}` : 'None'}`
-    );
-
-    let res: Awaited<ReturnType<typeof brokerSubmitWorkingLimit>>;
-    try {
-      res = await brokerSubmitWorkingLimit({
-        epic: sym.epic,
-        brokerEpic,
-        direction,
-        size: sizing.qty1,
-        level: ws.leg1SetupPrice,
-        tp: leg1PlannedTp,
-        sl: targetStop,
-        intentId: deterministicIntentId,
-        origin: bucket,
-        explicitUserConfirmation: isUserInitiated ? true : undefined,
-        serverGrant: isUserInitiated
-          ? options?.manualServerGrant || mintInternalContingentProtectionGrant(sym.epic, ws.waveId || 'leg1')
-          : undefined,
-      });
-    } catch (submitErr: any) {
-      const errMsg = submitErr?.message || String(submitErr);
-      await securityStore
-        .updateExecutionIntentStatus(deterministicIntentId, 'UNKNOWN_RECONCILIATION_REQUIRED', {
-          reconciliationNotes: `Leg 1 submission threw exception before completion: ${errMsg}`,
+          intendedPrice: ws.leg1SetupPrice,
+          intendedSize: sizing.qty1,
+          intendedStopLevel: targetStop || 0,
+          intendedProfitLevel: leg1PlannedTp,
+          intendedOrderType: 'LIMIT',
+          frozenBrickSize: ws.frozenBrickSize,
+          reversalExitPrice: ws.reversalExitPrice,
+          leg1TargetTp: ws.leg1TargetTp,
+          leg2TargetTp: ws.leg2TargetTp || null,
+          leg2MidpointPrice: ws.leg2MidpointPrice,
+          plannedRiskUsd: sizing.plannedRiskUsd,
+          leg2PlannedQty: sizing.qty2,
           fencingToken: leaderFencingToken,
           workerId: intentWorkerId,
-        })
-        .catch(() => {});
-      resetWaveToIdleAfterRejection(sym.epic, sym, bucket);
-      throw submitErr;
+          revision: process.env.K_REVISION || 'local',
+        },
+        Date.now()
+      );
+
+      if (!claimRes.claimed) {
+        const claimReason = claimRes.reason || 'Idempotency intent claim blocked';
+        addLog(
+          'WARN',
+          'Idempotency',
+          sym.epic,
+          `[IDEMPOTENCY_CLAIM_BLOCKED] Could not claim Leg 1 intent ${deterministicIntentId}: ${claimReason} (Status: ${claimRes.existingStatus}). Duplicate order suppressed.`
+        );
+        if (claimRes.existingStatus === 'UNKNOWN_RECONCILIATION_REQUIRED') {
+          diag.lastBrokerOrderResult = 'RECONCILIATION_REQUIRED';
+          diag.rejectionCategory = 'NETWORK_TIMEOUT';
+          diag.rejectionReason = claimReason;
+        } else {
+          diag.lastBrokerOrderResult = 'CLAIM_BLOCKED';
+          diag.rejectionCategory = 'BROKER_REJECTED';
+          diag.rejectionReason = claimReason;
+        }
+        if (claimRes.existingStatus !== 'CONFIRMED') {
+          recordRejectedSignalAttempt(
+            sym.epic,
+            signalKey,
+            sym.totalBricks,
+            claimRes.existingStatus === 'UNKNOWN_RECONCILIATION_REQUIRED' ? 'NETWORK_TIMEOUT' : 'BROKER_REJECTED',
+            claimReason,
+            bucket
+          );
+          resetWaveToIdleAfterRejection(sym.epic, sym, bucket);
+          savePersistentState();
+        }
+        return false;
+      }
+
+      addLog(
+        'INFO',
+        portfolios[0]?.name || 'Strategy-Engine',
+        sym.epic,
+        `[PRE-SUBMIT ${direction} 1 (${bucket})] Signal=${signalKey}, Qty1=${sizing.qty1}, Qty2=${sizing.qty2}, Planned2LegRisk=$${sizing.plannedRiskUsd}, ReqMargin=$${sizing.totalRequiredMargin} (Target=$${sizing.targetMarginBudgetUsd}, Cap=$${sizing.maxMarginAllocationUsd}), Avail=$${sizing.effectiveAvailableMargin}, Limit=$${ws.leg1SetupPrice}, SL=${targetStop ? `$${targetStop}` : 'None'}, TP=${leg1PlannedTp ? `$${leg1PlannedTp}` : 'None'}`
+      );
+
+      let res: Awaited<ReturnType<typeof brokerSubmitWorkingLimit>>;
+      try {
+        res = await brokerSubmitWorkingLimit({
+          epic: sym.epic,
+          brokerEpic,
+          direction,
+          size: sizing.qty1,
+          level: ws.leg1SetupPrice,
+          tp: leg1PlannedTp,
+          sl: targetStop,
+          intentId: deterministicIntentId,
+          origin: bucket,
+          explicitUserConfirmation: isUserInitiated ? true : undefined,
+          serverGrant: isUserInitiated
+            ? options?.manualServerGrant || mintInternalContingentProtectionGrant(sym.epic, ws.waveId || 'leg1')
+            : undefined,
+        });
+      } catch (submitErr: any) {
+        const errMsg = submitErr?.message || String(submitErr);
+        await securityStore
+          .updateExecutionIntentStatus(deterministicIntentId, 'UNKNOWN_RECONCILIATION_REQUIRED', {
+            reconciliationNotes: `Leg 1 submission threw exception before completion: ${errMsg}`,
+            fencingToken: leaderFencingToken,
+            workerId: intentWorkerId,
+          })
+          .catch(() => {});
+        resetWaveToIdleAfterRejection(sym.epic, sym, bucket);
+        throw submitErr;
+      }
+
+      if (res.status === 'ACCEPTED' && res.dealId) {
+        bState.consumedSignalKeys[sym.epic] = signalKey;
+        bState.completedWaveDir[sym.epic] = direction === 'BUY' ? 1 : -1;
+        bState.lastRejectedSignalAttempt[sym.epic] = null;
+        diag.lastBrokerOrderResult = res.filledImmediately ? 'ACCEPTED_AND_FILLED' : `ACCEPTED (${res.dealId})`;
+        diag.rejectionCategory = 'NONE';
+        diag.rejectionReason = null;
+
+        await securityStore.updateExecutionIntentStatus(deterministicIntentId, 'CONFIRMED', {
+          brokerDealId: res.dealId,
+          fencingToken: leaderFencingToken,
+          workerId: intentWorkerId,
+        });
+
+        ws.plannedRiskUsd = sizing.plannedRiskUsd;
+        ws.leg2PlannedQty = sizing.qty2;
+        ws.brokerStopLevel = targetStop;
+        ws.brokerStopVerified = bucket === 'MANUAL' && Boolean(targetStop && targetStop > 0);
+
+        registerAutonomousDeal({
+          dealId: res.dealId,
+          epic: sym.epic,
+          waveId: ws.waveId!,
+          leg: 'LEG1',
+          direction,
+          orderId: res.dealId,
+          bucket,
+        });
+
+        if (res.filledImmediately) {
+          const fillPx = res.entryPrice || ws.leg1SetupPrice;
+          ws.leg1OrderId = res.dealId;
+          ws.leg1PositionId = res.dealId;
+          ws.leg1ActualEntryPrice = fillPx;
+          ws.leg1Status = 'FILLED';
+          ws.leg1TargetTp =
+            leg1Bs > 0
+              ? direction === 'BUY'
+                ? rnd(fillPx + 5 * leg1Bs, sym.tick)
+                : rnd(fillPx - 5 * leg1Bs, sym.tick)
+              : leg1PlannedTp || 0;
+          ws.state = direction === 'BUY' ? 'BUY1_FILLED' : 'SELL1_FILLED';
+          ws.entryCandleTs = sym.lastConfirmedCandleTs || Date.now();
+          ws.updatedAt = new Date().toISOString();
+
+          if (bucket === 'MANUAL' && targetStop) {
+            const upd = await brokerModifyManualOrder({
+              epic: sym.epic,
+              dealId: ws.leg1PositionId,
+              isWorking: false,
+              level: fillPx,
+              sl: targetStop,
+              tp: ws.leg1TargetTp > 0 ? ws.leg1TargetTp : null,
+              intentId: `intent-manstrat-${sym.epic}-${ws.waveId}-LEG1-SLTP`,
+              explicitUserConfirmation: true,
+              serverGrant: mintInternalContingentProtectionGrant(sym.epic, ws.leg1PositionId),
+              riskReducingModify: true,
+            });
+            if (!upd.ok) {
+              ws.brokerStopVerified = false;
+              addLog(
+                'ERROR',
+                portfolios[0]?.name || 'Stop-Recovery',
+                sym.epic,
+                `[STOP_RECOVERY_TRIGGERED] Immediate MANUAL fill ${ws.leg1PositionId} failed stopLevel verification (${upd.reason}). Triggering emergency close.`
+              );
+              const emergClosed = await brokerClosePosition(
+                sym.epic,
+                ws.leg1PositionId,
+                `intent-manstrat-${sym.epic}-${ws.waveId || 'nowave'}-EMERG-CLOSE-${ws.leg1PositionId}`,
+                {
+                  origin: 'MANUAL',
+                  leg: 'LEG1',
+                  direction,
+                  waveId: ws.waveId,
+                  explicitUserConfirmation: true,
+                  serverGrant: mintInternalContingentProtectionGrant(sym.epic, ws.leg1PositionId),
+                  riskReducingAction: true,
+                }
+              );
+              if (!emergClosed) {
+                ws.leg1Status = 'MANUAL_REVIEW_REQUIRED';
+                ws.state = 'MANUAL_REVIEW_REQUIRED';
+                ws.lastExitReason = `Emergency stop recovery failed closing ${ws.leg1PositionId} — MANUAL_REVIEW_REQUIRED`;
+                await persistDurableTradingStateForTransition(sym.epic, 'LEG1_EMERG_CLOSE_FAIL', { enterManualReviewOnFailure: false });
+                return false;
+              }
+              delete bState.registry[ws.leg1PositionId];
+              recordCompletedWaveId(ws.waveId);
+              resetWaveToIdleAfterRejection(sym.epic, sym, bucket);
+              await persistDurableTradingStateForTransition(sym.epic, 'LEG1_EMERG_CLOSED', { enterManualReviewOnFailure: false });
+              return false;
+            }
+          } else if (bucket === 'AUTO' && ws.leg1TargetTp > 0) {
+            await brokerUpdatePositionTakeProfit(sym.epic, ws.leg1PositionId, ws.leg1TargetTp, undefined, 'AUTO');
+          }
+
+          bState.frozenPackages[sym.epic] = {
+            direction,
+            entry1: fillPx,
+            entry2: ws.leg2MidpointPrice,
+            sl: targetStop || 0,
+            tp: ws.leg1TargetTp || ws.leg2TargetTp || 0,
+          };
+
+          positions.push({
+            id: res.dealId,
+            dealId: res.dealId,
+            accountName: portfolios[0]?.name || 'Sanjay Jaiswal (Live)',
+            epic: sym.epic,
+            direction,
+            lotIndex: 0,
+            lotType: 'EDGE_STOP',
+            origin: bucket,
+            executionCategory: bucket,
+            ownershipCategory: bucket === 'MANUAL' ? 'YOUTRA_MANUAL' : 'YOUTRA_AUTO',
+            leg: 'LEG1',
+            waveId: ws.waveId,
+            orderStatus: 'FILLED',
+            entryPrice: fillPx,
+            currentPrice: sym.cmp,
+            size: sizing.qty1,
+            marginPct: sym.config.lot1MarginPct,
+            sl: targetStop || 0,
+            tp: ws.leg1TargetTp > 0 ? ws.leg1TargetTp : null,
+            brokerStopLevel: targetStop,
+            brokerStopVerified: bucket === 'MANUAL' && Boolean(targetStop && targetStop > 0),
+            openTime: new Date().toISOString(),
+            unrealizedPnl: 0,
+          });
+        } else {
+          ws.leg1OrderId = res.dealId;
+          ws.leg1Status = 'PENDING';
+          ws.state = direction === 'BUY' ? 'BUY1_PENDING' : 'SELL1_PENDING';
+          ws.entryCandleTs = sym.lastConfirmedCandleTs || Date.now();
+          ws.updatedAt = new Date().toISOString();
+
+          bState.frozenPackages[sym.epic] = {
+            direction,
+            entry1: ws.leg1SetupPrice,
+            entry2: ws.leg2MidpointPrice,
+            sl: targetStop || 0,
+            tp: ws.leg1TargetTp || ws.leg2TargetTp || 0,
+          };
+
+          positions.push({
+            id: res.dealId,
+            dealId: res.dealId,
+            accountName: portfolios[0]?.name || 'Sanjay Jaiswal (Live)',
+            epic: sym.epic,
+            direction,
+            lotIndex: 0,
+            lotType: 'PULLBACK_50',
+            origin: bucket,
+            executionCategory: bucket,
+            ownershipCategory: bucket === 'MANUAL' ? 'YOUTRA_MANUAL' : 'YOUTRA_AUTO',
+            leg: 'LEG1',
+            waveId: ws.waveId,
+            orderStatus: 'WORKING',
+            entryPrice: ws.leg1SetupPrice,
+            currentPrice: sym.cmp,
+            size: sizing.qty1,
+            marginPct: sym.config.lot1MarginPct,
+            sl: targetStop || 0,
+            tp: ws.leg1TargetTp > 0 ? ws.leg1TargetTp : null,
+            brokerStopLevel: targetStop,
+            brokerStopVerified: bucket === 'MANUAL' && Boolean(targetStop && targetStop > 0),
+            openTime: new Date().toISOString(),
+            unrealizedPnl: 0,
+          });
+        }
+
+        addLog(
+          'SUCCESS',
+          portfolios[0]?.name || 'Strategy-Engine',
+          sym.epic,
+          `[${ws.state}] Wave ${ws.waveId} (${bucket}): Submitted ${direction} 1 LIMIT (${sizing.qty1} Lots @ Frozen $${ws.leg1SetupPrice}, SL: ${targetStop ? `$${targetStop}` : 'None'}, 5-Brick TP: ${ws.leg1TargetTp > 0 ? `$${ws.leg1TargetTp}` : 'None'}) [Order ID: ${res.dealId}].`
+        );
+        await persistDurableTradingStateForTransition(sym.epic, 'LEG1_SUBMITTED', { enterManualReviewOnFailure: !isUserInitiated });
+        return true;
+      } else {
+        const cat = res.category || 'BROKER_REJECTED';
+        const reason = res.reason || 'Rejected by Capital.com';
+        if (cat === 'NETWORK_TIMEOUT') {
+          await securityStore.updateExecutionIntentStatus(deterministicIntentId, 'UNKNOWN_RECONCILIATION_REQUIRED', {
+            reconciliationNotes: reason,
+            fencingToken: leaderFencingToken,
+            workerId: intentWorkerId,
+          });
+          diag.lastBrokerOrderResult = 'RECONCILIATION_REQUIRED';
+          diag.rejectionCategory = 'NETWORK_TIMEOUT';
+          diag.rejectionReason = reason;
+        } else {
+          await securityStore.updateExecutionIntentStatus(deterministicIntentId, 'REJECTED', {
+            reconciliationNotes: reason,
+            fencingToken: leaderFencingToken,
+            workerId: intentWorkerId,
+          });
+        }
+        addLog(
+          'WARN',
+          portfolios[0]?.name || 'Strategy-Engine',
+          sym.epic,
+          `[${bucket} REJECTED - ${cat}] ${direction} 1 LIMIT rejected (${reason}).`
+        );
+        if (isEligibleForLeg1MarketFallback(cat, reason) && sym.bid > 0 && sym.ask > 0) {
+          shouldFallbackToMarket = true;
+          limitRejectedReason = reason;
+          limitRejectedCategory = cat;
+        } else {
+          recordRejectedSignalAttempt(sym.epic, signalKey, sym.totalBricks, cat, reason, bucket);
+          resetWaveToIdleAfterRejection(sym.epic, sym, bucket);
+          await persistDurableTradingStateForTransition(sym.epic, 'LEG1_REJECTED');
+          return false;
+        }
+      }
     }
 
-    if (res.status === 'ACCEPTED' && res.dealId) {
-      bState.consumedSignalKeys[sym.epic] = signalKey;
-      bState.completedWaveDir[sym.epic] = direction === 'BUY' ? 1 : -1;
-      bState.lastRejectedSignalAttempt[sym.epic] = null;
-      diag.lastBrokerOrderResult = res.filledImmediately ? 'ACCEPTED_AND_FILLED' : `ACCEPTED (${res.dealId})`;
-      diag.rejectionCategory = 'NONE';
-      diag.rejectionReason = null;
+    // 5. Automatic MARKET Order Fallback right after 1st rejected LIMIT attempt (applies to ALL instruments)
+    if (shouldFallbackToMarket) {
+      const mktRefPx = direction === 'BUY' ? sym.ask || sym.cmp : sym.bid || sym.cmp;
+      if (!mktRefPx || mktRefPx <= 0) {
+        const reason = limitRejectedReason || `Live market price unavailable for ${sym.epic} MARKET fallback`;
+        recordRejectedSignalAttempt(sym.epic, signalKey, sym.totalBricks, limitRejectedCategory || 'INVALID_ORDER_PRICE', reason, bucket);
+        resetWaveToIdleAfterRejection(sym.epic, sym, bucket);
+        savePersistentState();
+        return false;
+      }
 
-      await securityStore.updateExecutionIntentStatus(deterministicIntentId, 'CONFIRMED', {
-        brokerDealId: res.dealId,
-        fencingToken: leaderFencingToken,
-        workerId: intentWorkerId,
-      });
+      if (!isUserInitiated) {
+        const authPre = authorizeAutonomousExecution(sym.epic, expectedModeVersion, ws.waveId, 'AUTO', `${direction} 1 (Market Fallback)`);
+        if (!authPre.authorized) {
+          resetWaveToIdleAfterRejection(sym.epic, sym, bucket);
+          return false;
+        }
+        const leasePre = await verifyExecutionLeasePreFlight(sym.epic, `SUBMIT_LEG1_MKT_${direction}`);
+        if (!leasePre.ok) {
+          instrumentDiagnostics[sym.epic].rejectionReason =
+            leasePre.reason || 'Fencing lease pre-flight verification failed';
+          addLog('ERROR', 'Fencing-Guard', sym.epic, `[FENCING_REJECTED] Aborting Leg 1 MARKET fallback: ${leasePre.reason}`);
+          resetWaveToIdleAfterRejection(sym.epic, sym, bucket);
+          return false;
+        }
+      }
 
-      ws.plannedRiskUsd = sizing.plannedRiskUsd;
-      ws.leg2PlannedQty = sizing.qty2;
-      ws.brokerStopLevel = targetStop;
-      ws.brokerStopVerified = bucket === 'MANUAL' && Boolean(targetStop && targetStop > 0);
+      const mktPlannedTp =
+        leg1Bs > 0
+          ? direction === 'BUY'
+            ? rnd(mktRefPx + 5 * leg1Bs, sym.tick)
+            : rnd(mktRefPx - 5 * leg1Bs, sym.tick)
+          : null;
+      ws.leg1TargetTp = mktPlannedTp || 0;
 
-      registerAutonomousDeal({
-        dealId: res.dealId,
-        epic: sym.epic,
-        waveId: ws.waveId!,
-        leg: 'LEG1',
-        direction,
-        orderId: res.dealId,
-        bucket,
-      });
+      const mktIntentId =
+        bucket === 'MANUAL'
+          ? `intent-manstrat-${sym.epic}-${ws.waveId}-mkt-LEG1`
+          : `intent-${sym.epic}-${ws.waveId}-mkt-LEG1`;
 
-      if (res.filledImmediately) {
-        const fillPx = res.entryPrice || ws.leg1SetupPrice;
-        ws.leg1OrderId = res.dealId;
-        ws.leg1PositionId = res.dealId;
+      const mktClaimRes = await securityStore.claimExecutionIntent(
+        {
+          intentId: mktIntentId,
+          epic: sym.epic,
+          waveId: ws.waveId!,
+          leg: 'LEG1',
+          direction,
+          signalKey,
+          intendedPrice: mktRefPx,
+          intendedSize: sizing.qty1,
+          intendedStopLevel: targetStop || 0,
+          intendedProfitLevel: mktPlannedTp,
+          intendedOrderType: 'MARKET',
+          frozenBrickSize: ws.frozenBrickSize,
+          reversalExitPrice: ws.reversalExitPrice,
+          leg1TargetTp: ws.leg1TargetTp,
+          leg2TargetTp: ws.leg2TargetTp || null,
+          leg2MidpointPrice: ws.leg2MidpointPrice,
+          plannedRiskUsd: sizing.plannedRiskUsd,
+          leg2PlannedQty: sizing.qty2,
+          fencingToken: leaderFencingToken,
+          workerId: intentWorkerId,
+          revision: process.env.K_REVISION || 'local',
+        },
+        Date.now()
+      );
+
+      if (!mktClaimRes.claimed) {
+        const claimReason = mktClaimRes.reason || 'Idempotency intent claim blocked for MARKET fallback';
+        addLog('WARN', 'Idempotency', sym.epic, `[IDEMPOTENCY_CLAIM_BLOCKED] ${claimReason}`);
+        if (mktClaimRes.existingStatus !== 'CONFIRMED') {
+          recordRejectedSignalAttempt(sym.epic, signalKey, sym.totalBricks, 'BROKER_REJECTED', claimReason, bucket);
+          resetWaveToIdleAfterRejection(sym.epic, sym, bucket);
+          savePersistentState();
+        }
+        return false;
+      }
+
+      addLog(
+        'INFO',
+        portfolios[0]?.name || 'Strategy-Engine',
+        sym.epic,
+        `[MARKET_FALLBACK ${direction} 1 (${bucket})] 1st LIMIT attempt rejected (${limitRejectedReason || limitRejectedCategory}). Submitting MARKET order fallback @ ~$${mktRefPx} (Qty=${sizing.qty1}, 5-Brick TP=${mktPlannedTp ? `$${mktPlannedTp}` : 'None'}, SL=${targetStop ? `$${targetStop}` : 'None'}).`
+      );
+
+      let mktRes: Awaited<ReturnType<typeof brokerSubmitMarketOrder>>;
+      try {
+        mktRes = await brokerSubmitMarketOrder({
+          epic: sym.epic,
+          brokerEpic,
+          direction,
+          size: sizing.qty1,
+          tp: mktPlannedTp,
+          sl: targetStop,
+          intentId: mktIntentId,
+          origin: bucket,
+          explicitUserConfirmation: isUserInitiated ? true : undefined,
+          serverGrant: isUserInitiated
+            ? options?.manualServerGrant || mintInternalContingentProtectionGrant(sym.epic, ws.waveId || 'leg1-mkt')
+            : undefined,
+        });
+      } catch (submitErr: any) {
+        const errMsg = submitErr?.message || String(submitErr);
+        await securityStore
+          .updateExecutionIntentStatus(mktIntentId, 'UNKNOWN_RECONCILIATION_REQUIRED', {
+            reconciliationNotes: `Leg 1 MARKET fallback threw exception: ${errMsg}`,
+            fencingToken: leaderFencingToken,
+            workerId: intentWorkerId,
+          })
+          .catch(() => {});
+        resetWaveToIdleAfterRejection(sym.epic, sym, bucket);
+        throw submitErr;
+      }
+
+      if (mktRes.status === 'ACCEPTED' && mktRes.dealId) {
+        const fillPx = mktRes.entryPrice && mktRes.entryPrice > 0 ? mktRes.entryPrice : mktRefPx;
+        bState.consumedSignalKeys[sym.epic] = signalKey;
+        bState.completedWaveDir[sym.epic] = direction === 'BUY' ? 1 : -1;
+        bState.lastRejectedSignalAttempt[sym.epic] = null;
+        diag.lastBrokerOrderResult = `MARKET_FALLBACK_FILLED (${mktRes.dealId})`;
+        diag.rejectionCategory = 'NONE';
+        diag.rejectionReason = null;
+
+        await securityStore.updateExecutionIntentStatus(mktIntentId, 'CONFIRMED', {
+          brokerDealId: mktRes.dealId,
+          fencingToken: leaderFencingToken,
+          workerId: intentWorkerId,
+        });
+
+        ws.plannedRiskUsd = sizing.plannedRiskUsd;
+        ws.leg2PlannedQty = sizing.qty2;
+        ws.brokerStopLevel = targetStop;
+        ws.brokerStopVerified = bucket === 'MANUAL' && Boolean(targetStop && targetStop > 0);
+        ws.leg1OrderId = mktRes.dealId;
+        ws.leg1PositionId = mktRes.dealId;
         ws.leg1ActualEntryPrice = fillPx;
         ws.leg1Status = 'FILLED';
         ws.leg1TargetTp =
@@ -11748,60 +12144,22 @@ export async function submitAutonomousLeg1Order(
             ? direction === 'BUY'
               ? rnd(fillPx + 5 * leg1Bs, sym.tick)
               : rnd(fillPx - 5 * leg1Bs, sym.tick)
-            : leg1PlannedTp || 0;
+            : mktPlannedTp || 0;
         ws.state = direction === 'BUY' ? 'BUY1_FILLED' : 'SELL1_FILLED';
         ws.entryCandleTs = sym.lastConfirmedCandleTs || Date.now();
         ws.updatedAt = new Date().toISOString();
 
-        if (bucket === 'MANUAL' && targetStop) {
-          const upd = await brokerModifyManualOrder({
-            epic: sym.epic,
-            dealId: ws.leg1PositionId,
-            isWorking: false,
-            level: fillPx,
-            sl: targetStop,
-            tp: ws.leg1TargetTp > 0 ? ws.leg1TargetTp : null,
-            intentId: `intent-manstrat-${sym.epic}-${ws.waveId}-LEG1-SLTP`,
-            explicitUserConfirmation: true,
-            serverGrant: mintInternalContingentProtectionGrant(sym.epic, ws.leg1PositionId),
-            riskReducingModify: true,
-          });
-          if (!upd.ok) {
-            ws.brokerStopVerified = false;
-            addLog(
-              'ERROR',
-              portfolios[0]?.name || 'Stop-Recovery',
-              sym.epic,
-              `[STOP_RECOVERY_TRIGGERED] Immediate MANUAL fill ${ws.leg1PositionId} failed stopLevel verification (${upd.reason}). Triggering emergency close.`
-            );
-            const emergClosed = await brokerClosePosition(
-              sym.epic,
-              ws.leg1PositionId,
-              `intent-manstrat-${sym.epic}-${ws.waveId || 'nowave'}-EMERG-CLOSE-${ws.leg1PositionId}`,
-              {
-                origin: 'MANUAL',
-                leg: 'LEG1',
-                direction,
-                waveId: ws.waveId,
-                explicitUserConfirmation: true,
-                serverGrant: mintInternalContingentProtectionGrant(sym.epic, ws.leg1PositionId),
-                riskReducingAction: true,
-              }
-            );
-            if (!emergClosed) {
-              ws.leg1Status = 'MANUAL_REVIEW_REQUIRED';
-              ws.state = 'MANUAL_REVIEW_REQUIRED';
-              ws.lastExitReason = `Emergency stop recovery failed closing ${ws.leg1PositionId} — MANUAL_REVIEW_REQUIRED`;
-              await persistDurableTradingStateForTransition(sym.epic, 'LEG1_EMERG_CLOSE_FAIL', { enterManualReviewOnFailure: false });
-              return false;
-            }
-            delete bState.registry[ws.leg1PositionId];
-            recordCompletedWaveId(ws.waveId);
-            resetWaveToIdleAfterRejection(sym.epic, sym, bucket);
-            await persistDurableTradingStateForTransition(sym.epic, 'LEG1_EMERG_CLOSED', { enterManualReviewOnFailure: false });
-            return false;
-          }
-        } else if (bucket === 'AUTO' && ws.leg1TargetTp > 0) {
+        registerAutonomousDeal({
+          dealId: mktRes.dealId,
+          epic: sym.epic,
+          waveId: ws.waveId!,
+          leg: 'LEG1',
+          direction,
+          orderId: mktRes.dealId,
+          bucket,
+        });
+
+        if (bucket === 'AUTO' && ws.leg1TargetTp > 0 && ws.leg1TargetTp !== mktPlannedTp) {
           await brokerUpdatePositionTakeProfit(sym.epic, ws.leg1PositionId, ws.leg1TargetTp, undefined, 'AUTO');
         }
 
@@ -11814,8 +12172,8 @@ export async function submitAutonomousLeg1Order(
         };
 
         positions.push({
-          id: res.dealId,
-          dealId: res.dealId,
+          id: mktRes.dealId,
+          dealId: mktRes.dealId,
           accountName: portfolios[0]?.name || 'Sanjay Jaiswal (Live)',
           epic: sym.epic,
           direction,
@@ -11838,86 +12196,41 @@ export async function submitAutonomousLeg1Order(
           openTime: new Date().toISOString(),
           unrealizedPnl: 0,
         });
+
+        addLog(
+          'SUCCESS',
+          portfolios[0]?.name || 'Strategy-Engine',
+          sym.epic,
+          `[${ws.state}] Wave ${ws.waveId} (${bucket}): MARKET FALLBACK executed ${direction} 1 (${sizing.qty1} Lots @ $${fillPx}, SL: ${targetStop ? `$${targetStop}` : 'None'}, 5-Brick TP: ${ws.leg1TargetTp > 0 ? `$${ws.leg1TargetTp}` : 'None'}) [Order ID: ${mktRes.dealId}].`
+        );
+        await persistDurableTradingStateForTransition(sym.epic, 'LEG1_MARKET_FALLBACK_FILLED', { enterManualReviewOnFailure: !isUserInitiated });
+        return true;
       } else {
-        ws.leg1OrderId = res.dealId;
-        ws.leg1Status = 'PENDING';
-        ws.state = direction === 'BUY' ? 'BUY1_PENDING' : 'SELL1_PENDING';
-        ws.entryCandleTs = sym.lastConfirmedCandleTs || Date.now();
-        ws.updatedAt = new Date().toISOString();
-
-        bState.frozenPackages[sym.epic] = {
-          direction,
-          entry1: ws.leg1SetupPrice,
-          entry2: ws.leg2MidpointPrice,
-          sl: targetStop || 0,
-          tp: ws.leg1TargetTp || ws.leg2TargetTp || 0,
-        };
-
-        positions.push({
-          id: res.dealId,
-          dealId: res.dealId,
-          accountName: portfolios[0]?.name || 'Sanjay Jaiswal (Live)',
-          epic: sym.epic,
-          direction,
-          lotIndex: 0,
-          lotType: 'PULLBACK_50',
-          origin: bucket,
-          executionCategory: bucket,
-          ownershipCategory: bucket === 'MANUAL' ? 'YOUTRA_MANUAL' : 'YOUTRA_AUTO',
-          leg: 'LEG1',
-          waveId: ws.waveId,
-          orderStatus: 'WORKING',
-          entryPrice: ws.leg1SetupPrice,
-          currentPrice: sym.cmp,
-          size: sizing.qty1,
-          marginPct: sym.config.lot1MarginPct,
-          sl: targetStop || 0,
-          tp: ws.leg1TargetTp > 0 ? ws.leg1TargetTp : null,
-          brokerStopLevel: targetStop,
-          brokerStopVerified: bucket === 'MANUAL' && Boolean(targetStop && targetStop > 0),
-          openTime: new Date().toISOString(),
-          unrealizedPnl: 0,
-        });
+        const mktCat = mktRes.category || 'BROKER_REJECTED';
+        const mktReason = mktRes.reason || 'MARKET fallback rejected by Capital.com';
+        await securityStore.updateExecutionIntentStatus(
+          mktIntentId,
+          mktCat === 'NETWORK_TIMEOUT' ? 'UNKNOWN_RECONCILIATION_REQUIRED' : 'REJECTED',
+          {
+            reconciliationNotes: mktReason,
+            fencingToken: leaderFencingToken,
+            workerId: intentWorkerId,
+          }
+        );
+        addLog(
+          'WARN',
+          portfolios[0]?.name || 'Strategy-Engine',
+          sym.epic,
+          `[${bucket} MARKET_FALLBACK REJECTED - ${mktCat}] ${direction} 1 MARKET fallback also rejected (${mktReason}). Reverting wave cleanly to WAITING_FOR_SIGNAL.`
+        );
+        recordRejectedSignalAttempt(sym.epic, signalKey, sym.totalBricks, mktCat, mktReason, bucket);
+        resetWaveToIdleAfterRejection(sym.epic, sym, bucket);
+        await persistDurableTradingStateForTransition(sym.epic, 'LEG1_REJECTED');
+        return false;
       }
-
-      addLog(
-        'SUCCESS',
-        portfolios[0]?.name || 'Strategy-Engine',
-        sym.epic,
-        `[${ws.state}] Wave ${ws.waveId} (${bucket}): Submitted ${direction} 1 LIMIT (${sizing.qty1} Lots @ Frozen $${ws.leg1SetupPrice}, SL: ${targetStop ? `$${targetStop}` : 'None'}, 5-Brick TP: ${ws.leg1TargetTp > 0 ? `$${ws.leg1TargetTp}` : 'None'}) [Order ID: ${res.dealId}].`
-      );
-      await persistDurableTradingStateForTransition(sym.epic, 'LEG1_SUBMITTED', { enterManualReviewOnFailure: !isUserInitiated });
-      return true;
-    } else {
-      const cat = res.category || 'BROKER_REJECTED';
-      const reason = res.reason || 'Rejected by Capital.com';
-      if (cat === 'NETWORK_TIMEOUT') {
-        await securityStore.updateExecutionIntentStatus(deterministicIntentId, 'UNKNOWN_RECONCILIATION_REQUIRED', {
-          reconciliationNotes: reason,
-          fencingToken: leaderFencingToken,
-          workerId: intentWorkerId,
-        });
-        diag.lastBrokerOrderResult = 'RECONCILIATION_REQUIRED';
-        diag.rejectionCategory = 'NETWORK_TIMEOUT';
-        diag.rejectionReason = reason;
-      } else {
-        await securityStore.updateExecutionIntentStatus(deterministicIntentId, 'REJECTED', {
-          reconciliationNotes: reason,
-          fencingToken: leaderFencingToken,
-          workerId: intentWorkerId,
-        });
-      }
-      addLog(
-        'WARN',
-        portfolios[0]?.name || 'Strategy-Engine',
-        sym.epic,
-        `[${bucket} REJECTED - ${cat}] ${direction} 1 LIMIT rejected (${reason}). Reverting wave cleanly to WAITING_FOR_SIGNAL.`
-      );
-      recordRejectedSignalAttempt(sym.epic, signalKey, sym.totalBricks, cat, reason, bucket);
-      resetWaveToIdleAfterRejection(sym.epic, sym, bucket);
-      await persistDurableTradingStateForTransition(sym.epic, 'LEG1_REJECTED');
-      return false;
     }
+
+    return false;
   } finally {
     executingEpics.delete(sym.epic);
   }
@@ -14673,7 +14986,7 @@ export async function recomputeRenkoForSymbol(
         const bClose = rnd(startLv + dir * (k + 1) * bs, sym.tick);
         totalBricks += 1;
         const dObj = new Date(ts * 1000);
-        const timeStr = dObj.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+        const timeStr = formatDubaiTime(dObj, { hour12: false, includeSeconds: false, includeZone: false });
         bricks.push({
           index: totalBricks,
           direction: dir,
@@ -26260,14 +26573,71 @@ export async function startServer() {
     );
   }
 
+  const httpServer = http.createServer(app);
+
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
+        allowedHosts: true,
         hmr: false,
+        ws: false,
       },
       appType: 'spa',
+    });
+    const noWsViteClientShim = `
+const sheetsMap = new Map();
+const dataMap = new Map();
+const cspNonce = typeof document !== "undefined" ? document.querySelector("meta[property=csp-nonce]")?.nonce : undefined;
+export function updateStyle(id, content) {
+  if (typeof document === "undefined") return;
+  let style = sheetsMap.get(id);
+  if (!style) {
+    style = document.createElement("style");
+    style.setAttribute("type", "text/css");
+    style.setAttribute("data-vite-dev-id", id);
+    style.textContent = content;
+    if (cspNonce) style.setAttribute("nonce", cspNonce);
+    document.head.appendChild(style);
+  } else if (style.textContent !== content) {
+    style.textContent = content;
+  }
+  sheetsMap.set(id, style);
+}
+export function removeStyle(id) {
+  const style = sheetsMap.get(id);
+  if (style && style.parentNode) style.parentNode.removeChild(style);
+  sheetsMap.delete(id);
+}
+export function createHotContext(ownerPath) {
+  if (!dataMap.has(ownerPath)) dataMap.set(ownerPath, {});
+  return {
+    get data() { return dataMap.get(ownerPath); },
+    accept() {},
+    acceptExports() {},
+    acceptDeps() {},
+    dispose() {},
+    prune() {},
+    decline() {},
+    invalidate() {},
+    on() {},
+    off() {},
+    send() {},
+  };
+}
+export function injectQuery(url, queryToInject) {
+  if (url[0] !== "." && url[0] !== "/") return url;
+  const pathname = url.replace(/[?#].*$/, "");
+  const { search, hash } = new URL(url, "http://vite.dev");
+  return \`\${pathname}?\${queryToInject}\${search ? "&" + search.slice(1) : ""}\${hash || ""}\`;
+}
+export class ErrorOverlay extends (typeof HTMLElement !== "undefined" ? HTMLElement : Object) {}
+`;
+    app.get('/@vite/client', (_req: Request, res: Response) => {
+      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache');
+      res.send(noWsViteClientShim);
     });
     app.use(vite.middlewares);
   } else {
@@ -26299,7 +26669,7 @@ export async function startServer() {
     });
   }
 
-  activeHttpServer = app.listen(PORT, '0.0.0.0', () => {
+  activeHttpServer = httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Youtra Multi Portfolio Bot (youtra-multi-portfolio-bot) running on port ${PORT}`);
   });
 }

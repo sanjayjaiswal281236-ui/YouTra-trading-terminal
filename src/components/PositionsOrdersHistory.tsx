@@ -8,6 +8,7 @@ import {
   PortfolioRiskSummary,
 } from '../types/trading';
 import { useTheme } from '../context/ThemeContext';
+import { formatDubaiTime } from '../utils/dubaiTime';
 import {
   Activity,
   Clock,
@@ -776,7 +777,7 @@ export const PositionsOrdersHistory: React.FC<PositionsOrdersHistoryProps> = ({
                 {lastAuthError ? ` (${lastAuthError})` : ''}
               </span>
               {lastBrokerReconciliationAt && (
-                <span>Reconciled: {new Date(lastBrokerReconciliationAt).toLocaleTimeString()}</span>
+                <span>Reconciled: {formatDubaiTime(lastBrokerReconciliationAt)}</span>
               )}
             </div>
           </div>

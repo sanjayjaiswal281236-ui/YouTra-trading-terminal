@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Download, Play, RefreshCw, ShieldCheck, AlertTriangle } from 'lucide-react';
 import type { SymbolEpic } from '../types/trading';
 import { apiFetch, downloadProtectedApiFile } from '../utils/nativeBridge';
+import { formatDubaiDateTime } from '../utils/dubaiTime';
 
 interface CollectionSymbolSummary {
   epic: SymbolEpic;
@@ -302,8 +303,8 @@ export const PortfolioRiskBacktest: React.FC = () => {
                     : `${report.bestModelRecommendation.recommendedModelId.replace('_', ' ')} · Max $${report.bestModelRecommendation.recommendedRiskUsd} Planned Wave Risk · Daily Limit ${report.bestModelRecommendation.recommendedDailyLossLimitPct}% · Open Cap ${report.bestModelRecommendation.recommendedOpenRiskCapPct}%`}
                 </div>
               </div>
-              <div className="text-xs font-mono text-gray-500 dark:text-slate-400 tabular-nums">
-                Generated {new Date(report.generatedAt).toLocaleString()}
+              <div className="text-xs font-mono text-gray-500 dark:text-[#a1a8b3] tabular-nums">
+                Generated {formatDubaiDateTime(report.generatedAt)}
               </div>
             </div>
             <ul className="space-y-1.5 text-xs text-gray-700 dark:text-slate-300 list-disc list-inside">
