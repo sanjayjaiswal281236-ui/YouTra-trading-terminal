@@ -359,6 +359,43 @@
         "reason": { "type": "string", "maxLength": 512 }
       },
       "required": ["emergencyStop", "globalPaused", "updatedAtMs", "updatedAt"]
+    },
+    "YouTraUsersStateRecord": {
+      "title": "YouTraUsersStateRecord",
+      "description": "Server-only multi-user accounts, scrypt password/PIN hashes, 3-day trial & 30-day subscription state, active session hashes, and subscription settings.",
+      "type": "object",
+      "properties": {
+        "version": { "type": "integer" },
+        "users": { "type": "array" },
+        "sessions": { "type": "array" },
+        "settings": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedByRevision": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["version", "users", "sessions", "settings", "updatedAt"]
+    },
+    "YouTraBrokerAccountRecord": {
+      "title": "YouTraBrokerAccountRecord",
+      "description": "Server-only AES-256-GCM encrypted multi-broker account (Capital.com or Exness) with user ownership and copy-trading configuration.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{2,80}$", "maxLength": 80 },
+        "brokerType": { "type": "string", "enum": ["CAPITAL_COM", "EXNESS"] },
+        "name": { "type": "string", "maxLength": 80 },
+        "role": { "type": "string", "enum": ["ADMIN", "MEMBER"] },
+        "ownerUserId": { "type": "string", "maxLength": 80 },
+        "accountId": { "type": "string", "maxLength": 64 },
+        "currency": { "type": "string", "maxLength": 16 },
+        "discoveryBaseUrl": { "type": "string", "maxLength": 256 },
+        "accessPoint": { "type": "string", "maxLength": 256 },
+        "copyTradingEnabled": { "type": "boolean" },
+        "lotMultiplier": { "type": "number" },
+        "symbols": { "type": "array" },
+        "encryptedCreds": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedByRevision": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["id", "brokerType", "name", "role", "accountId", "currency", "copyTradingEnabled", "lotMultiplier", "updatedAt"]
     }
   },
   "firestore": {
@@ -409,6 +446,18 @@
         "$ref": "#/entities/TerminalSafetyControlState"
       },
       "description": "Server-only deployment authority and durable emergencyStop/globalPaused safety control documents. Client access strictly denied."
+    },
+    "/youtra_users_state/{docId}": {
+      "schema": {
+        "$ref": "#/entities/YouTraUsersStateRecord"
+      },
+      "description": "Server-only persistent users, trial/subscription timers, sessions, and settings. Client access strictly denied."
+    },
+    "/youtra_broker_accounts/{accountId}": {
+      "schema": {
+        "$ref": "#/entities/YouTraBrokerAccountRecord"
+      },
+      "description": "Server-only AES-256-GCM encrypted Capital.com and Exness multi-broker accounts. Client access strictly denied."
     }
   }
 }

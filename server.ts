@@ -5,7 +5,35 @@ import path from 'path';
 import fs from 'fs';
 import crypto from 'crypto';
 import { fileURLToPath } from 'url';
-import { createUserAuthRouter, resolveRequestAppUser } from './server/userAuthStore';
+import {
+  createUserAuthRouter,
+  resolveRequestAppUser,
+  hydrateUserAuthStoreFromFirestore,
+  linkUserToBrokerPortfolio,
+  unlinkBrokerPortfolioFromUsers,
+} from './server/userAuthStore';
+import {
+  verifyAndSyncExnessAccount,
+  getExnessTradingSnapshot,
+  getExnessAvailableInstruments,
+  mapAppEpicToExnessInstrument,
+  openExnessPosition,
+  placeExnessPendingOrder,
+  closeExnessPosition,
+  cancelExnessOrder,
+  clearExnessCachesForAccount,
+  validateExnessAccountId,
+  validateExnessBaseUrl,
+  loadExnessSigningKey,
+  type ExnessCredentials,
+} from './server/exnessClient';
+import {
+  loadBrokerAccountsFromFirestore,
+  saveBrokerAccountToFirestoreAsync,
+  deleteBrokerAccountFromFirestoreAsync,
+  getPersistenceHealth,
+  type SupportedBrokerType,
+} from './server/firestorePersistence';
 import {
   collectHistoricalDataset,
   runCompletePortfolioBacktest,
@@ -974,6 +1002,8 @@ app.use('/api', (req, res, next) => {
       (req.path.startsWith('/bot/') ||
         req.path.startsWith('/members') ||
         req.path.startsWith('/portfolios') ||
+        req.path.startsWith('/brokers/') ||
+        req.path.startsWith('/setup/update-broker') ||
         req.path.startsWith('/instruments/'))
     ) {
       res.status(403).json({
@@ -1837,10 +1867,15 @@ export type AccountRole = 'ADMIN' | 'MEMBER';
 interface LivePortfolio {
   id: string;
   name: string;
+  brokerType?: SupportedBrokerType;
+  ownerUserId?: string | null;
   role?: AccountRole;
   identifier: string;
   password?: string;
   apiKey?: string;
+  exnessSecretKey?: string;
+  exnessDiscoveryUrl?: string;
+  exnessAccessPoint?: string;
   accountId?: string;
   cst?: string;
   securityToken?: string;
@@ -2081,9 +2116,12 @@ function maskIdentifierForClient(identifier?: string): string {
 export interface SafePublicPortfolio {
   id: string;
   name: string;
+  brokerType: SupportedBrokerType;
+  ownerUserId: string | null;
   role: AccountRole;
   accountId: string;
   emailHint: string;
+  exnessDiscoveryUrl?: string;
   currency: string;
   balance: number;
   equity: number;
@@ -2123,12 +2161,21 @@ function sanitizePortfolioForClient(p: LivePortfolio, index = 0): SafePublicPort
       ? Number(p.totalPnl.toFixed(2))
       : Number((realizedPnl + unrealizedPnl).toFixed(2));
   const resolvedRole: AccountRole = p.role === 'ADMIN' || p.role === 'MEMBER' ? p.role : index === 0 ? 'ADMIN' : 'MEMBER';
+  const brokerType: SupportedBrokerType = p.brokerType === 'EXNESS' ? 'EXNESS' : 'CAPITAL_COM';
   return {
     id: p.id,
     name: p.name,
+    brokerType,
+    ownerUserId: p.ownerUserId ?? null,
     role: resolvedRole,
     accountId: p.accountId || '',
-    emailHint: maskIdentifierForClient(p.identifier),
+    emailHint:
+      brokerType === 'EXNESS'
+        ? p.accountId
+          ? `Exness #${p.accountId}`
+          : maskIdentifierForClient(p.identifier)
+        : maskIdentifierForClient(p.identifier),
+    exnessDiscoveryUrl: brokerType === 'EXNESS' ? p.exnessDiscoveryUrl || '' : undefined,
     currency: p.currency || 'USD',
     balance,
     equity,
@@ -2164,6 +2211,206 @@ function sanitizePortfolioForClient(p: LivePortfolio, index = 0): SafePublicPort
 
 function sanitizePortfoliosForClient(list: LivePortfolio[]): SafePublicPortfolio[] {
   return list.map((p, idx) => sanitizePortfolioForClient(p, idx));
+}
+
+function filterPortfoliosForRequest(req: Request, list: LivePortfolio[]): LivePortfolio[] {
+  const appUser = (req as any).appUser || resolveRequestAppUser(req);
+  // Admin or internal operator requests see all connected brokers & accounts
+  if (!appUser || appUser.role === 'admin') {
+    return list;
+  }
+  // Regular users strictly see ONLY their own single connected broker account
+  return list.filter(
+    p =>
+      (p.ownerUserId && p.ownerUserId === appUser.id) ||
+      (appUser.linkedPortfolioId && p.id === appUser.linkedPortfolioId)
+  );
+}
+
+function getExnessCredsForPortfolio(acct: LivePortfolio): ExnessCredentials | null {
+  if (acct.brokerType !== 'EXNESS') return null;
+  if (!acct.accountId || !acct.apiKey || !acct.exnessSecretKey || !acct.exnessDiscoveryUrl) return null;
+  return {
+    accountId: acct.accountId,
+    apiKey: acct.apiKey,
+    secretKey: acct.exnessSecretKey,
+    discoveryBaseUrl: acct.exnessDiscoveryUrl,
+    accessPoint: acct.exnessAccessPoint,
+  };
+}
+
+async function persistBrokerAccountToFirestore(acct: LivePortfolio): Promise<void> {
+  try {
+    const brokerType: SupportedBrokerType = acct.brokerType === 'EXNESS' ? 'EXNESS' : 'CAPITAL_COM';
+    const secretPayload: Record<string, unknown> =
+      brokerType === 'EXNESS'
+        ? {
+            brokerType: 'EXNESS',
+            accountId: acct.accountId || '',
+            apiKey: acct.apiKey || '',
+            exnessSecretKey: acct.exnessSecretKey || '',
+            exnessDiscoveryUrl: acct.exnessDiscoveryUrl || '',
+            exnessAccessPoint: acct.exnessAccessPoint || '',
+          }
+        : {
+            brokerType: 'CAPITAL_COM',
+            identifier: acct.identifier || '',
+            password: acct.password || '',
+            apiKey: acct.apiKey || '',
+            accountId: acct.accountId || '',
+          };
+
+    // Never persist plaintext broker secrets to Firestore; encrypt with AES-256-GCM Secret Manager key
+    const encRes = await securityStore.encryptJsonPayload(secretPayload);
+    if (!encRes.ok) {
+      return;
+    }
+
+    saveBrokerAccountToFirestoreAsync({
+      id: acct.id,
+      brokerType,
+      name: acct.name,
+      role: acct.role === 'ADMIN' ? 'ADMIN' : 'MEMBER',
+      ownerUserId: acct.ownerUserId ?? null,
+      accountId: acct.accountId || '',
+      currency: acct.currency || 'USD',
+      discoveryBaseUrl: brokerType === 'EXNESS' ? acct.exnessDiscoveryUrl || '' : undefined,
+      accessPoint: brokerType === 'EXNESS' ? acct.exnessAccessPoint || '' : undefined,
+      copyTradingEnabled: acct.copyTradingEnabled !== false,
+      lotMultiplier: Number(acct.lotMultiplier) > 0 ? Number(acct.lotMultiplier) : 1,
+      symbols: Array.isArray(acct.symbols) ? acct.symbols : getActiveEpics(),
+      encryptedCreds: encRes.envelope,
+      updatedAt: new Date().toISOString(),
+      updatedByRevision: process.env.K_REVISION || 'node-server',
+    });
+  } catch {
+    // Non-blocking background persistence; never disrupt live execution
+  }
+}
+
+async function hydrateBrokerAccountsFromFirestore(): Promise<number> {
+  const docs = await loadBrokerAccountsFromFirestore();
+  if (!docs || docs.length === 0) return 0;
+
+  let hydratedCount = 0;
+  for (const doc of docs) {
+    if (!doc?.id || !doc.encryptedCreds) continue;
+    const dec = await securityStore.decryptJsonPayload<Record<string, any>>(doc.encryptedCreds);
+    if (!dec.ok || !dec.payload) continue;
+
+    const existing = portfolios.find(p => p.id === doc.id);
+    if (existing) {
+      // Never disturb already-loaded primary Capital.com credentials in portfolios[0]
+      if (existing.brokerType === 'EXNESS' || doc.brokerType === 'EXNESS') {
+        existing.brokerType = 'EXNESS';
+        existing.ownerUserId = doc.ownerUserId ?? existing.ownerUserId ?? null;
+        existing.accountId = String(dec.payload.accountId || doc.accountId || existing.accountId || '');
+        existing.apiKey = String(dec.payload.apiKey || existing.apiKey || '');
+        existing.exnessSecretKey = String(dec.payload.exnessSecretKey || existing.exnessSecretKey || '');
+        existing.exnessDiscoveryUrl = String(dec.payload.exnessDiscoveryUrl || doc.discoveryBaseUrl || '');
+        existing.exnessAccessPoint = String(dec.payload.exnessAccessPoint || doc.accessPoint || '');
+        existing.copyTradingEnabled = doc.copyTradingEnabled !== false;
+        existing.lotMultiplier = Number(doc.lotMultiplier) > 0 ? Number(doc.lotMultiplier) : 1;
+        hydratedCount += 1;
+      }
+      continue;
+    }
+
+    if (doc.brokerType === 'EXNESS') {
+      const exPortfolio: LivePortfolio = {
+        id: doc.id,
+        name: doc.name || `Exness #${doc.accountId}`,
+        brokerType: 'EXNESS',
+        ownerUserId: doc.ownerUserId ?? null,
+        role: doc.role === 'ADMIN' && portfolios.length === 0 ? 'ADMIN' : 'MEMBER',
+        identifier: `exness:${doc.accountId}`,
+        accountId: String(dec.payload.accountId || doc.accountId || ''),
+        apiKey: String(dec.payload.apiKey || ''),
+        exnessSecretKey: String(dec.payload.exnessSecretKey || ''),
+        exnessDiscoveryUrl: String(dec.payload.exnessDiscoveryUrl || doc.discoveryBaseUrl || ''),
+        exnessAccessPoint: String(dec.payload.exnessAccessPoint || doc.accessPoint || ''),
+        currency: doc.currency || 'USD',
+        balance: 0,
+        equity: 0,
+        availableMargin: 0,
+        marginUsed: 0,
+        dayStartEquity: 0,
+        realizedPnl: 0,
+        unrealizedPnl: 0,
+        totalPnl: 0,
+        openPositionsCount: 0,
+        workingOrdersCount: 0,
+        copyTradingEnabled: doc.copyTradingEnabled !== false,
+        lotMultiplier: Number(doc.lotMultiplier) > 0 ? Number(doc.lotMultiplier) : 1,
+        hedgingMode: true,
+        connected: false,
+        riskMode: 'percent_capital',
+        riskPercent: 1.0,
+        maxMarginAllocationUsd: getConfiguredMaxMarginAllocationUsd(),
+        leverage: 100,
+        symbols: Array.isArray(doc.symbols) && doc.symbols.length > 0 ? doc.symbols : getActiveEpics(),
+        circuitBreaker: false,
+        connectedAt: doc.updatedAt || new Date().toISOString(),
+        lastSyncAt: null,
+        lastError: null,
+      };
+      portfolios.push(exPortfolio);
+      hydratedCount += 1;
+    } else if (dec.payload.identifier && dec.payload.password && dec.payload.apiKey) {
+      // Avoid duplicating primary Capital.com account already loaded in portfolios[0]
+      const dupCap = portfolios.some(
+        p =>
+          (p.brokerType || 'CAPITAL_COM') === 'CAPITAL_COM' &&
+          p.identifier.toLowerCase() === String(dec.payload.identifier).toLowerCase() &&
+          (!doc.accountId || !p.accountId || p.accountId === doc.accountId)
+      );
+      if (dupCap) continue;
+      portfolios.push({
+        id: doc.id,
+        name: doc.name || 'Capital.com Account',
+        brokerType: 'CAPITAL_COM',
+        ownerUserId: doc.ownerUserId ?? null,
+        role: portfolios.length === 0 ? 'ADMIN' : 'MEMBER',
+        identifier: String(dec.payload.identifier),
+        password: String(dec.payload.password),
+        apiKey: String(dec.payload.apiKey),
+        accountId: String(dec.payload.accountId || doc.accountId || ''),
+        cst: '',
+        securityToken: '',
+        currency: doc.currency || 'USD',
+        balance: 0,
+        equity: 0,
+        availableMargin: 0,
+        marginUsed: 0,
+        dayStartEquity: 0,
+        realizedPnl: 0,
+        unrealizedPnl: 0,
+        totalPnl: 0,
+        openPositionsCount: 0,
+        workingOrdersCount: 0,
+        copyTradingEnabled: doc.copyTradingEnabled !== false,
+        lotMultiplier: Number(doc.lotMultiplier) > 0 ? Number(doc.lotMultiplier) : 1,
+        hedgingMode: true,
+        connected: false,
+        riskMode: 'percent_capital',
+        riskPercent: 1.0,
+        maxMarginAllocationUsd: getConfiguredMaxMarginAllocationUsd(),
+        leverage: 20,
+        symbols: Array.isArray(doc.symbols) && doc.symbols.length > 0 ? doc.symbols : getActiveEpics(),
+        circuitBreaker: false,
+        connectedAt: doc.updatedAt || new Date().toISOString(),
+        lastSyncAt: null,
+        lastError: null,
+      });
+      hydratedCount += 1;
+    }
+  }
+
+  if (hydratedCount > 0) {
+    console.log(`[BrokerPersistence] Hydrated ${hydratedCount} encrypted multi-broker account(s) from Firestore.`);
+    void syncSecondaryMemberAccounts(true).catch(() => {});
+  }
+  return hydratedCount;
 }
 
 function computeMembersSummary(list: LivePortfolio[]) {
@@ -6134,6 +6381,39 @@ async function syncSingleMemberAccount(acct: LivePortfolio): Promise<{ ok: boole
     return { ok: true };
   }
 
+  if (acct.brokerType === 'EXNESS') {
+    const creds = getExnessCredsForPortfolio(acct);
+    if (!creds) {
+      acct.connected = false;
+      acct.lastError = 'Exness credentials are not active in server memory.';
+      return { ok: false, error: acct.lastError };
+    }
+    const exSync = await verifyAndSyncExnessAccount(creds);
+    if (!exSync.ok) {
+      acct.connected = false;
+      acct.lastError = exSync.error;
+      return { ok: false, error: exSync.error };
+    }
+    acct.exnessAccessPoint = exSync.accessPoint;
+    acct.currency = exSync.snapshot.currency || exSync.details.currency || 'USD';
+    acct.leverage = exSync.details.leverage || acct.leverage || 100;
+    acct.balance = exSync.snapshot.balance;
+    acct.equity = exSync.snapshot.equity;
+    acct.availableMargin = exSync.snapshot.freeMargin;
+    acct.marginUsed = exSync.snapshot.usedMargin;
+    if (!acct.dayStartEquity && acct.equity > 0) acct.dayStartEquity = acct.equity;
+    acct.unrealizedPnl = exSync.snapshot.unrealizedPnl;
+    const totalPnlVal = Number((acct.equity - acct.balance).toFixed(2));
+    acct.realizedPnl = Number((totalPnlVal - acct.unrealizedPnl).toFixed(2));
+    acct.totalPnl = totalPnlVal;
+    acct.openPositionsCount = exSync.snapshot.positions.length;
+    acct.workingOrdersCount = exSync.snapshot.orders.length;
+    acct.connected = true;
+    acct.lastError = null;
+    acct.lastSyncAt = new Date().toISOString();
+    return { ok: true };
+  }
+
   const sess = await ensureMemberCapitalSession(acct, false);
   if (!sess.ok) {
     return { ok: false, error: sess.error };
@@ -6275,6 +6555,48 @@ async function mirrorLimitOrderToSecondaryAccounts(
           return;
         }
 
+        if (member.brokerType === 'EXNESS') {
+          const exCreds = getExnessCredsForPortfolio(member);
+          if (!exCreds) {
+            addLog('WARN', member.name, params.epic, '[EXNESS MIRROR SKIPPED] Exness credentials unavailable.');
+            return;
+          }
+          const mapped = await mapAppEpicToExnessInstrument(exCreds, params.epic);
+          if (!mapped.supported) {
+            addLog('INFO', member.name, params.epic, `[EXNESS MIRROR SKIPPED] ${mapped.reason}`);
+            return;
+          }
+          const exRes = await placeExnessPendingOrder(exCreds, {
+            instrument: mapped.instrument,
+            type: 'limit',
+            side: params.direction === 'BUY' ? 'buy' : 'sell',
+            volume: scaledSize,
+            price: params.level,
+            stopLossPrice: params.sl,
+            takeProfitPrice: params.tp,
+          });
+          if (!exRes.ok) {
+            member.lastError = exRes.error || exRes.errorCode || 'Exness limit order failed';
+            addLog('WARN', member.name, params.epic, `[EXNESS MIRROR REJECTED] LIMIT ${params.direction} ${scaledSize} ${mapped.instrument} @ ${params.level}: ${member.lastError}`);
+            return;
+          }
+          const mirroredId = exRes.orderId || exRes.operationId || `exn-${Date.now()}`;
+          memberDealMap[primaryDealId] = memberDealMap[primaryDealId] || [];
+          memberDealMap[primaryDealId].push({
+            portfolioId: member.id,
+            portfolioName: member.name,
+            dealId: mirroredId,
+            dealReference: exRes.clientRequestId,
+            epic: params.epic,
+            brokerEpic: mapped.instrument,
+            type: 'WORKING',
+            createdAt: new Date().toISOString(),
+          });
+          member.lastError = null;
+          addLog('SUCCESS', member.name, params.epic, `[EXNESS MIRROR] Placed LIMIT ${params.direction} ${scaledSize} ${mapped.instrument} @ ${params.level} (orderId=${mirroredId}).`);
+          return;
+        }
+
         const sess = await ensureMemberCapitalSession(member, false);
         if (!sess.ok) {
           addLog('WARN', member.name, params.epic, `[MULTI-ACCOUNT MIRROR SKIPPED] Session unavailable: ${sess.error}`);
@@ -6399,6 +6721,46 @@ async function mirrorMarketOrderToSecondaryAccounts(
           return;
         }
 
+        if (member.brokerType === 'EXNESS') {
+          const exCreds = getExnessCredsForPortfolio(member);
+          if (!exCreds) {
+            addLog('WARN', member.name, params.epic, '[EXNESS MIRROR SKIPPED] Exness credentials unavailable.');
+            return;
+          }
+          const mapped = await mapAppEpicToExnessInstrument(exCreds, params.epic);
+          if (!mapped.supported) {
+            addLog('INFO', member.name, params.epic, `[EXNESS MIRROR SKIPPED] ${mapped.reason}`);
+            return;
+          }
+          const exRes = await openExnessPosition(exCreds, {
+            instrument: mapped.instrument,
+            side: params.direction === 'BUY' ? 'buy' : 'sell',
+            volume: scaledSize,
+            stopLossPrice: params.sl,
+            takeProfitPrice: params.tp,
+          });
+          if (!exRes.ok) {
+            member.lastError = exRes.error || exRes.errorCode || 'Exness market order failed';
+            addLog('WARN', member.name, params.epic, `[EXNESS MIRROR REJECTED] MARKET ${params.direction} ${scaledSize} ${mapped.instrument}: ${member.lastError}`);
+            return;
+          }
+          const mirroredId = exRes.positionId || exRes.operationId || `exn-${Date.now()}`;
+          memberDealMap[primaryDealId] = memberDealMap[primaryDealId] || [];
+          memberDealMap[primaryDealId].push({
+            portfolioId: member.id,
+            portfolioName: member.name,
+            dealId: mirroredId,
+            dealReference: exRes.clientRequestId,
+            epic: params.epic,
+            brokerEpic: mapped.instrument,
+            type: 'POSITION',
+            createdAt: new Date().toISOString(),
+          });
+          member.lastError = null;
+          addLog('SUCCESS', member.name, params.epic, `[EXNESS MIRROR] Placed MARKET ${params.direction} ${scaledSize} ${mapped.instrument} (positionId=${mirroredId}).`);
+          return;
+        }
+
         const sess = await ensureMemberCapitalSession(member, false);
         if (!sess.ok) {
           addLog('WARN', member.name, params.epic, `[MULTI-ACCOUNT MIRROR SKIPPED] Session unavailable: ${sess.error}`);
@@ -6489,6 +6851,16 @@ async function mirrorCancelWorkingOrderToSecondaryAccounts(primaryDealId: string
           });
           return;
         }
+        if (member.brokerType === 'EXNESS') {
+          const exCreds = getExnessCredsForPortfolio(member);
+          if (!exCreds) return;
+          const cancelRes = await cancelExnessOrder(exCreds, { orderId: entry.dealId });
+          if (!cancelRes.ok && cancelRes.statusCode === 404) {
+            await closeExnessPosition(exCreds, { positionId: entry.dealId });
+          }
+          addLog('INFO', member.name, epic, `[EXNESS MIRROR] Cancelled mirrored order ${entry.dealId}.`);
+          return;
+        }
         const sess = await ensureMemberCapitalSession(member, false);
         if (!sess.ok) return;
         const delWo = await memberCapitalRequest(member, `/workingorders/${encodeURIComponent(entry.dealId)}`, {
@@ -6525,6 +6897,16 @@ async function mirrorClosePositionToSecondaryAccounts(primaryDealId: string, epi
             epic,
             dealId: entry.dealId,
           });
+          return;
+        }
+        if (member.brokerType === 'EXNESS') {
+          const exCreds = getExnessCredsForPortfolio(member);
+          if (!exCreds) return;
+          const closeRes = await closeExnessPosition(exCreds, { positionId: entry.dealId });
+          if (!closeRes.ok && closeRes.statusCode === 404) {
+            await cancelExnessOrder(exCreds, { orderId: entry.dealId });
+          }
+          addLog('INFO', member.name, epic, `[EXNESS MIRROR] Closed mirrored position ${entry.dealId}.`);
           return;
         }
         const sess = await ensureMemberCapitalSession(member, false);
@@ -19016,7 +19398,7 @@ app.get('/api/bot/status', (req: Request, res: Response) => {
       manualExecutionService: manualCapitalExecutionService.getStatus(),
       activeTab: activeTabState,
       selectedEpic: selectedEpicState,
-      portfolios: sanitizePortfoliosForClient(portfolios),
+      portfolios: sanitizePortfoliosForClient(filterPortfoliosForRequest(req, portfolios)),
       symbols: symbolsState,
       positions,
       manualExternalPositions,
@@ -19226,77 +19608,117 @@ app.get('/api/markets/search', async (req: Request, res: Response) => {
     });
   }
 
-  const acct = portfolios[0];
-  if (!acct || !acct.apiKey || !acct.identifier || !acct.password) {
+  const visiblePortfolios = filterPortfoliosForRequest(req, portfolios);
+  const requestedBrokerFilter = String(req.query.broker || '').trim().toUpperCase();
+  const capAcct =
+    requestedBrokerFilter === 'EXNESS'
+      ? null
+      : visiblePortfolios.find(p => (p.brokerType || 'CAPITAL_COM') === 'CAPITAL_COM' && p.apiKey && p.identifier && p.password) ||
+        (requestedBrokerFilter !== 'EXNESS' && portfolios[0]?.apiKey && portfolios[0]?.identifier && portfolios[0]?.password ? portfolios[0] : null);
+  const exnessAcct =
+    requestedBrokerFilter === 'CAPITAL_COM'
+      ? null
+      : visiblePortfolios.find(p => p.brokerType === 'EXNESS' && p.apiKey && p.exnessSecretKey && p.exnessDiscoveryUrl) || null;
+
+  if (!capAcct && !exnessAcct) {
     return res.json({
       ok: false,
       brokerDisconnected: true,
-      error: 'Capital.com LIVE credentials are not active on this preview instance. Connect Capital.com LIVE to search real broker markets.',
+      error: 'No live broker credentials are active. Connect Capital.com or Exness on the Broker page to search scripts.',
       markets: [],
     });
   }
 
   try {
-    const sessionOk = await readOnlyCapitalMarketDataService.ensureReadOnlySession(acct, false);
-    if (!sessionOk || !acct.cst || !acct.securityToken) {
-      return res.status(503).json({
-        ok: false,
-        brokerDisconnected: true,
-        error: 'Unable to authenticate with Capital.com LIVE right now. Please try again in a moment.',
-        markets: [],
-      });
+    const combinedMarkets: any[] = [];
+
+    if (capAcct) {
+      const sessionOk = await readOnlyCapitalMarketDataService.ensureReadOnlySession(capAcct, false);
+      if (sessionOk && capAcct.cst && capAcct.securityToken) {
+        const searchRes = await readOnlyCapitalFetch(
+          capAcct,
+          `/markets?searchTerm=${encodeURIComponent(rawQuery)}`,
+          { method: 'GET' }
+        );
+        if (searchRes.ok && searchRes.data) {
+          const rawList = Array.isArray(searchRes.data.markets) ? searchRes.data.markets : [];
+          for (const m of rawList) {
+            if (typeof m?.epic !== 'string' || !CUSTOM_EPIC_REGEX.test(m.epic.trim().toUpperCase())) continue;
+            const brokerEpic = String(m.epic).trim().toUpperCase();
+            const existingAppEpic = REVERSE_BROKER_EPIC_MAP[brokerEpic] || (symbolsState[brokerEpic] ? brokerEpic : null);
+            combinedMarkets.push({
+              broker: 'CAPITAL_COM',
+              brokerEpic,
+              name: String(m.instrumentName || brokerEpic).trim(),
+              instrumentType: String(m.instrumentType || 'OTHER'),
+              category: mapCapitalInstrumentTypeToCategory(m.instrumentType),
+              currency: String(m.currency || 'USD'),
+              bid: Number.isFinite(Number(m.bid)) ? Number(m.bid) : null,
+              offer: Number.isFinite(Number(m.offer)) ? Number(m.offer) : null,
+              percentageChange: Number.isFinite(Number(m.percentageChange)) ? Number(m.percentageChange) : null,
+              marketStatus: String(m.marketStatus || 'UNKNOWN'),
+              alreadyAdded: Boolean(existingAppEpic && symbolsState[existingAppEpic]),
+              existingAppEpic: existingAppEpic && symbolsState[existingAppEpic] ? existingAppEpic : null,
+              isCore: Boolean(existingAppEpic && isCoreEpic(existingAppEpic)),
+            });
+            if (combinedMarkets.length >= 25) break;
+          }
+        }
+      }
     }
 
-    const searchRes = await readOnlyCapitalFetch(
-      acct,
-      `/markets?searchTerm=${encodeURIComponent(rawQuery)}`,
-      { method: 'GET' }
-    );
-    if (!searchRes.ok || !searchRes.data) {
-      return res.status(searchRes.status === 429 ? 429 : 502).json({
-        ok: false,
-        error:
-          searchRes.status === 429
-            ? 'Capital.com rate limit reached. Wait a few seconds and search again.'
-            : searchRes.error || 'Capital.com market search failed.',
-        markets: [],
-      });
+    if (exnessAcct) {
+      const exCreds = getExnessCredsForPortfolio(exnessAcct);
+      if (exCreds) {
+        const exInstRes = await getExnessAvailableInstruments(exCreds);
+        if (exInstRes.ok) {
+          const qUpper = rawQuery.toUpperCase();
+          const matchedEx = exInstRes.instruments
+            .filter(sym => sym.toUpperCase().includes(qUpper))
+            .slice(0, 20);
+          for (const inst of matchedEx) {
+            const cleanUpper = inst.toUpperCase();
+            const stripped = cleanUpper.replace(/[MCRZ]$/, '');
+            const existingAppEpic = symbolsState[cleanUpper]
+              ? cleanUpper
+              : symbolsState[stripped]
+                ? stripped
+                : null;
+            combinedMarkets.push({
+              broker: 'EXNESS',
+              brokerEpic: inst,
+              name: `${inst} · Exness #${exnessAcct.accountId}`,
+              instrumentType: 'EXNESS_CFD',
+              category: cleanUpper.startsWith('XAU') || cleanUpper.startsWith('XAG') || cleanUpper.includes('OIL')
+                ? 'Commodities'
+                : cleanUpper.startsWith('BTC') || cleanUpper.startsWith('ETH')
+                  ? 'Crypto'
+                  : 'Forex',
+              currency: exnessAcct.currency || 'USD',
+              bid: null,
+              offer: null,
+              percentageChange: null,
+              marketStatus: 'TRADEABLE',
+              alreadyAdded: Boolean(existingAppEpic && symbolsState[existingAppEpic]),
+              existingAppEpic,
+              isCore: Boolean(existingAppEpic && isCoreEpic(existingAppEpic)),
+            });
+          }
+        }
+      }
     }
-
-    const rawList = Array.isArray(searchRes.data.markets) ? searchRes.data.markets : [];
-    const mapped = rawList
-      .filter((m: any) => typeof m?.epic === 'string' && CUSTOM_EPIC_REGEX.test(m.epic.trim().toUpperCase()))
-      .slice(0, 30)
-      .map((m: any) => {
-        const brokerEpic = String(m.epic).trim().toUpperCase();
-        const existingAppEpic = REVERSE_BROKER_EPIC_MAP[brokerEpic] || (symbolsState[brokerEpic] ? brokerEpic : null);
-        return {
-          brokerEpic,
-          name: String(m.instrumentName || brokerEpic).trim(),
-          instrumentType: String(m.instrumentType || 'OTHER'),
-          category: mapCapitalInstrumentTypeToCategory(m.instrumentType),
-          currency: String(m.currency || 'USD'),
-          bid: Number.isFinite(Number(m.bid)) ? Number(m.bid) : null,
-          offer: Number.isFinite(Number(m.offer)) ? Number(m.offer) : null,
-          percentageChange: Number.isFinite(Number(m.percentageChange)) ? Number(m.percentageChange) : null,
-          marketStatus: String(m.marketStatus || 'UNKNOWN'),
-          alreadyAdded: Boolean(existingAppEpic && symbolsState[existingAppEpic]),
-          existingAppEpic: existingAppEpic && symbolsState[existingAppEpic] ? existingAppEpic : null,
-          isCore: Boolean(existingAppEpic && isCoreEpic(existingAppEpic)),
-        };
-      });
 
     return res.json({
       ok: true,
       query: rawQuery,
       activeCount: getActiveEpics().length,
       maxInstruments: MAX_TOTAL_INSTRUMENTS,
-      markets: mapped,
+      markets: combinedMarkets.slice(0, 35),
     });
   } catch (err: any) {
     return res.status(502).json({
       ok: false,
-      error: err?.message || 'Unexpected error searching Capital.com markets.',
+      error: err?.message || 'Unexpected error searching broker markets.',
       markets: [],
     });
   }
@@ -22229,53 +22651,91 @@ function removePortfolioById(id: string): { removed: LivePortfolio | null } {
     securityStore.clearEphemeralPreviewBrokerCreds();
   }
 
+  if (removed.brokerType === 'EXNESS' && removed.accountId) {
+    clearExnessCachesForAccount(removed.accountId);
+  }
+  deleteBrokerAccountFromFirestoreAsync(id);
+  unlinkBrokerPortfolioFromUsers(id);
+
   savePersistentState();
   addLog(
     'INFO',
     removed.name,
-    'CAPITAL-API',
-    `Disconnected and removed account "${removed.name}" from YouTra (existing Capital.com positions were left untouched).`
+    removed.brokerType === 'EXNESS' ? 'EXNESS-API' : 'CAPITAL-API',
+    `Disconnected and removed account "${removed.name}" from YouTra (existing broker positions were left untouched).`
   );
   return { removed };
 }
 
 app.delete('/api/bot/portfolios/:id', (req: Request, res: Response) => {
   const id = String(req.params.id || '').trim();
+  const appUser = (req as any).appUser || resolveRequestAppUser(req);
+  const existing = portfolios.find(p => p.id === id);
+  if (!existing) {
+    return res.status(404).json({
+      success: false,
+      error: 'Account not found.',
+      portfolios: sanitizePortfoliosForClient(filterPortfoliosForRequest(req, portfolios)),
+    });
+  }
+  if (appUser && appUser.role !== 'admin' && existing.ownerUserId !== appUser.id && appUser.linkedPortfolioId !== existing.id) {
+    return res.status(403).json({
+      success: false,
+      error: 'You can only disconnect your own connected broker account.',
+    });
+  }
   const { removed } = removePortfolioById(id);
   if (!removed) {
     return res.status(404).json({
       success: false,
       error: 'Account not found.',
-      portfolios: sanitizePortfoliosForClient(portfolios),
+      portfolios: sanitizePortfoliosForClient(filterPortfoliosForRequest(req, portfolios)),
     });
   }
+  const visible = filterPortfoliosForRequest(req, portfolios);
   res.json({
     success: true,
     removedId: id,
-    portfolios: sanitizePortfoliosForClient(portfolios),
-    summary: computeMembersSummary(portfolios),
+    portfolios: sanitizePortfoliosForClient(visible),
+    summary: computeMembersSummary(visible),
   });
 });
 
 // ============================================================================
-// CONNECTED MEMBERS (ADMIN MULTI-ACCOUNT MANAGEMENT) API
+// CONNECTED MEMBERS (ADMIN MULTI-ACCOUNT MANAGEMENT) & MULTI-BROKER API
 // ============================================================================
-app.get('/api/members', (_req: Request, res: Response) => {
+app.get('/api/members', (req: Request, res: Response) => {
+  const visible = filterPortfoliosForRequest(req, portfolios);
   res.json({
     success: true,
-    members: sanitizePortfoliosForClient(portfolios),
-    summary: computeMembersSummary(portfolios),
+    members: sanitizePortfoliosForClient(visible),
+    summary: computeMembersSummary(visible),
   });
 });
 
 app.post('/api/members', async (req: Request, res: Response) => {
+  const appUser = (req as any).appUser || resolveRequestAppUser(req);
+  const isRegularUser = Boolean(appUser && appUser.role !== 'admin');
+  if (isRegularUser) {
+    const owned = portfolios.filter(
+      p => p.ownerUserId === appUser.id || (appUser.linkedPortfolioId && p.id === appUser.linkedPortfolioId)
+    );
+    if (owned.length >= 1) {
+      return res.status(409).json({
+        success: false,
+        code: 'ONE_BROKER_PER_USER_LIMIT',
+        message: 'Standard user accounts support 1 connected broker account at a time. Disconnect your existing broker first to switch.',
+      });
+    }
+  }
+
   const name = String(req.body?.name || '').trim().slice(0, 80);
   const identifier = String(req.body?.identifier || '').trim();
   const password = String(req.body?.password || '');
   const apiKey = String(req.body?.apiKey || '').trim();
   const accountId = String(req.body?.accountId || '').trim();
   const requestedRole: AccountRole =
-    req.body?.role === 'ADMIN' || portfolios.length === 0 ? 'ADMIN' : 'MEMBER';
+    !isRegularUser && (req.body?.role === 'ADMIN' || portfolios.length === 0) ? 'ADMIN' : 'MEMBER';
   const copyTradingEnabled = req.body?.copyTradingEnabled !== false;
   const rawMult = Number(req.body?.lotMultiplier ?? 1);
   const lotMultiplier =
@@ -22298,6 +22758,8 @@ app.post('/api/members', async (req: Request, res: Response) => {
   const newPortfolio: LivePortfolio = {
     id: `${requestedRole === 'ADMIN' ? 'admin' : 'member'}-${crypto.randomBytes(4).toString('hex')}`,
     name,
+    brokerType: 'CAPITAL_COM',
+    ownerUserId: appUser?.id || null,
     role: requestedRole,
     identifier,
     password,
@@ -22393,6 +22855,11 @@ app.post('/api/members', async (req: Request, res: Response) => {
     }
   }
 
+  if (appUser && appUser.role !== 'admin') {
+    linkUserToBrokerPortfolio(appUser.id, newPortfolio.id, 'Capital.com LIVE');
+  }
+  void persistBrokerAccountToFirestore(newPortfolio);
+
   savePersistentState();
   addLog(
     'SUCCESS',
@@ -22401,13 +22868,14 @@ app.post('/api/members', async (req: Request, res: Response) => {
     `Connected ${newPortfolio.role} Capital.com LIVE account (${newPortfolio.currency} Balance: $${newPortfolio.balance.toFixed(2)}, Equity: $${newPortfolio.equity.toFixed(2)}, Copy: ${newPortfolio.copyTradingEnabled ? 'ON' : 'OFF'}, Multiplier: ${newPortfolio.lotMultiplier}x).`
   );
 
+  const visibleAfterAdd = filterPortfoliosForRequest(req, portfolios);
   return res.status(201).json({
     success: true,
     message: `${newPortfolio.name} connected to Capital.com LIVE successfully.`,
     member: sanitizePortfolioForClient(newPortfolio, portfolios.indexOf(newPortfolio)),
     accounts: verifiedAccounts,
-    members: sanitizePortfoliosForClient(portfolios),
-    summary: computeMembersSummary(portfolios),
+    members: sanitizePortfoliosForClient(visibleAfterAdd),
+    summary: computeMembersSummary(visibleAfterAdd),
   });
 });
 
@@ -22418,6 +22886,16 @@ app.patch('/api/members/:id', async (req: Request, res: Response) => {
     return res.status(404).json({ success: false, message: 'Member account not found.' });
   }
   const member = portfolios[idx];
+
+  const appUserPatch = (req as any).appUser || resolveRequestAppUser(req);
+  if (
+    appUserPatch &&
+    appUserPatch.role !== 'admin' &&
+    member.ownerUserId !== appUserPatch.id &&
+    appUserPatch.linkedPortfolioId !== member.id
+  ) {
+    return res.status(403).json({ success: false, message: 'You can only modify your own broker account.' });
+  }
 
   if (typeof req.body?.name === 'string' && req.body.name.trim()) {
     member.name = req.body.name.trim().slice(0, 80);
@@ -22436,7 +22914,7 @@ app.patch('/api/members/:id', async (req: Request, res: Response) => {
     const valid = req.body.symbols.filter((s: unknown): s is SymbolEpic => typeof s === 'string' && Boolean(symbolsState[s]));
     if (valid.length > 0) member.symbols = valid;
   }
-  if (req.body?.role === 'ADMIN' && idx > 0) {
+  if (req.body?.role === 'ADMIN' && idx > 0 && (!appUserPatch || appUserPatch.role === 'admin') && member.brokerType !== 'EXNESS') {
     portfolios.forEach(p => {
       p.role = 'MEMBER';
     });
@@ -22445,16 +22923,29 @@ app.patch('/api/members/:id', async (req: Request, res: Response) => {
     portfolios.unshift(member);
   }
 
+  void persistBrokerAccountToFirestore(member);
   savePersistentState();
+  const visiblePatch = filterPortfoliosForRequest(req, portfolios);
   return res.json({
     success: true,
     member: sanitizePortfolioForClient(member, portfolios.indexOf(member)),
-    members: sanitizePortfoliosForClient(portfolios),
-    summary: computeMembersSummary(portfolios),
+    members: sanitizePortfoliosForClient(visiblePatch),
+    summary: computeMembersSummary(visiblePatch),
   });
 });
 
-app.post('/api/members/sync-all', async (_req: Request, res: Response) => {
+app.post('/api/members/sync-all', async (req: Request, res: Response) => {
+  const appUserSync = (req as any).appUser || resolveRequestAppUser(req);
+  if (appUserSync && appUserSync.role !== 'admin') {
+    const owned = filterPortfoliosForRequest(req, portfolios);
+    await Promise.allSettled(owned.map(acct => syncSingleMemberAccount(acct)));
+    savePersistentState();
+    return res.json({
+      success: true,
+      members: sanitizePortfoliosForClient(owned),
+      summary: computeMembersSummary(owned),
+    });
+  }
   if (portfolios[0]) {
     if (secondaryMemberTransportForTest) {
       await syncSingleMemberAccount(portfolios[0]).catch(() => {});
@@ -22480,34 +22971,375 @@ app.post('/api/members/:id/sync', async (req: Request, res: Response) => {
     return res.status(404).json({ success: false, message: 'Member account not found.' });
   }
   const member = portfolios[idx];
+  const appUserSyncOne = (req as any).appUser || resolveRequestAppUser(req);
+  if (
+    appUserSyncOne &&
+    appUserSyncOne.role !== 'admin' &&
+    member.ownerUserId !== appUserSyncOne.id &&
+    appUserSyncOne.linkedPortfolioId !== member.id
+  ) {
+    return res.status(403).json({ success: false, message: 'You can only sync your own broker account.' });
+  }
   const syncRes =
-    idx === 0 && !secondaryMemberTransportForTest && isTradingWorkerEnabled()
+    idx === 0 && member.brokerType !== 'EXNESS' && !secondaryMemberTransportForTest && isTradingWorkerEnabled()
       ? (await syncCapitalBrokerState())
         ? { ok: true }
         : await syncSingleMemberAccount(member)
       : await syncSingleMemberAccount(member);
   savePersistentState();
+  const visibleSyncOne = filterPortfoliosForRequest(req, portfolios);
   return res.json({
     success: syncRes.ok,
     message: syncRes.ok ? `Synced ${member.name} successfully.` : syncRes.error || 'Sync failed',
     member: sanitizePortfolioForClient(member, idx),
-    members: sanitizePortfoliosForClient(portfolios),
-    summary: computeMembersSummary(portfolios),
+    members: sanitizePortfoliosForClient(visibleSyncOne),
+    summary: computeMembersSummary(visibleSyncOne),
   });
 });
 
 app.delete('/api/members/:id', (req: Request, res: Response) => {
   const id = String(req.params.id || '').trim();
+  const appUserDel = (req as any).appUser || resolveRequestAppUser(req);
+  const existing = portfolios.find(p => p.id === id);
+  if (!existing) {
+    return res.status(404).json({ success: false, message: 'Member account not found.' });
+  }
+  if (
+    appUserDel &&
+    appUserDel.role !== 'admin' &&
+    existing.ownerUserId !== appUserDel.id &&
+    appUserDel.linkedPortfolioId !== existing.id
+  ) {
+    return res.status(403).json({ success: false, message: 'You can only disconnect your own broker account.' });
+  }
   const { removed } = removePortfolioById(id);
   if (!removed) {
     return res.status(404).json({ success: false, message: 'Member account not found.' });
   }
+  const visibleDel = filterPortfoliosForRequest(req, portfolios);
   return res.json({
     success: true,
     removedId: id,
-    message: `Removed ${removed.name}. Existing positions on Capital.com were not modified.`,
-    members: sanitizePortfoliosForClient(portfolios),
-    summary: computeMembersSummary(portfolios),
+    message: `Removed ${removed.name}. Existing positions on ${removed.brokerType === 'EXNESS' ? 'Exness' : 'Capital.com'} were not modified.`,
+    members: sanitizePortfoliosForClient(visibleDel),
+    summary: computeMembersSummary(visibleDel),
+  });
+});
+
+// ============================================================================
+// EXNESS NATIVE TRADER API ROUTES (LIVE MULTI-BROKER EXECUTION)
+// ============================================================================
+app.post('/api/brokers/exness/connect', async (req: Request, res: Response) => {
+  const appUser = (req as any).appUser || resolveRequestAppUser(req);
+  if (!appUser) {
+    return res.status(401).json({ success: false, message: 'Sign in to YouTra Pro before connecting a broker.' });
+  }
+  const isRegularUser = appUser.role !== 'admin';
+
+  const rawName = String(req.body?.name || '').trim().slice(0, 80);
+  const rawAccountId = String(req.body?.accountId || '').trim();
+  const apiKey = String(req.body?.apiKey || '').trim();
+  const secretKey = String(req.body?.secretKey || '').trim();
+  const rawDiscoveryUrl = String(req.body?.discoveryBaseUrl || '').trim();
+  const copyTradingEnabled = req.body?.copyTradingEnabled !== false;
+  const rawMult = Number(req.body?.lotMultiplier ?? 1);
+  const lotMultiplier =
+    Number.isFinite(rawMult) && rawMult >= 0.05 && rawMult <= 20 ? Number(rawMult.toFixed(2)) : 1;
+
+  let accountId: string;
+  let discoveryBaseUrl: string;
+  try {
+    accountId = validateExnessAccountId(rawAccountId);
+    discoveryBaseUrl = validateExnessBaseUrl(rawDiscoveryUrl);
+    if (!apiKey || apiKey.length < 6) {
+      throw new Error('Please enter your Exness API Key.');
+    }
+    loadExnessSigningKey(secretKey);
+  } catch (err: any) {
+    return res.status(400).json({
+      success: false,
+      message: err?.message || 'Invalid Exness credentials.',
+    });
+  }
+
+  // Regular user rule: 1 broker account per login (Capital.com OR Exness). Admin can add multiple brokers & accounts.
+  if (isRegularUser) {
+    const owned = portfolios.filter(
+      p => p.ownerUserId === appUser.id || (appUser.linkedPortfolioId && p.id === appUser.linkedPortfolioId)
+    );
+    const conflictOtherBroker = owned.find(p => p.brokerType !== 'EXNESS' || p.accountId !== accountId);
+    if (conflictOtherBroker) {
+      return res.status(409).json({
+        success: false,
+        code: 'ONE_BROKER_PER_USER_LIMIT',
+        message: `Your account already has ${conflictOtherBroker.brokerType === 'EXNESS' ? 'Exness' : 'Capital.com'} (${conflictOtherBroker.name}) connected. Disconnect it first to connect a different broker account.`,
+      });
+    }
+  }
+
+  const verifyRes = await verifyAndSyncExnessAccount({
+    accountId,
+    apiKey,
+    secretKey,
+    discoveryBaseUrl,
+  });
+  if (!verifyRes.ok) {
+    return res.status(verifyRes.status === 401 || verifyRes.status === 403 ? verifyRes.status : 400).json({
+      success: false,
+      code: verifyRes.errorCode || 'EXNESS_AUTH_FAILED',
+      message: verifyRes.error,
+    });
+  }
+
+  const label = rawName || `Exness #${accountId}`;
+  const existingEx = portfolios.find(
+    p =>
+      p.brokerType === 'EXNESS' &&
+      p.accountId === accountId &&
+      (!isRegularUser || p.ownerUserId === appUser.id || appUser.linkedPortfolioId === p.id)
+  );
+
+  const nowIso = new Date().toISOString();
+  let targetPortfolio: LivePortfolio;
+
+  if (existingEx) {
+    existingEx.name = label;
+    existingEx.apiKey = apiKey;
+    existingEx.exnessSecretKey = secretKey;
+    existingEx.exnessDiscoveryUrl = discoveryBaseUrl;
+    existingEx.exnessAccessPoint = verifyRes.accessPoint;
+    existingEx.copyTradingEnabled = copyTradingEnabled;
+    existingEx.lotMultiplier = lotMultiplier;
+    existingEx.currency = verifyRes.snapshot.currency || verifyRes.details.currency || 'USD';
+    existingEx.leverage = verifyRes.details.leverage || 100;
+    existingEx.balance = verifyRes.snapshot.balance;
+    existingEx.equity = verifyRes.snapshot.equity;
+    existingEx.availableMargin = verifyRes.snapshot.freeMargin;
+    existingEx.marginUsed = verifyRes.snapshot.usedMargin;
+    existingEx.unrealizedPnl = verifyRes.snapshot.unrealizedPnl;
+    existingEx.totalPnl = Number((existingEx.equity - existingEx.balance).toFixed(2));
+    existingEx.realizedPnl = Number((existingEx.totalPnl - existingEx.unrealizedPnl).toFixed(2));
+    existingEx.openPositionsCount = verifyRes.snapshot.positions.length;
+    existingEx.workingOrdersCount = verifyRes.snapshot.orders.length;
+    existingEx.connected = true;
+    existingEx.lastError = null;
+    existingEx.lastSyncAt = nowIso;
+    targetPortfolio = existingEx;
+  } else {
+    targetPortfolio = {
+      id: `exness-${crypto.randomBytes(4).toString('hex')}`,
+      name: label,
+      brokerType: 'EXNESS',
+      ownerUserId: appUser?.id || null,
+      role: 'MEMBER',
+      identifier: `exness:${accountId}`,
+      accountId,
+      apiKey,
+      exnessSecretKey: secretKey,
+      exnessDiscoveryUrl: discoveryBaseUrl,
+      exnessAccessPoint: verifyRes.accessPoint,
+      currency: verifyRes.snapshot.currency || verifyRes.details.currency || 'USD',
+      balance: verifyRes.snapshot.balance,
+      equity: verifyRes.snapshot.equity,
+      availableMargin: verifyRes.snapshot.freeMargin,
+      marginUsed: verifyRes.snapshot.usedMargin,
+      dayStartEquity: verifyRes.snapshot.equity || verifyRes.snapshot.balance,
+      realizedPnl: 0,
+      unrealizedPnl: verifyRes.snapshot.unrealizedPnl,
+      totalPnl: Number((verifyRes.snapshot.equity - verifyRes.snapshot.balance).toFixed(2)),
+      openPositionsCount: verifyRes.snapshot.positions.length,
+      workingOrdersCount: verifyRes.snapshot.orders.length,
+      copyTradingEnabled,
+      lotMultiplier,
+      hedgingMode: true,
+      connected: true,
+      riskMode: 'percent_capital',
+      riskPercent: 1.0,
+      maxMarginAllocationUsd: getConfiguredMaxMarginAllocationUsd(),
+      leverage: verifyRes.details.leverage || 100,
+      symbols: getActiveEpics(),
+      circuitBreaker: false,
+      connectedAt: nowIso,
+      lastSyncAt: nowIso,
+      lastError: null,
+    };
+    portfolios.push(targetPortfolio);
+  }
+
+  if (appUser && appUser.role !== 'admin') {
+    linkUserToBrokerPortfolio(appUser.id, targetPortfolio.id, 'Exness LIVE');
+  }
+  void persistBrokerAccountToFirestore(targetPortfolio);
+  savePersistentState();
+
+  addLog(
+    'SUCCESS',
+    targetPortfolio.name,
+    'EXNESS-API',
+    `Connected Exness LIVE #${accountId} (${targetPortfolio.currency} Balance: ${targetPortfolio.balance.toFixed(2)}, Equity: ${targetPortfolio.equity.toFixed(2)}, Instruments: ${verifyRes.instrumentsCount}, Auto-Mirror: ${copyTradingEnabled ? 'ON' : 'OFF'}).`
+  );
+
+  const visible = filterPortfoliosForRequest(req, portfolios);
+  return res.status(existingEx ? 200 : 201).json({
+    success: true,
+    message: `Exness LIVE account #${accountId} verified and connected (${verifyRes.instrumentsCount} instruments available).`,
+    member: sanitizePortfolioForClient(targetPortfolio, portfolios.indexOf(targetPortfolio)),
+    members: sanitizePortfoliosForClient(visible),
+    summary: computeMembersSummary(visible),
+    snapshot: {
+      balance: verifyRes.snapshot.balance,
+      equity: verifyRes.snapshot.equity,
+      freeMargin: verifyRes.snapshot.freeMargin,
+      positionsCount: verifyRes.snapshot.positions.length,
+      ordersCount: verifyRes.snapshot.orders.length,
+      instrumentsCount: verifyRes.instrumentsCount,
+      tradeMode: verifyRes.details.tradeMode,
+      accountStatus: verifyRes.details.accountStatus,
+    },
+  });
+});
+
+app.get('/api/brokers/exness/:id/state', async (req: Request, res: Response) => {
+  const id = String(req.params.id || '').trim();
+  const appUser = (req as any).appUser || resolveRequestAppUser(req);
+  if (!appUser) {
+    return res.status(401).json({ success: false, message: 'Authentication required.' });
+  }
+  const acct = portfolios.find(p => p.id === id && p.brokerType === 'EXNESS');
+  if (!acct) {
+    return res.status(404).json({ success: false, message: 'Exness account not found.' });
+  }
+  if (appUser.role !== 'admin' && acct.ownerUserId !== appUser.id && appUser.linkedPortfolioId !== acct.id) {
+    return res.status(403).json({ success: false, message: 'Access denied to this broker account.' });
+  }
+  const creds = getExnessCredsForPortfolio(acct);
+  if (!creds) {
+    return res.status(400).json({ success: false, message: 'Exness credentials are not loaded.' });
+  }
+  const [snapRes, instRes] = await Promise.all([
+    getExnessTradingSnapshot(creds),
+    getExnessAvailableInstruments(creds),
+  ]);
+  if (!snapRes.ok) {
+    return res.status(snapRes.status || 502).json({ success: false, message: snapRes.error });
+  }
+  return res.json({
+    success: true,
+    account: sanitizePortfolioForClient(acct, portfolios.indexOf(acct)),
+    snapshot: snapRes.snapshot,
+    instruments: instRes.ok ? instRes.instruments : [],
+  });
+});
+
+app.post('/api/brokers/exness/:id/order', async (req: Request, res: Response) => {
+  const id = String(req.params.id || '').trim();
+  const appUser = (req as any).appUser || resolveRequestAppUser(req);
+  if (!appUser) {
+    return res.status(401).json({ success: false, message: 'Authentication required.' });
+  }
+  const acct = portfolios.find(p => p.id === id && p.brokerType === 'EXNESS');
+  if (!acct) {
+    return res.status(404).json({ success: false, message: 'Exness account not found.' });
+  }
+  if (appUser.role !== 'admin' && acct.ownerUserId !== appUser.id && appUser.linkedPortfolioId !== acct.id) {
+    return res.status(403).json({ success: false, message: 'Access denied to this broker account.' });
+  }
+  const creds = getExnessCredsForPortfolio(acct);
+  if (!creds) {
+    return res.status(400).json({ success: false, message: 'Exness credentials are not loaded.' });
+  }
+
+  const instrument = String(req.body?.instrument || '').trim();
+  const side = String(req.body?.side || '').toLowerCase() === 'sell' ? 'sell' : 'buy';
+  const orderType = String(req.body?.orderType || 'market').toLowerCase();
+  const volume = Number(req.body?.volume);
+  const price = req.body?.price != null ? Number(req.body.price) : undefined;
+  const stopLossPrice = req.body?.stopLossPrice != null ? Number(req.body.stopLossPrice) : null;
+  const takeProfitPrice = req.body?.takeProfitPrice != null ? Number(req.body.takeProfitPrice) : null;
+
+  if (!instrument || !Number.isFinite(volume) || volume <= 0) {
+    return res.status(400).json({ success: false, message: 'Valid instrument and positive volume are required.' });
+  }
+
+  const result =
+    orderType === 'limit' || orderType === 'stop'
+      ? await placeExnessPendingOrder(creds, {
+          instrument,
+          type: orderType,
+          side,
+          volume,
+          price: Number(price || 0),
+          stopLossPrice,
+          takeProfitPrice,
+        })
+      : await openExnessPosition(creds, {
+          instrument,
+          side,
+          volume,
+          stopLossPrice,
+          takeProfitPrice,
+        });
+
+  if (!result.ok) {
+    return res.status(result.statusCode || 422).json({
+      success: false,
+      code: result.errorCode,
+      message: result.error || 'Exness order rejected.',
+    });
+  }
+
+  await syncSingleMemberAccount(acct).catch(() => {});
+  return res.json({
+    success: true,
+    result,
+    account: sanitizePortfolioForClient(acct, portfolios.indexOf(acct)),
+  });
+});
+
+app.delete('/api/brokers/exness/:id/positions/:positionId', async (req: Request, res: Response) => {
+  const id = String(req.params.id || '').trim();
+  const positionId = String(req.params.positionId || '').trim();
+  const appUser = (req as any).appUser || resolveRequestAppUser(req);
+  if (!appUser) {
+    return res.status(401).json({ success: false, message: 'Authentication required.' });
+  }
+  const acct = portfolios.find(p => p.id === id && p.brokerType === 'EXNESS');
+  if (!acct) {
+    return res.status(404).json({ success: false, message: 'Exness account not found.' });
+  }
+  if (appUser.role !== 'admin' && acct.ownerUserId !== appUser.id && appUser.linkedPortfolioId !== acct.id) {
+    return res.status(403).json({ success: false, message: 'Access denied to this broker account.' });
+  }
+  const creds = getExnessCredsForPortfolio(acct);
+  if (!creds) {
+    return res.status(400).json({ success: false, message: 'Exness credentials are not loaded.' });
+  }
+
+  const result = await closeExnessPosition(creds, { positionId });
+  if (!result.ok) {
+    return res.status(result.statusCode || 422).json({
+      success: false,
+      code: result.errorCode,
+      message: result.error || 'Could not close Exness position.',
+    });
+  }
+
+  await syncSingleMemberAccount(acct).catch(() => {});
+  return res.json({
+    success: true,
+    result,
+    account: sanitizePortfolioForClient(acct, portfolios.indexOf(acct)),
+  });
+});
+
+app.get('/api/system/persistence', (req: Request, res: Response) => {
+  const appUser = (req as any).appUser || resolveRequestAppUser(req);
+  if (!appUser || appUser.role !== 'admin') {
+    return res.status(403).json({ ok: false, message: 'Admin access required.' });
+  }
+  return res.json({
+    ok: true,
+    persistence: getPersistenceHealth(),
   });
 });
 
@@ -22961,6 +23793,7 @@ app.post('/api/setup/complete', async (req: Request, res: Response) => {
 });
 
 app.post('/api/setup/update-broker', async (req: Request, res: Response) => {
+  const appUser = (req as any).appUser || resolveRequestAppUser(req);
   const identifier = String(req.body?.identifier || '').trim();
   const password = String(req.body?.password || '');
   const apiKey = String(req.body?.apiKey || '').trim();
@@ -22970,6 +23803,88 @@ app.post('/api/setup/update-broker', async (req: Request, res: Response) => {
     return res.status(400).json({
       success: false,
       message: 'Please enter your Capital.com email/login ID, password, and API key.',
+    });
+  }
+
+  // Regular users connect/update ONLY their own isolated 1-broker Capital.com slot (never overwrite Admin's portfolios[0])
+  if (appUser && appUser.role !== 'admin') {
+    const owned = portfolios.filter(
+      p => p.ownerUserId === appUser.id || (appUser.linkedPortfolioId && p.id === appUser.linkedPortfolioId)
+    );
+    const conflictExness = owned.find(p => p.brokerType === 'EXNESS');
+    if (conflictExness) {
+      return res.status(409).json({
+        success: false,
+        code: 'ONE_BROKER_PER_USER_LIMIT',
+        message: 'Your account already has an Exness broker connected. Disconnect Exness first before connecting Capital.com.',
+      });
+    }
+
+    const existingOwnCap = owned.find(p => (p.brokerType || 'CAPITAL_COM') === 'CAPITAL_COM');
+    const targetCap: LivePortfolio = existingOwnCap || {
+      id: `member-${crypto.randomBytes(4).toString('hex')}`,
+      name: appUser.fullName || 'Capital.com Account',
+      brokerType: 'CAPITAL_COM',
+      ownerUserId: appUser.id,
+      role: 'MEMBER',
+      identifier,
+      password,
+      apiKey,
+      accountId: preferredAccountId,
+      cst: '',
+      securityToken: '',
+      currency: 'USD',
+      balance: 0,
+      equity: 0,
+      availableMargin: 0,
+      marginUsed: 0,
+      dayStartEquity: 0,
+      realizedPnl: 0,
+      unrealizedPnl: 0,
+      totalPnl: 0,
+      openPositionsCount: 0,
+      workingOrdersCount: 0,
+      copyTradingEnabled: true,
+      lotMultiplier: 1,
+      hedgingMode: true,
+      connected: false,
+      riskMode: 'percent_capital',
+      riskPercent: 1.0,
+      maxMarginAllocationUsd: getConfiguredMaxMarginAllocationUsd(),
+      leverage: 20,
+      symbols: getActiveEpics(),
+      circuitBreaker: false,
+      connectedAt: new Date().toISOString(),
+      lastSyncAt: null,
+      lastError: null,
+    };
+
+    targetCap.identifier = identifier;
+    targetCap.password = password;
+    targetCap.apiKey = apiKey;
+    if (preferredAccountId) targetCap.accountId = preferredAccountId;
+
+    const sess = await ensureMemberCapitalSession(targetCap, true);
+    if (!sess.ok) {
+      return res.status(401).json({ success: false, message: sess.error || 'Capital.com login failed.' });
+    }
+    await syncSingleMemberAccount(targetCap).catch(() => {});
+    if (!existingOwnCap) {
+      portfolios.push(targetCap);
+    }
+    linkUserToBrokerPortfolio(appUser.id, targetCap.id, 'Capital.com LIVE');
+    void persistBrokerAccountToFirestore(targetCap);
+    savePersistentState();
+
+    return res.json({
+      success: true,
+      currentAccountId: targetCap.accountId,
+      accountName: targetCap.name,
+      accounts: sess.accounts || [],
+      equity: targetCap.equity,
+      availableMargin: targetCap.availableMargin,
+      currency: targetCap.currency,
+      message: 'Capital.com LIVE account verified and linked to your profile.',
     });
   }
 
@@ -23004,11 +23919,15 @@ app.post('/api/setup/update-broker', async (req: Request, res: Response) => {
     }
     await syncReadOnlyCapitalMarketData().catch(() => {});
 
+    if (portfolios[0]) {
+      portfolios[0].brokerType = 'CAPITAL_COM';
+      void persistBrokerAccountToFirestore(portfolios[0]);
+    }
     addLog(
       'SUCCESS',
       portfolios[0]?.name || 'Capital.com',
       'CAPITAL-API',
-      `Capital.com LIVE account (${authRes.currentAccountId}) connected directly in standalone server memory (zero Firestore dependency).`
+      `Capital.com LIVE account (${authRes.currentAccountId}) connected directly in standalone server memory.`
     );
 
     return res.json({
@@ -26586,6 +27505,10 @@ export async function startServer() {
     // Hydrate encrypted broker credentials and Renko checkpoints from Firestore vault on server boot
     await hydrateBrokerCredsFromVault();
   }
+
+  // RAM-first non-blocking Firestore hydration for multi-user auth & encrypted multi-broker accounts (0ms impact on live trading)
+  await hydrateUserAuthStoreFromFirestore().catch(() => {});
+  await hydrateBrokerAccountsFromFirestore().catch(() => {});
 
   // Always initialize read-only Renko chart history from cached candles on startup
   // without starting the worker, acquiring a lease, or evaluating orders.

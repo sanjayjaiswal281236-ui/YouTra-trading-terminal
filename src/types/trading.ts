@@ -66,6 +66,9 @@ export type AccountRole = 'ADMIN' | 'MEMBER';
 export interface PortfolioAccount {
   id: string;
   name: string;
+  brokerType?: 'CAPITAL_COM' | 'EXNESS';
+  ownerUserId?: string | null;
+  exnessDiscoveryUrl?: string;
   role?: AccountRole;
   accountId?: string;
   emailHint?: string;

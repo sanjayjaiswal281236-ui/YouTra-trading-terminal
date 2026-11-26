@@ -8,6 +8,10 @@ import {
   App as FirebaseAdminApp,
 } from 'firebase-admin/app';
 import { getAuth as getFirebaseAdminAuth } from 'firebase-admin/auth';
+import {
+  loadUsersStateFromFirestore,
+  scheduleUsersStateFirestoreWrite,
+} from './firestorePersistence';
 
 export type AppUserRole = 'admin' | 'user';
 export type StoredUserStatus = 'trial' | 'active' | 'deactivated';
@@ -75,6 +79,8 @@ export interface PublicAppUser {
 export interface BrokerSnapshotForUser {
   id: string;
   name: string;
+  brokerType?: 'CAPITAL_COM' | 'EXNESS';
+  ownerUserId?: string | null;
   role?: string;
   accountRole?: string;
   connected: boolean;
@@ -225,23 +231,26 @@ function isValidPin(pin: string): boolean {
   return /^\d{4,6}$/.test(pin);
 }
 
-function persistStore(): void {
+function persistStore(skipFirestoreWrite = false): void {
+  const now = Date.now();
+  // Prune expired sessions on save
+  sessionsList = sessionsList.filter(s => s.expiresAtMs > now);
+  const payload: PersistedUserStoreState = {
+    version: 1,
+    users: usersList,
+    sessions: sessionsList,
+    settings: subscriptionSettings,
+    updatedAt: new Date().toISOString(),
+  };
   try {
-    const now = Date.now();
-    // Prune expired sessions on save
-    sessionsList = sessionsList.filter(s => s.expiresAtMs > now);
-    const payload: PersistedUserStoreState = {
-      version: 1,
-      users: usersList,
-      sessions: sessionsList,
-      settings: subscriptionSettings,
-      updatedAt: new Date().toISOString(),
-    };
     const tmpFile = `${USERS_STATE_FILE}.${process.pid}.tmp`;
     fs.writeFileSync(tmpFile, JSON.stringify(payload, null, 2), { encoding: 'utf8', mode: 0o600 });
     fs.renameSync(tmpFile, USERS_STATE_FILE);
   } catch (err) {
-    console.error('[UserAuthStore] Failed to persist user state:', err);
+    console.error('[UserAuthStore] Failed to persist user state to local file:', err);
+  }
+  if (!skipFirestoreWrite) {
+    scheduleUsersStateFirestoreWrite(payload as unknown as Record<string, any>);
   }
 }
 
@@ -303,6 +312,89 @@ export function loadUserAuthStore(): void {
     console.warn('[UserAuthStore] Could not read existing youtra_users_state.json, initializing fresh:', err);
   }
   ensureAdminSeeded();
+}
+
+export async function hydrateUserAuthStoreFromFirestore(): Promise<{ hydrated: boolean; userCount: number }> {
+  loadUserAuthStore();
+  const remote = await loadUsersStateFromFirestore<Partial<PersistedUserStoreState>>();
+  if (!remote) {
+    return { hydrated: false, userCount: usersList.length };
+  }
+
+  const now = Date.now();
+  if (Array.isArray(remote.users) && remote.users.length > 0) {
+    // Merge remote users with any local records (preferring remote as authoritative across container deploys)
+    const byEmail = new Map<string, AppUserRecord>();
+    for (const u of usersList) {
+      if (u?.email) byEmail.set(u.email.toLowerCase(), u);
+    }
+    for (const ru of remote.users) {
+      if (!ru?.email) continue;
+      const key = ru.email.toLowerCase();
+      const local = byEmail.get(key);
+      if (!local) {
+        byEmail.set(key, ru);
+      } else {
+        // Keep whichever record has the newer login or configured passwordHash
+        const localTs = Math.max(local.lastLoginAtMs || 0, local.createdAtMs || 0);
+        const remoteTs = Math.max(ru.lastLoginAtMs || 0, ru.createdAtMs || 0);
+        const preferred = remoteTs >= localTs || (!local.passwordHash && ru.passwordHash) ? ru : local;
+        byEmail.set(key, {
+          ...preferred,
+          passwordHash: preferred.passwordHash || local.passwordHash || ru.passwordHash || null,
+          pinHash: preferred.pinHash || local.pinHash || ru.pinHash || null,
+        });
+      }
+    }
+    usersList = Array.from(byEmail.values());
+  }
+
+  if (Array.isArray(remote.sessions) && remote.sessions.length > 0) {
+    const byHash = new Map<string, UserSessionRecord>();
+    for (const s of [...sessionsList, ...remote.sessions]) {
+      if (s && s.tokenHash && typeof s.expiresAtMs === 'number' && s.expiresAtMs > now) {
+        byHash.set(s.tokenHash, s);
+      }
+    }
+    sessionsList = Array.from(byHash.values());
+  }
+
+  if (remote.settings && typeof remote.settings === 'object') {
+    subscriptionSettings = {
+      ...DEFAULT_SETTINGS,
+      ...remote.settings,
+      monthlyFeeUsd: Number(remote.settings.monthlyFeeUsd) > 0 ? Number(remote.settings.monthlyFeeUsd) : DEFAULT_SETTINGS.monthlyFeeUsd,
+      trialDays: Number(remote.settings.trialDays) > 0 ? Number(remote.settings.trialDays) : DEFAULT_SETTINGS.trialDays,
+      subscriptionDays: Number(remote.settings.subscriptionDays) > 0 ? Number(remote.settings.subscriptionDays) : DEFAULT_SETTINGS.subscriptionDays,
+    };
+  }
+
+  ensureAdminSeeded();
+  persistStore(true);
+  console.log(`[UserAuthStore] Hydrated ${usersList.length} user(s) & ${sessionsList.length} active session(s) from Firestore.`);
+  return { hydrated: true, userCount: usersList.length };
+}
+
+export function linkUserToBrokerPortfolio(userId: string, portfolioId: string | null, brokerName: string | null): void {
+  loadUserAuthStore();
+  const user = usersList.find(u => u.id === userId);
+  if (!user) return;
+  user.linkedPortfolioId = portfolioId;
+  user.brokerName = brokerName;
+  persistStore();
+}
+
+export function unlinkBrokerPortfolioFromUsers(portfolioId: string): void {
+  loadUserAuthStore();
+  let changed = false;
+  for (const user of usersList) {
+    if (user.linkedPortfolioId === portfolioId) {
+      user.linkedPortfolioId = null;
+      user.brokerName = null;
+      changed = true;
+    }
+  }
+  if (changed) persistStore();
 }
 
 export function computeEffectiveStatus(user: AppUserRecord, now = Date.now()): {
@@ -936,10 +1028,15 @@ export function createUserAuthRouter(deps: {
       }
 
       const connected = Boolean(matched?.connected);
+      const matchedBrokerLabel = matched
+        ? matched.brokerType === 'EXNESS'
+          ? 'Exness LIVE'
+          : 'Capital.com LIVE'
+        : u.brokerName || 'Not Connected';
       return {
         ...pub,
         brokerConnected: connected,
-        brokerLabel: matched ? 'Capital.com LIVE' : u.brokerName || 'Not Connected',
+        brokerLabel: matchedBrokerLabel,
         brokerAccountName: matched?.name || matched?.accountName || null,
         availableBalance: Number((matched?.availableMargin ?? matched?.balance ?? 0).toFixed(2)),
         equity: Number((matched?.equity ?? 0).toFixed(2)),
@@ -1031,8 +1128,15 @@ export function createUserAuthRouter(deps: {
 
     if (action === 'link_broker') {
       const portfolioId = req.body?.portfolioId ? String(req.body.portfolioId).trim() : null;
+      const targetPort = portfolioId ? deps.getPortfolios().find(p => p.id === portfolioId) : null;
       user.linkedPortfolioId = portfolioId || null;
-      user.brokerName = portfolioId ? 'Capital.com LIVE' : null;
+      user.brokerName = targetPort
+        ? targetPort.brokerType === 'EXNESS'
+          ? 'Exness LIVE'
+          : 'Capital.com LIVE'
+        : portfolioId
+          ? 'Capital.com LIVE'
+          : null;
       persistStore();
       return res.json({ success: true, user: toPublicAppUser(user, now) });
     }

@@ -508,6 +508,7 @@ function TerminalWorkspace({
         {activeTab === 'broker' && (
           <PortfolioManager
             portfolios={portfolios}
+            isAdmin={isAdmin}
             setupStatus={setupStatus}
             onRefreshStatus={onRefreshSetup}
             onSavePortfolio={handleSavePortfolio}

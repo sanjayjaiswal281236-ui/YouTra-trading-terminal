@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { PortfolioAccount, SymbolEpic } from '../types/trading';
 import {
   CheckCircle2,
@@ -13,6 +13,7 @@ import {
   X,
   Building2,
   ArrowLeft,
+  ShieldCheck,
 } from 'lucide-react';
 import { apiFetch } from '../utils/nativeBridge';
 import { formatDubaiDateTime } from '../utils/dubaiTime';
@@ -20,6 +21,7 @@ import { SetupStatusPayload } from './SetupAndStatusWizard';
 
 interface PortfolioManagerProps {
   portfolios: PortfolioAccount[];
+  isAdmin?: boolean;
   setupStatus?: SetupStatusPayload | null;
   onRefreshStatus?: () => Promise<void> | void;
   onSavePortfolio: (acct: Partial<PortfolioAccount>) => Promise<void>;
@@ -27,7 +29,7 @@ interface PortfolioManagerProps {
   onRefresh: () => void;
 }
 
-type BrokerKey = 'capital' | 'mt5' | 'ibkr' | 'exness' | 'pepperstone';
+type BrokerKey = 'capital' | 'exness' | 'mt5' | 'ibkr' | 'pepperstone';
 
 interface BrokerOption {
   id: BrokerKey;
@@ -44,6 +46,12 @@ const BROKER_OPTIONS: BrokerOption[] = [
     tagline: 'Isolated per-user connection · AES-256-GCM encrypted vault',
   },
   {
+    id: 'exness',
+    label: 'Exness',
+    liveSupported: true,
+    tagline: 'Official Exness Trader API · Ed25519 signed & AES-256-GCM encrypted',
+  },
+  {
     id: 'mt5',
     label: 'MetaTrader 5 (MT5)',
     liveSupported: false,
@@ -54,12 +62,6 @@ const BROKER_OPTIONS: BrokerOption[] = [
     label: 'Interactive Brokers',
     liveSupported: false,
     tagline: 'Institutional API gateway · Planned integration',
-  },
-  {
-    id: 'exness',
-    label: 'Exness',
-    liveSupported: false,
-    tagline: 'CFD & FX execution adapter · Planned integration',
   },
   {
     id: 'pepperstone',
@@ -90,12 +92,15 @@ function fmtAmount(n: number): string {
 
 export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
   portfolios,
+  isAdmin = false,
   setupStatus = null,
   onRefreshStatus,
   onDeletePortfolio,
   onRefresh,
 }) => {
   const [selectedBroker, setSelectedBroker] = useState<BrokerKey>('capital');
+  const userPickedBrokerRef = useRef(false);
+
   const [syncing, setSyncing] = useState(false);
   const [showCredsForm, setShowCredsForm] = useState(false);
   const [confirmPurge, setConfirmPurge] = useState(false);
@@ -107,7 +112,7 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
   const [discoveredAccounts, setDiscoveredAccounts] = useState<CapitalSubAccount[]>([]);
   const [activeSubAccountId, setActiveSubAccountId] = useState<string | null>(null);
 
-  // Update Credentials form state
+  // Capital.com Update Credentials form state
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [apiKey, setApiKey] = useState('');
@@ -116,7 +121,7 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
   const [showApiKey, setShowApiKey] = useState(false);
   const [savingCreds, setSavingCreds] = useState(false);
 
-  // Optional Add Additional Multi-Portfolio Member Account modal
+  // Optional Add Additional Capital.com Multi-Portfolio Member Account form (Admin)
   const [showAddMember, setShowAddMember] = useState(false);
   const [memberName, setMemberName] = useState('');
   const [memberIdentifier, setMemberIdentifier] = useState('');
@@ -126,38 +131,94 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
   const [memberLotMultiplier, setMemberLotMultiplier] = useState(1);
   const [addingMember, setAddingMember] = useState(false);
 
+  // Exness Trader API state
+  const [showExnessForm, setShowExnessForm] = useState(false);
+  const [exnessLabel, setExnessLabel] = useState('');
+  const [exnessAccountId, setExnessAccountId] = useState('');
+  const [exnessApiKey, setExnessApiKey] = useState('');
+  const [exnessSecretKey, setExnessSecretKey] = useState('');
+  const [exnessDiscoveryUrl, setExnessDiscoveryUrl] = useState('');
+  const [exnessLotMultiplier, setExnessLotMultiplier] = useState(1);
+  const [exnessAutoMirror, setExnessAutoMirror] = useState(true);
+  const [showExnessApiKey, setShowExnessApiKey] = useState(false);
+  const [showExnessSecret, setShowExnessSecret] = useState(false);
+  const [savingExness, setSavingExness] = useState(false);
+  const [busyExnessId, setBusyExnessId] = useState<string | null>(null);
+  const [confirmRemoveExnessId, setConfirmRemoveExnessId] = useState<string | null>(null);
+
+  const capitalPortfolios = useMemo(
+    () => portfolios.filter(p => p.brokerType !== 'EXNESS'),
+    [portfolios]
+  );
+
+  const exnessPortfolios = useMemo(
+    () => portfolios.filter(p => p.brokerType === 'EXNESS'),
+    [portfolios]
+  );
+
+  // Auto-select Exness on initial load if a user only has an Exness account connected
+  useEffect(() => {
+    if (userPickedBrokerRef.current) return;
+    if (capitalPortfolios.length === 0 && exnessPortfolios.length > 0) {
+      setSelectedBroker('exness');
+    }
+  }, [capitalPortfolios.length, exnessPortfolios.length]);
+
   const brokerMeta = useMemo(
     () => BROKER_OPTIONS.find(b => b.id === selectedBroker) || BROKER_OPTIONS[0],
     [selectedBroker]
   );
 
-  const primaryPortfolio = useMemo(() => {
-    return portfolios.find(p => p.role === 'ADMIN') || portfolios[0] || null;
-  }, [portfolios]);
+  const primaryCapitalPortfolio = useMemo(() => {
+    return capitalPortfolios.find(p => p.role === 'ADMIN') || capitalPortfolios[0] || null;
+  }, [capitalPortfolios]);
 
-  const isConnected = Boolean(primaryPortfolio?.connected || setupStatus?.brokerConnected);
-  const displayCurrency = primaryPortfolio?.currency || 'USD';
-  const displayBalance = Number(primaryPortfolio?.balance ?? primaryPortfolio?.equity ?? 0);
-  const displayAvail = Number(primaryPortfolio?.availableMargin ?? 0);
-  const maskedAccount = primaryPortfolio?.emailHint || primaryPortfolio?.name || 'Not configured';
+  const primaryExnessPortfolio = useMemo(() => {
+    return exnessPortfolios[0] || null;
+  }, [exnessPortfolios]);
+
+  const isCapitalConnected = Boolean(
+    primaryCapitalPortfolio?.connected || (isAdmin && setupStatus?.brokerConnected && capitalPortfolios.length > 0)
+  );
+  const isExnessConnected = exnessPortfolios.some(p => p.connected);
+
+  // Regular user policy: 1 connected broker account per login
+  const regularUserHasCapital = !isAdmin && capitalPortfolios.length > 0;
+  const regularUserHasExness = !isAdmin && exnessPortfolios.length > 0;
+  const canAddMultipleAccounts = isAdmin;
+
+  const displayCurrency = primaryCapitalPortfolio?.currency || 'USD';
+  const displayBalance = Number(primaryCapitalPortfolio?.balance ?? primaryCapitalPortfolio?.equity ?? 0);
+  const displayAvail = Number(primaryCapitalPortfolio?.availableMargin ?? 0);
+  const maskedAccount = primaryCapitalPortfolio?.emailHint || primaryCapitalPortfolio?.name || 'Not configured';
   const verifiedTimestamp =
-    primaryPortfolio?.lastSyncAt ||
-    setupStatus?.lastSuccessfulBrokerConnectionAt ||
-    primaryPortfolio?.connectedAt ||
+    primaryCapitalPortfolio?.lastSyncAt ||
+    (isCapitalConnected ? setupStatus?.lastSuccessfulBrokerConnectionAt : null) ||
+    primaryCapitalPortfolio?.connectedAt ||
     null;
+
+  const exnessTotalBalance = useMemo(
+    () => exnessPortfolios.reduce((s, p) => s + Number(p.balance ?? p.equity ?? 0), 0),
+    [exnessPortfolios]
+  );
+  const exnessTotalAvail = useMemo(
+    () => exnessPortfolios.reduce((s, p) => s + Number(p.availableMargin ?? 0), 0),
+    [exnessPortfolios]
+  );
+  const exnessDisplayCurrency = primaryExnessPortfolio?.currency || 'USD';
 
   // Build unified account list for the "Select Capital.com Account" card
   const accountRows = useMemo<CapitalSubAccount[]>(() => {
     if (discoveredAccounts.length > 0) {
-      const currentId = activeSubAccountId || primaryPortfolio?.accountId || '';
+      const currentId = activeSubAccountId || primaryCapitalPortfolio?.accountId || '';
       return discoveredAccounts.map(acc => ({
         ...acc,
         active: Boolean(currentId ? acc.accountId === currentId : acc.active),
       }));
     }
 
-    if (portfolios.length > 0) {
-      return portfolios.map((p, idx) => ({
+    if (capitalPortfolios.length > 0) {
+      return capitalPortfolios.map((p, idx) => ({
         accountId: p.accountId || p.id,
         accountName: idx === 0 && p.role === 'ADMIN' ? 'Account' : p.name,
         accountType: 'CFD',
@@ -169,7 +230,7 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
     }
 
     return [];
-  }, [discoveredAccounts, portfolios, activeSubAccountId, primaryPortfolio]);
+  }, [discoveredAccounts, capitalPortfolios, activeSubAccountId, primaryCapitalPortfolio]);
 
   const handleRefreshAll = async () => {
     setSyncing(true);
@@ -240,14 +301,14 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
   };
 
   const handleDisconnectAndPurge = async () => {
-    if (!primaryPortfolio) {
+    if (!primaryCapitalPortfolio) {
       setConfirmPurge(false);
       return;
     }
     setPurging(true);
     setStatusNotice(null);
     try {
-      await onDeletePortfolio(primaryPortfolio.id);
+      await onDeletePortfolio(primaryCapitalPortfolio.id);
       setDiscoveredAccounts([]);
       setActiveSubAccountId(null);
       setConfirmPurge(false);
@@ -320,7 +381,7 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify({
           name: memberName.trim() || 'Member Account',
-          role: portfolios.length === 0 ? 'ADMIN' : 'MEMBER',
+          role: capitalPortfolios.length === 0 ? 'ADMIN' : 'MEMBER',
           identifier: memberIdentifier.trim(),
           password: memberPassword,
           apiKey: memberApiKey.trim(),
@@ -357,9 +418,131 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
     }
   };
 
+  // Exness Handlers
+  const handleConnectExness = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingExness(true);
+    setStatusNotice(null);
+    try {
+      const res = await apiFetch('/api/brokers/exness/connect', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({
+          name: exnessLabel.trim() || undefined,
+          accountId: exnessAccountId.trim(),
+          apiKey: exnessApiKey.trim(),
+          secretKey: exnessSecretKey.trim(),
+          discoveryBaseUrl: exnessDiscoveryUrl.trim(),
+          lotMultiplier: exnessLotMultiplier,
+          copyTradingEnabled: exnessAutoMirror,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        setStatusNotice({
+          ok: false,
+          text: data.message || 'Exness verification failed. Check your Account ID, API Key, Secret Key, and Gateway Host.',
+        });
+        return;
+      }
+
+      setExnessApiKey('');
+      setExnessSecretKey('');
+      setShowExnessForm(false);
+      setStatusNotice({
+        ok: true,
+        text: data.message || 'Exness LIVE account verified and connected.',
+      });
+      await onRefreshStatus?.();
+      onRefresh();
+    } catch (err: any) {
+      setStatusNotice({ ok: false, text: err?.message || 'Unable to connect to Exness.' });
+    } finally {
+      setSavingExness(false);
+    }
+  };
+
+  const handleToggleExnessAutoMirror = async (acct: PortfolioAccount) => {
+    setBusyExnessId(acct.id);
+    setStatusNotice(null);
+    try {
+      const nextEnabled = !(acct.copyTradingEnabled !== false);
+      const res = await apiFetch(`/api/members/${encodeURIComponent(acct.id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ copyTradingEnabled: nextEnabled }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        setStatusNotice({ ok: false, text: data.message || 'Could not update Exness Auto-Mirror setting.' });
+        return;
+      }
+      setStatusNotice({
+        ok: true,
+        text: `${acct.name}: Auto-Mirror ${nextEnabled ? 'enabled' : 'paused'}.`,
+      });
+      onRefresh();
+    } catch (err: any) {
+      setStatusNotice({ ok: false, text: err?.message || 'Network error updating Exness account.' });
+    } finally {
+      setBusyExnessId(null);
+    }
+  };
+
+  const handleSyncExnessAccount = async (acct: PortfolioAccount) => {
+    setBusyExnessId(acct.id);
+    setStatusNotice(null);
+    try {
+      const res = await apiFetch(`/api/members/${encodeURIComponent(acct.id)}/sync`, {
+        method: 'POST',
+        headers: { Accept: 'application/json' },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        setStatusNotice({ ok: false, text: data.message || 'Exness sync failed.' });
+        return;
+      }
+      setStatusNotice({ ok: true, text: `Synced ${acct.name} balance & open positions.` });
+      onRefresh();
+    } catch (err: any) {
+      setStatusNotice({ ok: false, text: err?.message || 'Network error syncing Exness.' });
+    } finally {
+      setBusyExnessId(null);
+    }
+  };
+
+  const handleDisconnectExnessAccount = async (acct: PortfolioAccount) => {
+    setBusyExnessId(acct.id);
+    setStatusNotice(null);
+    try {
+      const res = await apiFetch(`/api/members/${encodeURIComponent(acct.id)}`, {
+        method: 'DELETE',
+        headers: { Accept: 'application/json' },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        setStatusNotice({ ok: false, text: data.message || 'Could not disconnect Exness account.' });
+        return;
+      }
+      setConfirmRemoveExnessId(null);
+      setStatusNotice({
+        ok: true,
+        text:
+          data.message ||
+          `Disconnected ${acct.name}. Existing open positions on Exness were not closed or modified.`,
+      });
+      await onRefreshStatus?.();
+      onRefresh();
+    } catch (err: any) {
+      setStatusNotice({ ok: false, text: err?.message || 'Network error disconnecting Exness.' });
+    } finally {
+      setBusyExnessId(null);
+    }
+  };
+
   return (
     <div className="max-w-xl w-full mx-auto px-3.5 sm:px-4 py-5 pb-10 space-y-4">
-      {/* Top Page Title + Broker Dropdown + Refresh Button */}
+      {/* Top Page Title + Refresh Button */}
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <h1 className="text-[20px] sm:text-[22px] font-bold tracking-tight text-slate-900 dark:text-white leading-tight">
@@ -396,9 +579,11 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
             id="broker-select"
             value={selectedBroker}
             onChange={e => {
+              userPickedBrokerRef.current = true;
               setSelectedBroker(e.target.value as BrokerKey);
               setStatusNotice(null);
               setConfirmPurge(false);
+              setConfirmRemoveExnessId(null);
             }}
             className="w-full h-9 pl-3 pr-8 rounded-xl bg-slate-50 dark:bg-[#090d14] border border-slate-200 dark:border-[#243043] text-[13px] font-semibold text-slate-900 dark:text-white appearance-none focus:outline-none focus:border-emerald-500 cursor-pointer"
           >
@@ -410,6 +595,21 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
           </select>
           <ChevronDown className="w-4 h-4 text-slate-400 pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2" />
         </div>
+      </div>
+
+      {/* Role Policy Line */}
+      <div className="flex items-center justify-between gap-2 px-1 text-[11.5px] text-slate-500 dark:text-slate-400">
+        <span className="inline-flex items-center gap-1.5">
+          <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+          {isAdmin
+            ? 'Admin Multi-Broker Access · Connect Capital.com & Exness simultaneously'
+            : '1 live broker account per login (Capital.com or Exness)'}
+        </span>
+        {isAdmin && (capitalPortfolios.length > 0 || exnessPortfolios.length > 0) && (
+          <span className="tabular-nums font-semibold text-slate-600 dark:text-slate-300 shrink-0">
+            {capitalPortfolios.length} Cap · {exnessPortfolios.length} Exn
+          </span>
+        )}
       </div>
 
       {/* Status Notice Banner */}
@@ -433,8 +633,385 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
         </div>
       )}
 
-      {/* Non-Capital.com Selected Broker Info Card */}
-      {selectedBroker !== 'capital' ? (
+      {/* =================================================================== */}
+      {/* EXNESS (LIVE) BROKER VIEW                                           */}
+      {/* =================================================================== */}
+      {selectedBroker === 'exness' ? (
+        <>
+          {regularUserHasCapital && (
+            <div className="rounded-2xl bg-amber-50/80 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-500/35 p-4 text-xs text-amber-900 dark:text-amber-200 leading-relaxed">
+              Your login currently has <strong>Capital.com</strong> connected. Disconnect your Capital.com account first to switch to Exness (1 live broker account per user login).
+            </div>
+          )}
+
+          {/* CARD 1: Exness Connection Status & Credentials Form */}
+          <div className="rounded-2xl bg-white dark:bg-[#0e131b] border border-slate-200/90 dark:border-[#1f2937] p-5 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  {isExnessConnected ? (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  ) : (
+                    <AlertCircle className="w-4 h-4 text-amber-500 shrink-0" />
+                  )}
+                  <span className="text-[14.5px] font-bold text-slate-900 dark:text-white">
+                    {isExnessConnected ? 'Connected (LIVE)' : 'Not Connected'}
+                  </span>
+                </div>
+                <p className="text-[12px] text-slate-500 dark:text-slate-400 mt-1.5 leading-relaxed break-words">
+                  {primaryExnessPortfolio ? (
+                    <>
+                      Account: #{primaryExnessPortfolio.accountId} · {primaryExnessPortfolio.name}
+                      {primaryExnessPortfolio.lastSyncAt
+                        ? ` · Synced ${formatDubaiDateTime(primaryExnessPortfolio.lastSyncAt)}`
+                        : ''}
+                    </>
+                  ) : (
+                    'Native Exness Standard / Pro account via official Exness Trader API'
+                  )}
+                </p>
+              </div>
+
+              <div className="text-right shrink-0">
+                <div className="text-[11px] font-medium text-slate-400 dark:text-slate-500">
+                  Balance
+                </div>
+                <div className="text-[18px] sm:text-[19px] font-bold tabular-nums text-slate-900 dark:text-white leading-tight mt-0.5 whitespace-nowrap">
+                  {exnessDisplayCurrency} {fmtAmount(exnessTotalBalance)}
+                </div>
+                <div className="text-[11.5px] font-medium tabular-nums text-emerald-600 dark:text-emerald-400 mt-0.5 whitespace-nowrap">
+                  Avail: {fmtAmount(exnessTotalAvail)}
+                </div>
+              </div>
+            </div>
+
+            <div className="my-4 border-t border-slate-100 dark:border-[#1c2432]" />
+
+            <div className="flex items-center gap-2.5 flex-wrap">
+              <button
+                type="button"
+                disabled={regularUserHasCapital}
+                onClick={() => {
+                  if (!showExnessForm && primaryExnessPortfolio && !isAdmin) {
+                    setExnessLabel(primaryExnessPortfolio.name || '');
+                    setExnessAccountId(primaryExnessPortfolio.accountId || '');
+                    setExnessDiscoveryUrl(primaryExnessPortfolio.exnessDiscoveryUrl || '');
+                    setExnessLotMultiplier(primaryExnessPortfolio.lotMultiplier ?? 1);
+                    setExnessAutoMirror(primaryExnessPortfolio.copyTradingEnabled !== false);
+                  }
+                  setShowExnessForm(prev => !prev);
+                }}
+                className="h-10 px-4 rounded-xl bg-white hover:bg-slate-50 dark:bg-[#131a26] dark:hover:bg-[#1a2333] border border-slate-200 dark:border-[#2a364a] text-slate-900 dark:text-white text-[12.5px] font-semibold transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                {showExnessForm
+                  ? 'Close Form'
+                  : isExnessConnected
+                  ? isAdmin
+                    ? 'Add / Update Exness Account'
+                    : 'Update Credentials'
+                  : 'Connect Exness'}
+              </button>
+            </div>
+
+            {/* Inline Exness Trader API Credentials Form */}
+            {(showExnessForm || (!isExnessConnected && !regularUserHasCapital)) && (
+              <form
+                onSubmit={handleConnectExness}
+                className="mt-4 pt-4 border-t border-slate-100 dark:border-[#1c2432] space-y-3"
+              >
+                <div className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                  Exness Trader API Credentials (Full Access)
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11.5px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                      Account Label
+                    </label>
+                    <input
+                      type="text"
+                      value={exnessLabel}
+                      onChange={e => setExnessLabel(e.target.value)}
+                      placeholder="e.g. Sanjay Exness"
+                      className="w-full h-10 px-3 rounded-xl bg-slate-50 dark:bg-[#090d14] border border-slate-200 dark:border-[#243043] text-[13px] text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11.5px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                      Exness Account ID
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      inputMode="numeric"
+                      value={exnessAccountId}
+                      onChange={e => setExnessAccountId(e.target.value)}
+                      placeholder="e.g. 16000769807"
+                      className="w-full h-10 px-3 rounded-xl bg-slate-50 dark:bg-[#090d14] border border-slate-200 dark:border-[#243043] text-[13px] tabular-nums text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[11.5px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                    API Gateway Host (from Exness Key Management DNS Widget)
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={exnessDiscoveryUrl}
+                    onChange={e => setExnessDiscoveryUrl(e.target.value)}
+                    placeholder="https://api.exness-api.com (paste exact host from Exness portal)"
+                    className="w-full h-10 px-3 rounded-xl bg-slate-50 dark:bg-[#090d14] border border-slate-200 dark:border-[#243043] text-[13px] text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11.5px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                      API Key
+                    </label>
+                    <div className="relative">
+                      <input
+                        type={showExnessApiKey ? 'text' : 'password'}
+                        required
+                        value={exnessApiKey}
+                        onChange={e => setExnessApiKey(e.target.value)}
+                        placeholder="Exness API Key"
+                        className="w-full h-10 pl-3 pr-9 rounded-xl bg-slate-50 dark:bg-[#090d14] border border-slate-200 dark:border-[#243043] text-[13px] text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowExnessApiKey(p => !p)}
+                        aria-label="Toggle Exness API key visibility"
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                      >
+                        {showExnessApiKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11.5px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                      Secret Key (Ed25519 Private Key)
+                    </label>
+                    <div className="relative">
+                      <input
+                        type={showExnessSecret ? 'text' : 'password'}
+                        required
+                        value={exnessSecretKey}
+                        onChange={e => setExnessSecretKey(e.target.value)}
+                        placeholder="Hex or PEM private key"
+                        className="w-full h-10 pl-3 pr-9 rounded-xl bg-slate-50 dark:bg-[#090d14] border border-slate-200 dark:border-[#243043] text-[13px] text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowExnessSecret(p => !p)}
+                        aria-label="Toggle Exness secret key visibility"
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                      >
+                        {showExnessSecret ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
+                  <div>
+                    <label className="block text-[11.5px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                      Lot Multiplier (0.05 – 20)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.05"
+                      min="0.05"
+                      max="20"
+                      value={exnessLotMultiplier}
+                      onChange={e => setExnessLotMultiplier(Number(e.target.value) || 1)}
+                      className="w-full h-10 px-3 rounded-xl bg-slate-50 dark:bg-[#090d14] border border-slate-200 dark:border-[#243043] text-[13px] tabular-nums text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+
+                  <label className="flex items-center gap-2.5 pt-4 sm:pt-5 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={exnessAutoMirror}
+                      onChange={e => setExnessAutoMirror(e.target.checked)}
+                      className="w-4 h-4 rounded accent-emerald-600 cursor-pointer"
+                    />
+                    <span>Enable Live Auto-Mirror Execution</span>
+                  </label>
+                </div>
+
+                <div className="flex items-center gap-2 pt-1">
+                  <button
+                    type="submit"
+                    disabled={savingExness || regularUserHasCapital}
+                    className="h-10 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  >
+                    {savingExness && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    {savingExness ? 'Verifying Exness LIVE...' : 'Verify & Connect Exness'}
+                  </button>
+                  {isExnessConnected && (
+                    <button
+                      type="button"
+                      onClick={() => setShowExnessForm(false)}
+                      className="h-10 px-3.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-[#141b26] text-slate-700 dark:text-slate-300 text-xs font-semibold cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  )}
+                </div>
+              </form>
+            )}
+          </div>
+
+          {/* CARD 2: Connected Exness Accounts */}
+          <div className="rounded-2xl bg-white dark:bg-[#0e131b] border border-slate-200/90 dark:border-[#1f2937] overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+            <div className="px-5 py-4 flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-[14.5px] font-bold text-slate-900 dark:text-white">
+                  Connected Exness Accounts
+                </h2>
+                <p className="text-[12px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  Forex, Metals (XAUUSD), Crypto &amp; Energies mirror live via Exness Trader API. Indices (US100) execute on Capital.com.
+                </p>
+              </div>
+              {canAddMultipleAccounts && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setExnessLabel('');
+                    setExnessAccountId('');
+                    setExnessApiKey('');
+                    setExnessSecretKey('');
+                    setShowExnessForm(true);
+                  }}
+                  title="Add another Exness account"
+                  className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-[#243043] bg-slate-50 hover:bg-slate-100 dark:bg-[#131a26] dark:hover:bg-[#1a2333] text-slate-700 dark:text-slate-200 text-[11.5px] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add</span>
+                </button>
+              )}
+            </div>
+
+            {exnessPortfolios.length === 0 ? (
+              <div className="px-5 py-5 border-t border-slate-100 dark:border-[#1c2432] text-xs text-slate-500 dark:text-slate-400">
+                No Exness accounts connected yet. Enter your Exness Account ID, Gateway Host, API Key, and Secret Key above to connect.
+              </div>
+            ) : (
+              <div className="border-t border-slate-100 dark:border-[#1c2432] divide-y divide-slate-100 dark:divide-[#1c2432]">
+                {exnessPortfolios.map(acct => {
+                  const isBusy = busyExnessId === acct.id;
+                  const mirrorOn = acct.copyTradingEnabled !== false;
+                  return (
+                    <div key={acct.id} className="px-5 py-4 space-y-3">
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-[14px] font-bold text-slate-900 dark:text-white truncate">
+                              {acct.name}
+                            </span>
+                            <span
+                              className={`text-[10.5px] font-bold tracking-wide ${
+                                acct.connected
+                                  ? 'text-emerald-600 dark:text-emerald-400'
+                                  : 'text-amber-600 dark:text-amber-400'
+                              }`}
+                            >
+                              {acct.connected ? 'LIVE' : 'OFFLINE'}
+                            </span>
+                          </div>
+                          <div className="text-[11.5px] text-slate-500 dark:text-slate-400 tabular-nums mt-1">
+                            ID: #{acct.accountId} · {acct.currency} · {acct.lotMultiplier ?? 1}x Lot ·{' '}
+                            {acct.openPositionsCount ?? 0} pos / {acct.workingOrdersCount ?? 0} ord
+                          </div>
+                          {acct.lastError && (
+                            <div className="text-[11px] text-rose-600 dark:text-rose-400 mt-1">
+                              {acct.lastError}
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="text-right shrink-0">
+                          <div className="text-[14px] font-bold tabular-nums text-slate-900 dark:text-white whitespace-nowrap">
+                            {acct.currency} {fmtAmount(acct.balance ?? acct.equity ?? 0)}
+                          </div>
+                          <div className="text-[11.5px] text-slate-500 dark:text-slate-400 tabular-nums mt-0.5 whitespace-nowrap">
+                            Avail {fmtAmount(acct.availableMargin ?? 0)}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => handleToggleExnessAutoMirror(acct)}
+                            className={`h-8 px-3 rounded-lg text-[11.5px] font-semibold border transition-colors cursor-pointer disabled:opacity-50 ${
+                              mirrorOn
+                                ? 'bg-emerald-50 dark:bg-emerald-950/35 border-emerald-200 dark:border-emerald-500/40 text-emerald-700 dark:text-emerald-300'
+                                : 'bg-slate-50 dark:bg-[#131a26] border-slate-200 dark:border-[#243043] text-slate-600 dark:text-slate-300'
+                            }`}
+                          >
+                            Auto-Mirror: {mirrorOn ? 'ON' : 'OFF'}
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => handleSyncExnessAccount(acct)}
+                            className="h-8 px-2.5 rounded-lg bg-slate-50 hover:bg-slate-100 dark:bg-[#131a26] dark:hover:bg-[#1a2333] border border-slate-200 dark:border-[#243043] text-slate-700 dark:text-slate-200 text-[11.5px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                          >
+                            <RefreshCw className={`w-3 h-3 ${isBusy ? 'animate-spin' : ''}`} />
+                            <span>Sync</span>
+                          </button>
+                        </div>
+
+                        {confirmRemoveExnessId === acct.id ? (
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => handleDisconnectExnessAccount(acct)}
+                              className="h-8 px-2.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11.5px] font-bold cursor-pointer disabled:opacity-50"
+                            >
+                              Confirm Disconnect
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmRemoveExnessId(null)}
+                              className="h-8 px-2.5 rounded-lg bg-slate-100 dark:bg-[#131a26] text-slate-600 dark:text-slate-300 text-[11.5px] font-semibold cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => setConfirmRemoveExnessId(acct.id)}
+                            className="h-8 px-2.5 rounded-lg bg-rose-50/75 hover:bg-rose-100 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-500/35 text-rose-600 dark:text-rose-400 text-[11.5px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                          >
+                            <Unlink className="w-3 h-3" />
+                            <span>Disconnect</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </>
+      ) : selectedBroker !== 'capital' ? (
+        /* ================================================================= */
+        /* COMING SOON BROKERS (MT5 / IBKR / PEPPERSTONE)                    */
+        /* ================================================================= */
         <div className="rounded-2xl bg-white dark:bg-[#0e131b] border border-slate-200/90 dark:border-[#1f2937] p-5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] space-y-4">
           <div className="flex items-start gap-3">
             <div className="w-10 h-10 rounded-xl bg-slate-100 dark:bg-[#131a26] border border-slate-200 dark:border-[#243043] flex items-center justify-center shrink-0">
@@ -445,41 +1022,65 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
                 {brokerMeta.label} Integration Coming Soon
               </div>
               <p className="text-[12.5px] text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
-                Live autonomous execution is currently active on <strong>Capital.com</strong>. Your existing Capital.com open positions and AUTO/MANUAL status remain active and unaffected.
+                Live autonomous execution is currently active on <strong>Capital.com</strong> and <strong>Exness</strong>. Your existing open positions and AUTO/MANUAL status remain active and unaffected.
               </p>
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setSelectedBroker('capital')}
-            className="h-10 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            Switch back to Capital.com (LIVE)
-          </button>
+          <div className="flex items-center gap-2 flex-wrap">
+            <button
+              type="button"
+              onClick={() => {
+                userPickedBrokerRef.current = true;
+                setSelectedBroker('capital');
+              }}
+              className="h-10 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              Capital.com (LIVE)
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                userPickedBrokerRef.current = true;
+                setSelectedBroker('exness');
+              }}
+              className="h-10 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-[#131a26] dark:hover:bg-[#1a2333] border border-slate-200 dark:border-[#243043] text-slate-800 dark:text-slate-200 text-xs font-semibold transition-colors cursor-pointer"
+            >
+              Exness (LIVE)
+            </button>
+          </div>
         </div>
       ) : (
+        /* ================================================================= */
+        /* CAPITAL.COM (LIVE) BROKER VIEW                                    */
+        /* ================================================================= */
         <>
-          {/* CARD 1: Connection Status, Live Balance & Actions (Matches Screenshot) */}
+          {regularUserHasExness && (
+            <div className="rounded-2xl bg-amber-50/80 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-500/35 p-4 text-xs text-amber-900 dark:text-amber-200 leading-relaxed">
+              Your login currently has <strong>Exness</strong> connected. Disconnect your Exness account first to switch to Capital.com (1 live broker account per user login).
+            </div>
+          )}
+
+          {/* CARD 1: Connection Status, Live Balance & Actions */}
           <div className="rounded-2xl bg-white dark:bg-[#0e131b] border border-slate-200/90 dark:border-[#1f2937] p-5 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5">
-                  {isConnected ? (
+                  {isCapitalConnected ? (
                     <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
                   ) : (
                     <AlertCircle className="w-4 h-4 text-amber-500 shrink-0" />
                   )}
                   <span className="text-[14.5px] font-bold text-slate-900 dark:text-white">
-                    {isConnected ? 'Connected (LIVE)' : 'Not Connected'}
+                    {isCapitalConnected ? 'Connected (LIVE)' : 'Not Connected'}
                   </span>
                 </div>
                 <p className="text-[12px] text-slate-500 dark:text-slate-400 mt-1.5 leading-relaxed break-words">
                   Account: {maskedAccount}
                   {' · '}
-                  {primaryPortfolio?.name && primaryPortfolio.name !== maskedAccount
-                    ? primaryPortfolio.name
+                  {primaryCapitalPortfolio?.name && primaryCapitalPortfolio.name !== maskedAccount
+                    ? primaryCapitalPortfolio.name
                     : 'Account'}
                   {verifiedTimestamp ? ` · Verified ${formatDubaiDateTime(verifiedTimestamp)}` : ''}
                 </p>
@@ -503,16 +1104,17 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
             <div className="flex items-center gap-2.5 flex-wrap">
               <button
                 type="button"
+                disabled={regularUserHasExness}
                 onClick={() => {
                   setShowCredsForm(prev => !prev);
                   setConfirmPurge(false);
                 }}
-                className="h-10 px-4 rounded-xl bg-white hover:bg-slate-50 dark:bg-[#131a26] dark:hover:bg-[#1a2333] border border-slate-200 dark:border-[#2a364a] text-slate-900 dark:text-white text-[12.5px] font-semibold transition-colors cursor-pointer"
+                className="h-10 px-4 rounded-xl bg-white hover:bg-slate-50 dark:bg-[#131a26] dark:hover:bg-[#1a2333] border border-slate-200 dark:border-[#2a364a] text-slate-900 dark:text-white text-[12.5px] font-semibold transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                {showCredsForm ? 'Close Form' : isConnected ? 'Update Credentials' : 'Connect Capital.com'}
+                {showCredsForm ? 'Close Form' : isCapitalConnected ? 'Update Credentials' : 'Connect Capital.com'}
               </button>
 
-              {isConnected && (
+              {isCapitalConnected && (
                 <button
                   type="button"
                   onClick={() => {
@@ -555,7 +1157,7 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
             )}
 
             {/* Inline Update / Connect Credentials Form */}
-            {(showCredsForm || !isConnected) && (
+            {(showCredsForm || (!isCapitalConnected && !regularUserHasExness)) && (
               <form
                 onSubmit={handleUpdateCredentials}
                 className="mt-4 pt-4 border-t border-slate-100 dark:border-[#1c2432] space-y-3"
@@ -644,13 +1246,13 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
                 <div className="flex items-center gap-2 pt-1">
                   <button
                     type="submit"
-                    disabled={savingCreds}
+                    disabled={savingCreds || regularUserHasExness}
                     className="h-10 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
                   >
                     {savingCreds && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                     {savingCreds ? 'Verifying LIVE...' : 'Verify & Save Credentials'}
                   </button>
-                  {isConnected && (
+                  {isCapitalConnected && (
                     <button
                       type="button"
                       onClick={() => setShowCredsForm(false)}
@@ -664,7 +1266,7 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
             )}
           </div>
 
-          {/* CARD 2: Select Capital.com Account (Matches Screenshot) */}
+          {/* CARD 2: Select Capital.com Account */}
           <div className="rounded-2xl bg-white dark:bg-[#0e131b] border border-slate-200/90 dark:border-[#1f2937] overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
             <div className="px-5 py-4 flex items-start justify-between gap-3">
               <div>
@@ -675,15 +1277,17 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
                   Switch the active account used for AUTO, MANUAL, and CHART execution.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setShowAddMember(prev => !prev)}
-                title="Add another Capital.com account"
-                className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-[#243043] bg-slate-50 hover:bg-slate-100 dark:bg-[#131a26] dark:hover:bg-[#1a2333] text-slate-700 dark:text-slate-200 text-[11.5px] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>Add</span>
-              </button>
+              {canAddMultipleAccounts && (
+                <button
+                  type="button"
+                  onClick={() => setShowAddMember(prev => !prev)}
+                  title="Add another Capital.com account"
+                  className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-[#243043] bg-slate-50 hover:bg-slate-100 dark:bg-[#131a26] dark:hover:bg-[#1a2333] text-slate-700 dark:text-slate-200 text-[11.5px] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add</span>
+                </button>
+              )}
             </div>
 
             {accountRows.length === 0 ? (
@@ -743,8 +1347,8 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
               </div>
             )}
 
-            {/* Collapsible Add Additional Portfolio Form */}
-            {showAddMember && (
+            {/* Collapsible Add Additional Portfolio Form (Admin) */}
+            {showAddMember && canAddMultipleAccounts && (
               <form
                 onSubmit={handleAddMemberAccount}
                 className="px-5 py-4 border-t border-slate-100 dark:border-[#1c2432] bg-slate-50/60 dark:bg-[#090d14]/70 space-y-3"

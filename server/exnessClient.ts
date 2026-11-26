@@ -1,0 +1,1084 @@
+import crypto, { createHash, createPrivateKey, createPublicKey, sign, KeyObject } from 'node:crypto';
+
+export interface ExnessCredentials {
+  accountId: string;
+  apiKey: string;
+  secretKey: string;
+  discoveryBaseUrl: string;
+  accessPoint?: string;
+}
+
+export interface ExnessAccountDetails {
+  accountId: string;
+  currency: string;
+  leverage: number;
+  tradeMode: string;
+  accountStatus: string;
+  raw: Record<string, any>;
+}
+
+export interface ExnessPositionItem {
+  positionId: string;
+  instrument: string;
+  side: 'buy' | 'sell';
+  volume: number;
+  openPrice: number;
+  currentPrice: number;
+  profit: number;
+  swap: number;
+  commission: number;
+  stopLoss: number | null;
+  takeProfit: number | null;
+  openTime: string;
+}
+
+export interface ExnessPendingOrderItem {
+  orderId: string;
+  instrument: string;
+  type: string;
+  side: 'buy' | 'sell';
+  volume: number;
+  price: number;
+  stopLoss: number | null;
+  takeProfit: number | null;
+  positionId?: string | null;
+  createdAt: string;
+}
+
+export interface ExnessTradingSnapshot {
+  balance: number;
+  equity: number;
+  freeMargin: number;
+  usedMargin: number;
+  unrealizedPnl: number;
+  currency: string;
+  positions: ExnessPositionItem[];
+  orders: ExnessPendingOrderItem[];
+  raw: Record<string, any>;
+}
+
+export interface ExnessInstrumentCondition {
+  instrument: string;
+  volumeMin: number;
+  volumeMax: number;
+  volumeStep: number;
+  pointDigits: number;
+  contractSize: number;
+  tradeMode: string;
+  raw: Record<string, any>;
+}
+
+export interface ExnessCandle {
+  timestamp: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+}
+
+export interface ExnessOrderResult {
+  ok: boolean;
+  statusCode: number;
+  operationId?: string;
+  clientRequestId?: string;
+  positionId?: string;
+  orderId?: string;
+  status?: string;
+  errorCode?: string;
+  error?: string;
+  raw?: any;
+}
+
+const ALLOWED_EXNESS_HOST_SUFFIXES = [
+  '.exness.com',
+  '.exness.io',
+  '.exness-api.com',
+  '.exness.net',
+  '.exness.org',
+];
+
+const EMPTY_BODY_SHA256_B64URL = createHash('sha256').update(Buffer.alloc(0)).digest('base64url');
+
+// In-memory caches (zero hot-path overhead, respects Exness discovery & condition rate limits)
+const accessPointCache = new Map<string, { accessPoint: string; resolvedAtMs: number }>();
+const instrumentsCache = new Map<string, { instruments: string[]; fetchedAtMs: number }>();
+const conditionsCache = new Map<string, { condition: ExnessInstrumentCondition; fetchedAtMs: number }>();
+
+const ACCESS_POINT_TTL_MS = 60 * 60 * 1000; // 1 hour
+const INSTRUMENTS_TTL_MS = 10 * 60 * 1000; // 10 minutes
+const CONDITIONS_TTL_MS = 15 * 60 * 1000; // 15 minutes
+
+// Known stock/index root patterns that Exness Trader API currently does not support
+const EXNESS_UNSUPPORTED_INDEX_ROOTS = new Set([
+  'US100',
+  'USTEC',
+  'NAS100',
+  'US30',
+  'US500',
+  'SPX500',
+  'DE40',
+  'GER40',
+  'UK100',
+  'JP225',
+  'HK50',
+  'FR40',
+  'AUS200',
+]);
+
+export function validateExnessAccountId(raw: string): string {
+  const cleaned = String(raw || '').trim().replace(/^#/, '');
+  if (!/^[1-9][0-9]*$/.test(cleaned)) {
+    throw new Error('Exness Account ID must be a positive numeric ID (e.g. 16000769807).');
+  }
+  try {
+    if (BigInt(cleaned) > 18446744073709551615n) {
+      throw new Error('Exness Account ID exceeds 64-bit unsigned integer range.');
+    }
+  } catch {
+    throw new Error('Invalid Exness Account ID format.');
+  }
+  return cleaned;
+}
+
+export function validateExnessBaseUrl(raw: string): string {
+  let trimmed = String(raw || '').trim().replace(/\/+$/, '');
+  if (!trimmed) {
+    throw new Error('Gateway host URL from Exness Key Management DNS widget is required.');
+  }
+  if (!/^https?:\/\//i.test(trimmed)) {
+    trimmed = `https://${trimmed}`;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error('Invalid Exness Gateway URL. Copy the HTTPS host from your Exness Key Management DNS widget.');
+  }
+  if (parsed.protocol !== 'https:') {
+    throw new Error('Exness host must use HTTPS.');
+  }
+  if (parsed.username || parsed.password || (parsed.pathname && parsed.pathname !== '/') || parsed.search || parsed.hash) {
+    throw new Error('Exness Gateway host must be a clean HTTPS origin without path, query, or credentials.');
+  }
+  const hostLower = parsed.hostname.toLowerCase();
+  const isAllowed = ALLOWED_EXNESS_HOST_SUFFIXES.some(
+    suffix => hostLower === suffix.slice(1) || hostLower.endsWith(suffix)
+  );
+  if (!isAllowed) {
+    throw new Error(
+      'Host must be an official Exness API domain (e.g. *.exness.com or *.exness-api.com from your Exness DNS widget).'
+    );
+  }
+  return parsed.origin;
+}
+
+export function loadExnessSigningKey(secretKeyText: string): KeyObject {
+  const input = String(secretKeyText || '').trim();
+  if (!input) {
+    throw new Error('Exness Private / Secret Key is required.');
+  }
+
+  let key: KeyObject;
+  if (input.startsWith('-----BEGIN PRIVATE KEY-----')) {
+    key = createPrivateKey(input);
+  } else if (/^[0-9a-fA-F]{128}$/.test(input)) {
+    // Exness standard 128-hex format: 32-byte Ed25519 seed + 32-byte public key
+    const raw = Buffer.from(input, 'hex');
+    key = createPrivateKey({
+      key: Buffer.concat([
+        Buffer.from('302e020100300506032b657004220420', 'hex'),
+        raw.subarray(0, 32),
+      ]),
+      format: 'der',
+      type: 'pkcs8',
+    });
+    const publicJwk = createPublicKey(key).export({ format: 'jwk' });
+    if (!Buffer.from(publicJwk.x ?? '', 'base64url').equals(raw.subarray(32))) {
+      throw new Error('Exness private key public half does not match its seed. Please copy the full key again.');
+    }
+  } else if (/^[0-9a-fA-F]{64}$/.test(input)) {
+    // 32-byte raw Ed25519 seed hex
+    const rawSeed = Buffer.from(input, 'hex');
+    key = createPrivateKey({
+      key: Buffer.concat([
+        Buffer.from('302e020100300506032b657004220420', 'hex'),
+        rawSeed,
+      ]),
+      format: 'der',
+      type: 'pkcs8',
+    });
+  } else {
+    throw new Error('Exness Secret Key must be a 128-character hex Ed25519 private key or PKCS#8 PEM.');
+  }
+
+  if (key.asymmetricKeyType !== 'ed25519') {
+    throw new Error('Expected an Ed25519 private signing key from Exness Key Management.');
+  }
+  return key;
+}
+
+export function buildExnessSignedHeaders(params: {
+  apiKey: string;
+  privateKey: KeyObject;
+  method: 'GET' | 'POST' | 'PATCH' | 'DELETE';
+  pathWithQuery: string;
+  bodyText?: string;
+  idempotencyKey?: string;
+  timestampMs?: number;
+}): Record<string, string> {
+  const method = params.method.toUpperCase();
+  const timestamp = params.timestampMs ?? Date.now();
+  const idempotencyKey =
+    method === 'GET'
+      ? ''
+      : (params.idempotencyKey || `ytp-${timestamp}-${crypto.randomBytes(6).toString('hex')}`);
+
+  const bodyBuf = params.bodyText ? Buffer.from(params.bodyText, 'utf8') : null;
+  const bodyHash = bodyBuf && bodyBuf.length > 0
+    ? createHash('sha256').update(bodyBuf).digest('base64url')
+    : EMPTY_BODY_SHA256_B64URL;
+
+  const payload = Buffer.from(
+    JSON.stringify({
+      api_key: params.apiKey.trim(),
+      idempotency_key: idempotencyKey,
+      timestamp,
+      sign_version: 1,
+      method,
+      path: params.pathWithQuery,
+      body_hash: bodyHash,
+    }),
+    'utf8'
+  );
+
+  const signature = sign(null, payload, params.privateKey).toString('base64url');
+  const headers: Record<string, string> = {
+    'EXN-API-KEY': params.apiKey.trim(),
+    'EXN-IDEMPOTENCY-KEY': idempotencyKey,
+    'EXN-TIMESTAMP': String(timestamp),
+    'EXN-SIGN-VERSION': '1',
+    'EXN-DATA': payload.toString('base64url'),
+    'EXN-SIGN': signature,
+    Accept: 'application/json',
+  };
+  if (bodyBuf && bodyBuf.length > 0) {
+    headers['Content-Type'] = 'application/json';
+  }
+  return headers;
+}
+
+async function signedExnessFetch<T = any>(params: {
+  baseUrl: string;
+  method: 'GET' | 'POST' | 'PATCH' | 'DELETE';
+  pathWithQuery: string;
+  apiKey: string;
+  privateKey: KeyObject;
+  body?: Record<string, any> | null;
+  idempotencyKey?: string;
+  timeoutMs?: number;
+}): Promise<{ ok: boolean; status: number; data: T | null; error?: string; errorCode?: string }> {
+  const safeBase = validateExnessBaseUrl(params.baseUrl);
+  const bodyText = params.body ? JSON.stringify(params.body) : undefined;
+  const headers = buildExnessSignedHeaders({
+    apiKey: params.apiKey,
+    privateKey: params.privateKey,
+    method: params.method,
+    pathWithQuery: params.pathWithQuery,
+    bodyText,
+    idempotencyKey: params.idempotencyKey,
+  });
+
+  try {
+    const response = await fetch(`${safeBase}${params.pathWithQuery}`, {
+      method: params.method,
+      headers,
+      body: bodyText,
+      redirect: 'error',
+      signal: AbortSignal.timeout(params.timeoutMs ?? 15000),
+    });
+
+    const rawText = await response.text().catch(() => '');
+    let parsed: any = null;
+    if (rawText) {
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {
+        parsed = null;
+      }
+    }
+
+    if (!response.ok) {
+      const errCode = String(parsed?.error_code || parsed?.code || `HTTP_${response.status}`);
+      const errMsg = String(
+        parsed?.error_message ||
+          parsed?.message ||
+          parsed?.detail ||
+          (rawText && rawText.length < 220 ? rawText : `Exness API returned HTTP ${response.status}`)
+      );
+      return {
+        ok: false,
+        status: response.status,
+        data: parsed,
+        errorCode: errCode,
+        error: errMsg,
+      };
+    }
+
+    return { ok: true, status: response.status, data: parsed as T };
+  } catch (err: any) {
+    return {
+      ok: false,
+      status: 503,
+      data: null,
+      errorCode: 'NETWORK_ERROR',
+      error: err?.message || 'Unable to reach Exness API host.',
+    };
+  }
+}
+
+export function clearExnessCachesForAccount(accountId: string): void {
+  const id = String(accountId || '').trim();
+  if (!id) return;
+  accessPointCache.delete(id);
+  instrumentsCache.delete(id);
+  for (const key of Array.from(conditionsCache.keys())) {
+    if (key.startsWith(`${id}:`)) conditionsCache.delete(key);
+  }
+}
+
+export async function resolveExnessAccessPoint(
+  creds: ExnessCredentials,
+  forceRefresh = false
+): Promise<{ ok: true; accessPoint: string } | { ok: false; status: number; error: string; errorCode?: string }> {
+  let accountId: string;
+  let gatewayUrl: string;
+  let privateKey: KeyObject;
+  try {
+    accountId = validateExnessAccountId(creds.accountId);
+    gatewayUrl = validateExnessBaseUrl(creds.discoveryBaseUrl);
+    privateKey = loadExnessSigningKey(creds.secretKey);
+  } catch (err: any) {
+    return { ok: false, status: 400, error: err?.message || 'Invalid Exness credentials.' };
+  }
+
+  const cached = accessPointCache.get(accountId);
+  if (!forceRefresh && cached && Date.now() - cached.resolvedAtMs < ACCESS_POINT_TTL_MS) {
+    return { ok: true, accessPoint: cached.accessPoint };
+  }
+
+  if (!forceRefresh && creds.accessPoint) {
+    try {
+      const validAp = validateExnessBaseUrl(creds.accessPoint);
+      accessPointCache.set(accountId, { accessPoint: validAp, resolvedAtMs: Date.now() });
+      return { ok: true, accessPoint: validAp };
+    } catch {
+      // Fall through to live discovery
+    }
+  }
+
+  const res = await signedExnessFetch<{ access_point?: string; account_id?: string }>({
+    baseUrl: gatewayUrl,
+    method: 'GET',
+    pathWithQuery: `/v1/trading/access-point?account_id=${accountId}`,
+    apiKey: creds.apiKey,
+    privateKey,
+  });
+
+  if (!res.ok || !res.data?.access_point) {
+    return {
+      ok: false,
+      status: res.status,
+      errorCode: res.errorCode,
+      error: res.error || 'Failed to discover Exness account Access Point from Gateway host.',
+    };
+  }
+
+  try {
+    const validAp = validateExnessBaseUrl(String(res.data.access_point));
+    accessPointCache.set(accountId, { accessPoint: validAp, resolvedAtMs: Date.now() });
+    return { ok: true, accessPoint: validAp };
+  } catch (err: any) {
+    return {
+      ok: false,
+      status: 502,
+      error: err?.message || 'Exness discovery returned an unexpected Access Point URL.',
+    };
+  }
+}
+
+async function callExnessAccessPoint<T = any>(params: {
+  creds: ExnessCredentials;
+  method: 'GET' | 'POST' | 'PATCH' | 'DELETE';
+  pathWithQuery: string;
+  body?: Record<string, any> | null;
+  idempotencyKey?: string;
+}): Promise<{ ok: boolean; status: number; data: T | null; accessPoint?: string; error?: string; errorCode?: string }> {
+  let privateKey: KeyObject;
+  try {
+    privateKey = loadExnessSigningKey(params.creds.secretKey);
+  } catch (err: any) {
+    return { ok: false, status: 400, data: null, error: err?.message || 'Invalid Exness private key.' };
+  }
+
+  let apRes = await resolveExnessAccessPoint(params.creds, false);
+  if (!apRes.ok) {
+    return { ok: false, status: apRes.status, data: null, error: apRes.error, errorCode: apRes.errorCode };
+  }
+
+  let res = await signedExnessFetch<T>({
+    baseUrl: apRes.accessPoint,
+    method: params.method,
+    pathWithQuery: params.pathWithQuery,
+    apiKey: params.creds.apiKey,
+    privateKey,
+    body: params.body,
+    idempotencyKey: params.idempotencyKey,
+  });
+
+  // If Access Point rotated/moved (404/503), re-discover once for GET requests
+  if (!res.ok && params.method === 'GET' && (res.status === 404 || res.status === 503)) {
+    apRes = await resolveExnessAccessPoint(params.creds, true);
+    if (apRes.ok) {
+      res = await signedExnessFetch<T>({
+        baseUrl: apRes.accessPoint,
+        method: params.method,
+        pathWithQuery: params.pathWithQuery,
+        apiKey: params.creds.apiKey,
+        privateKey,
+        body: params.body,
+        idempotencyKey: params.idempotencyKey,
+      });
+    }
+  }
+
+  return { ...res, accessPoint: apRes.ok ? apRes.accessPoint : undefined };
+}
+
+function num(v: any, fallback = 0): number {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+export async function getExnessAccountDetails(
+  creds: ExnessCredentials
+): Promise<
+  | { ok: true; details: ExnessAccountDetails; accessPoint: string }
+  | { ok: false; status: number; error: string; errorCode?: string }
+> {
+  const accountId = validateExnessAccountId(creds.accountId);
+  const res = await callExnessAccessPoint<Record<string, any>>({
+    creds,
+    method: 'GET',
+    pathWithQuery: `/v1/configuration/accounts/${accountId}/account`,
+  });
+  if (!res.ok || !res.data) {
+    return {
+      ok: false,
+      status: res.status,
+      errorCode: res.errorCode,
+      error: res.error || 'Could not retrieve Exness account details.',
+    };
+  }
+  const d = res.data.account || res.data;
+  return {
+    ok: true,
+    accessPoint: res.accessPoint || creds.accessPoint || '',
+    details: {
+      accountId,
+      currency: String(d.currency || d.account_currency || 'USD').toUpperCase(),
+      leverage: num(d.leverage, 100),
+      tradeMode: String(d.trade_mode || 'enabled'),
+      accountStatus: String(d.account_status || 'active'),
+      raw: d,
+    },
+  };
+}
+
+export async function getExnessTradingSnapshot(
+  creds: ExnessCredentials
+): Promise<
+  | { ok: true; snapshot: ExnessTradingSnapshot; accessPoint: string }
+  | { ok: false; status: number; error: string; errorCode?: string }
+> {
+  const accountId = validateExnessAccountId(creds.accountId);
+  const res = await callExnessAccessPoint<Record<string, any>>({
+    creds,
+    method: 'GET',
+    pathWithQuery: `/v1/trading/accounts/${accountId}/snapshot`,
+  });
+  if (!res.ok || !res.data) {
+    return {
+      ok: false,
+      status: res.status,
+      errorCode: res.errorCode,
+      error: res.error || 'Could not fetch Exness trading snapshot.',
+    };
+  }
+
+  const root = res.data;
+  const acct = root.account_state || root.account || {};
+  const rawPositions = Array.isArray(root.positions) ? root.positions : [];
+  const rawOrders = Array.isArray(root.orders) ? root.orders : [];
+
+  const positions: ExnessPositionItem[] = rawPositions.map((p: any) => ({
+    positionId: String(p.position_id ?? p.id ?? ''),
+    instrument: String(p.instrument || p.symbol || ''),
+    side: String(p.side || 'buy').toLowerCase() === 'sell' ? 'sell' : 'buy',
+    volume: num(p.volume, 0),
+    openPrice: num(p.open_price ?? p.price_open ?? p.price, 0),
+    currentPrice: num(p.current_price ?? p.price_current ?? p.open_price, 0),
+    profit: num(p.profit ?? p.unrealized_pnl ?? p.pnl, 0),
+    swap: num(p.swap, 0),
+    commission: num(p.commission, 0),
+    stopLoss: p.stop_loss_price != null ? num(p.stop_loss_price, 0) || null : null,
+    takeProfit: p.take_profit_price != null ? num(p.take_profit_price, 0) || null : null,
+    openTime: String(p.open_time || p.created_at || new Date().toISOString()),
+  }));
+
+  const orders: ExnessPendingOrderItem[] = rawOrders.map((o: any) => ({
+    orderId: String(o.order_id ?? o.id ?? ''),
+    instrument: String(o.instrument || o.symbol || ''),
+    type: String(o.type || 'limit').toLowerCase(),
+    side: String(o.side || 'buy').toLowerCase() === 'sell' ? 'sell' : 'buy',
+    volume: num(o.volume, 0),
+    price: num(o.price, 0),
+    stopLoss: o.stop_loss_price != null ? num(o.stop_loss_price, 0) || null : null,
+    takeProfit: o.take_profit_price != null ? num(o.take_profit_price, 0) || null : null,
+    positionId: o.position_id != null ? String(o.position_id) : null,
+    createdAt: String(o.created_at || o.open_time || new Date().toISOString()),
+  }));
+
+  const balance = num(acct.balance, 0);
+  const unrealizedFromPos = positions.reduce((s, p) => s + p.profit + p.swap + p.commission, 0);
+  const equity = acct.equity != null ? num(acct.equity, balance + unrealizedFromPos) : balance + unrealizedFromPos;
+  const usedMargin = num(acct.used_margin ?? acct.margin, 0);
+  const freeMargin =
+    acct.free_margin != null ? num(acct.free_margin, Math.max(0, equity - usedMargin)) : Math.max(0, equity - usedMargin);
+  const unrealizedPnl = acct.profit != null ? num(acct.profit, unrealizedFromPos) : unrealizedFromPos;
+
+  return {
+    ok: true,
+    accessPoint: res.accessPoint || creds.accessPoint || '',
+    snapshot: {
+      balance: Number(balance.toFixed(2)),
+      equity: Number(equity.toFixed(2)),
+      freeMargin: Number(freeMargin.toFixed(2)),
+      usedMargin: Number(usedMargin.toFixed(2)),
+      unrealizedPnl: Number(unrealizedPnl.toFixed(2)),
+      currency: String(acct.currency || 'USD').toUpperCase(),
+      positions,
+      orders,
+      raw: root,
+    },
+  };
+}
+
+export async function getExnessAvailableInstruments(
+  creds: ExnessCredentials,
+  forceRefresh = false
+): Promise<{ ok: true; instruments: string[] } | { ok: false; error: string }> {
+  const accountId = validateExnessAccountId(creds.accountId);
+  const cached = instrumentsCache.get(accountId);
+  if (!forceRefresh && cached && Date.now() - cached.fetchedAtMs < INSTRUMENTS_TTL_MS) {
+    return { ok: true, instruments: cached.instruments };
+  }
+
+  const res = await callExnessAccessPoint<any>({
+    creds,
+    method: 'GET',
+    pathWithQuery: `/v1/configuration/accounts/${accountId}/instruments`,
+  });
+  if (!res.ok || !res.data) {
+    return { ok: false, error: res.error || 'Failed to load Exness instruments.' };
+  }
+
+  const rawList = Array.isArray(res.data)
+    ? res.data
+    : Array.isArray(res.data.instruments)
+      ? res.data.instruments
+      : Array.isArray(res.data.items)
+        ? res.data.items
+        : [];
+
+  const instruments = rawList
+    .map((item: any) => (typeof item === 'string' ? item : String(item?.instrument || item?.name || '')))
+    .filter((s: string) => s.length > 0);
+
+  instrumentsCache.set(accountId, { instruments, fetchedAtMs: Date.now() });
+  return { ok: true, instruments };
+}
+
+export async function getExnessInstrumentCondition(
+  creds: ExnessCredentials,
+  instrument: string,
+  forceRefresh = false
+): Promise<{ ok: true; condition: ExnessInstrumentCondition } | { ok: false; error: string }> {
+  const accountId = validateExnessAccountId(creds.accountId);
+  const cleanInst = String(instrument || '').trim();
+  const cacheKey = `${accountId}:${cleanInst}`;
+  const cached = conditionsCache.get(cacheKey);
+  if (!forceRefresh && cached && Date.now() - cached.fetchedAtMs < CONDITIONS_TTL_MS) {
+    return { ok: true, condition: cached.condition };
+  }
+
+  const res = await callExnessAccessPoint<Record<string, any>>({
+    creds,
+    method: 'GET',
+    pathWithQuery: `/v1/configuration/accounts/${accountId}/instruments/${encodeURIComponent(cleanInst)}/conditions`,
+  });
+  if (!res.ok || !res.data) {
+    return { ok: false, error: res.error || `Could not fetch Exness conditions for ${cleanInst}.` };
+  }
+
+  const d = res.data.conditions || res.data;
+  const condition: ExnessInstrumentCondition = {
+    instrument: cleanInst,
+    volumeMin: num(d.volume_min, 0.01),
+    volumeMax: num(d.volume_max, 100),
+    volumeStep: num(d.volume_step, 0.01),
+    pointDigits: Math.max(0, Math.min(8, Math.floor(num(d.point_digits, 2)))),
+    contractSize: num(d.contract_size, 100),
+    tradeMode: String(d.trade_mode || 'enabled'),
+    raw: d,
+  };
+  conditionsCache.set(cacheKey, { condition, fetchedAtMs: Date.now() });
+  return { ok: true, condition };
+}
+
+export async function mapAppEpicToExnessInstrument(
+  creds: ExnessCredentials,
+  appEpic: string
+): Promise<{ supported: true; instrument: string } | { supported: false; reason: string }> {
+  const clean = String(appEpic || '').trim().toUpperCase();
+  if (EXNESS_UNSUPPORTED_INDEX_ROOTS.has(clean)) {
+    return {
+      supported: false,
+      reason: `${clean} is an index/stock instrument; Exness Trader API currently supports Forex, Metals, Crypto, and Energies only.`,
+    };
+  }
+
+  const instRes = await getExnessAvailableInstruments(creds);
+  if (!instRes.ok) {
+    return { supported: false, reason: instRes.error };
+  }
+  const available = instRes.instruments;
+  if (available.length === 0) {
+    return { supported: false, reason: 'No instruments returned by Exness account.' };
+  }
+
+  // Exact match (case-insensitive)
+  const exact = available.find(sym => sym.toUpperCase() === clean);
+  if (exact) return { supported: true, instrument: exact };
+
+  // Common Exness Standard / Raw / Pro suffixes (m, c, r, z, _)
+  const candidates = [
+    `${clean}m`,
+    `${clean}M`,
+    `${clean}c`,
+    `${clean}r`,
+    `${clean}z`,
+    ...(clean === 'GOLD' ? ['XAUUSD', 'XAUUSDm'] : []),
+    ...(clean === 'SILVER' ? ['XAGUSD', 'XAGUSDm'] : []),
+    ...(clean === 'OIL_CRUDE' || clean === 'USOIL' ? ['USOIL', 'USOILm', 'XTIUSD', 'XTIUSDm'] : []),
+    ...(clean === 'BTCUSD' || clean === 'BITCOIN' ? ['BTCUSD', 'BTCUSDm'] : []),
+    ...(clean === 'ETHUSD' || clean === 'ETHEREUM' ? ['ETHUSD', 'ETHUSDm'] : []),
+  ];
+
+  for (const cand of candidates) {
+    const match = available.find(sym => sym.toUpperCase() === cand.toUpperCase());
+    if (match) return { supported: true, instrument: match };
+  }
+
+  // Prefix fallback (e.g. XAUUSD -> XAUUSDm)
+  const prefixMatch = available.find(sym => sym.toUpperCase().startsWith(clean) && sym.length <= clean.length + 2);
+  if (prefixMatch) return { supported: true, instrument: prefixMatch };
+
+  return {
+    supported: false,
+    reason: `Instrument ${clean} is not available on Exness account #${creds.accountId}.`,
+  };
+}
+
+export function formatExnessVolume(rawSize: number, cond: ExnessInstrumentCondition): string {
+  const minV = cond.volumeMin > 0 ? cond.volumeMin : 0.01;
+  const maxV = cond.volumeMax >= minV ? cond.volumeMax : 100;
+  const step = cond.volumeStep > 0 ? cond.volumeStep : 0.01;
+  const clamped = Math.min(maxV, Math.max(minV, Number.isFinite(rawSize) ? rawSize : minV));
+  const steps = Math.max(1, Math.round(clamped / step));
+  const decimals = Math.max(0, (String(step).split('.')[1] || '').length);
+  const finalVol = Math.min(maxV, Math.max(minV, Number((steps * step).toFixed(Math.min(6, decimals)))));
+  return finalVol.toFixed(Math.min(6, Math.max(2, decimals)));
+}
+
+export function formatExnessPrice(price: number, cond: ExnessInstrumentCondition): string {
+  return Number(price).toFixed(cond.pointDigits);
+}
+
+async function pollExnessOperationStatus(
+  creds: ExnessCredentials,
+  operationId: string,
+  maxWaitMs = 3500
+): Promise<{ status: string; positionId?: string; orderId?: string; errorCode?: string; errorMessage?: string; raw?: any }> {
+  const accountId = validateExnessAccountId(creds.accountId);
+  const startedAt = Date.now();
+  while (Date.now() - startedAt < maxWaitMs) {
+    const res = await callExnessAccessPoint<Record<string, any>>({
+      creds,
+      method: 'GET',
+      pathWithQuery: `/v1/trading/accounts/${accountId}/operations/${encodeURIComponent(operationId)}`,
+    });
+    if (res.ok && res.data) {
+      const st = String(res.data.status || '').toLowerCase();
+      if (st === 'confirmed' || st === 'success' || st === 'completed' || st === 'rejected' || st === 'failed') {
+        return {
+          status: st,
+          positionId: res.data.position_id ? String(res.data.position_id) : res.data.position?.position_id ? String(res.data.position.position_id) : undefined,
+          orderId: res.data.order_id ? String(res.data.order_id) : res.data.order?.order_id ? String(res.data.order.order_id) : undefined,
+          errorCode: res.data.error_code ? String(res.data.error_code) : undefined,
+          errorMessage: res.data.error_message ? String(res.data.error_message) : undefined,
+          raw: res.data,
+        };
+      }
+    }
+    await new Promise(resolve => setTimeout(resolve, 450));
+  }
+  return { status: 'accepted' };
+}
+
+export async function openExnessPosition(
+  creds: ExnessCredentials,
+  params: {
+    instrument: string;
+    side: 'buy' | 'sell';
+    volume: number;
+    stopLossPrice?: number | null;
+    takeProfitPrice?: number | null;
+    idempotencyKey?: string;
+  }
+): Promise<ExnessOrderResult> {
+  const accountId = validateExnessAccountId(creds.accountId);
+  const condRes = await getExnessInstrumentCondition(creds, params.instrument);
+  const cond: ExnessInstrumentCondition = condRes.ok
+    ? condRes.condition
+    : { instrument: params.instrument, volumeMin: 0.01, volumeMax: 100, volumeStep: 0.01, pointDigits: 2, contractSize: 100, tradeMode: 'enabled', raw: {} };
+
+  const body: Record<string, any> = {
+    instrument: params.instrument,
+    side: params.side,
+    volume: formatExnessVolume(params.volume, cond),
+  };
+  if (params.stopLossPrice && params.stopLossPrice > 0) {
+    body.stop_loss_price = formatExnessPrice(params.stopLossPrice, cond);
+  }
+  if (params.takeProfitPrice && params.takeProfitPrice > 0) {
+    body.take_profit_price = formatExnessPrice(params.takeProfitPrice, cond);
+  }
+
+  const idem = params.idempotencyKey || `ytp-open-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+  const res = await callExnessAccessPoint<Record<string, any>>({
+    creds,
+    method: 'POST',
+    pathWithQuery: `/v1/trading/accounts/${accountId}/positions`,
+    body,
+    idempotencyKey: idem,
+  });
+
+  if (!res.ok) {
+    return {
+      ok: false,
+      statusCode: res.status,
+      errorCode: res.errorCode,
+      error: res.error || 'Exness market order failed.',
+      raw: res.data,
+    };
+  }
+
+  const operationId = res.data?.operation_id ? String(res.data.operation_id) : undefined;
+  let finalPosId: string | undefined;
+  let finalStatus = String(res.data?.status || 'accepted');
+  if (operationId) {
+    const polled = await pollExnessOperationStatus(creds, operationId);
+    finalStatus = polled.status;
+    finalPosId = polled.positionId;
+    if (polled.status === 'rejected' || polled.status === 'failed') {
+      return {
+        ok: false,
+        statusCode: 422,
+        operationId,
+        clientRequestId: idem,
+        status: polled.status,
+        errorCode: polled.errorCode,
+        error: polled.errorMessage || polled.errorCode || 'Exness order rejected.',
+        raw: polled.raw,
+      };
+    }
+  }
+
+  return {
+    ok: true,
+    statusCode: res.status,
+    operationId,
+    clientRequestId: idem,
+    positionId: finalPosId || operationId,
+    status: finalStatus,
+    raw: res.data,
+  };
+}
+
+export async function placeExnessPendingOrder(
+  creds: ExnessCredentials,
+  params: {
+    instrument: string;
+    type: 'limit' | 'stop' | 'sltp';
+    side: 'buy' | 'sell';
+    volume: number;
+    price: number;
+    stopLossPrice?: number | null;
+    takeProfitPrice?: number | null;
+    positionId?: string;
+    idempotencyKey?: string;
+  }
+): Promise<ExnessOrderResult> {
+  const accountId = validateExnessAccountId(creds.accountId);
+  const condRes = await getExnessInstrumentCondition(creds, params.instrument);
+  const cond: ExnessInstrumentCondition = condRes.ok
+    ? condRes.condition
+    : { instrument: params.instrument, volumeMin: 0.01, volumeMax: 100, volumeStep: 0.01, pointDigits: 2, contractSize: 100, tradeMode: 'enabled', raw: {} };
+
+  const body: Record<string, any> = {
+    type: params.type,
+    instrument: params.instrument,
+    side: params.side,
+    volume: formatExnessVolume(params.volume, cond),
+    price: formatExnessPrice(params.price, cond),
+  };
+  if (params.stopLossPrice && params.stopLossPrice > 0) {
+    body.stop_loss_price = formatExnessPrice(params.stopLossPrice, cond);
+  }
+  if (params.takeProfitPrice && params.takeProfitPrice > 0) {
+    body.take_profit_price = formatExnessPrice(params.takeProfitPrice, cond);
+  }
+  if (params.positionId) {
+    body.position_id = params.positionId;
+  }
+
+  const idem = params.idempotencyKey || `ytp-ord-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+  const res = await callExnessAccessPoint<Record<string, any>>({
+    creds,
+    method: 'POST',
+    pathWithQuery: `/v1/trading/accounts/${accountId}/orders`,
+    body,
+    idempotencyKey: idem,
+  });
+
+  if (!res.ok) {
+    return {
+      ok: false,
+      statusCode: res.status,
+      errorCode: res.errorCode,
+      error: res.error || 'Exness pending order failed.',
+      raw: res.data,
+    };
+  }
+
+  const operationId = res.data?.operation_id ? String(res.data.operation_id) : undefined;
+  let finalOrderId: string | undefined;
+  let finalStatus = String(res.data?.status || 'accepted');
+  if (operationId) {
+    const polled = await pollExnessOperationStatus(creds, operationId);
+    finalStatus = polled.status;
+    finalOrderId = polled.orderId;
+    if (polled.status === 'rejected' || polled.status === 'failed') {
+      return {
+        ok: false,
+        statusCode: 422,
+        operationId,
+        clientRequestId: idem,
+        status: polled.status,
+        errorCode: polled.errorCode,
+        error: polled.errorMessage || polled.errorCode || 'Exness pending order rejected.',
+        raw: polled.raw,
+      };
+    }
+  }
+
+  return {
+    ok: true,
+    statusCode: res.status,
+    operationId,
+    clientRequestId: idem,
+    orderId: finalOrderId || operationId,
+    status: finalStatus,
+    raw: res.data,
+  };
+}
+
+export async function closeExnessPosition(
+  creds: ExnessCredentials,
+  params: { positionId: string; volume?: number; idempotencyKey?: string }
+): Promise<ExnessOrderResult> {
+  const accountId = validateExnessAccountId(creds.accountId);
+  const posId = encodeURIComponent(String(params.positionId || '').trim());
+  const qs = params.volume && params.volume > 0 ? `?volume=${encodeURIComponent(String(params.volume))}` : '';
+  const idem = params.idempotencyKey || `ytp-close-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+
+  const res = await callExnessAccessPoint<Record<string, any>>({
+    creds,
+    method: 'DELETE',
+    pathWithQuery: `/v1/trading/accounts/${accountId}/positions/${posId}${qs}`,
+    idempotencyKey: idem,
+  });
+
+  if (!res.ok) {
+    return {
+      ok: false,
+      statusCode: res.status,
+      errorCode: res.errorCode,
+      error: res.error || 'Exness close position failed.',
+      raw: res.data,
+    };
+  }
+
+  return {
+    ok: true,
+    statusCode: res.status,
+    operationId: res.data?.operation_id ? String(res.data.operation_id) : undefined,
+    clientRequestId: idem,
+    status: String(res.data?.status || 'accepted'),
+    raw: res.data,
+  };
+}
+
+export async function cancelExnessOrder(
+  creds: ExnessCredentials,
+  params: { orderId: string; idempotencyKey?: string }
+): Promise<ExnessOrderResult> {
+  const accountId = validateExnessAccountId(creds.accountId);
+  const ordId = encodeURIComponent(String(params.orderId || '').trim());
+  const idem = params.idempotencyKey || `ytp-cancel-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+
+  const res = await callExnessAccessPoint<Record<string, any>>({
+    creds,
+    method: 'DELETE',
+    pathWithQuery: `/v1/trading/accounts/${accountId}/orders/${ordId}`,
+    idempotencyKey: idem,
+  });
+
+  if (!res.ok) {
+    return {
+      ok: false,
+      statusCode: res.status,
+      errorCode: res.errorCode,
+      error: res.error || 'Exness cancel order failed.',
+      raw: res.data,
+    };
+  }
+
+  return {
+    ok: true,
+    statusCode: res.status,
+    operationId: res.data?.operation_id ? String(res.data.operation_id) : undefined,
+    clientRequestId: idem,
+    status: String(res.data?.status || 'accepted'),
+    raw: res.data,
+  };
+}
+
+export async function getExnessCandles(
+  creds: ExnessCredentials,
+  params: { instrument: string; timeframe?: string; fromIso?: string; count?: number; priceType?: 'bid' | 'ask' }
+): Promise<{ ok: true; candles: ExnessCandle[] } | { ok: false; error: string }> {
+  const accountId = validateExnessAccountId(creds.accountId);
+  const tf = params.timeframe || 'M1';
+  const count = Math.max(1, Math.min(500, params.count || 120));
+  const fromIso = params.fromIso || new Date(Date.now() - count * 60 * 1000).toISOString();
+  const priceType = params.priceType || 'bid';
+
+  const query = `instrument=${encodeURIComponent(params.instrument)}&timeframe=${encodeURIComponent(tf)}&from=${encodeURIComponent(fromIso)}&count=${count}&price_type=${priceType}`;
+  const res = await callExnessAccessPoint<any>({
+    creds,
+    method: 'GET',
+    pathWithQuery: `/v1/market-data/accounts/${accountId}/candles?${query}`,
+  });
+
+  if (!res.ok || !res.data) {
+    return { ok: false, error: res.error || 'Could not load Exness candles.' };
+  }
+
+  const list = Array.isArray(res.data.candles) ? res.data.candles : Array.isArray(res.data) ? res.data : [];
+  const candles: ExnessCandle[] = list
+    .map((c: any) => {
+      const ts = typeof c.time === 'number' ? c.time : Date.parse(String(c.open_time || c.time || ''));
+      const o = num(c.open ?? c.o, 0);
+      const h = num(c.high ?? c.h, o);
+      const l = num(c.low ?? c.l, o);
+      const cl = num(c.close ?? c.c, o);
+      return {
+        timestamp: Number.isFinite(ts) ? ts : 0,
+        open: o,
+        high: h,
+        low: l,
+        close: cl,
+        volume: num(c.volume ?? c.v, 0),
+      };
+    })
+    .filter((c: ExnessCandle) => c.timestamp > 0 && c.close > 0);
+
+  return { ok: true, candles };
+}
+
+export async function verifyAndSyncExnessAccount(creds: ExnessCredentials): Promise<
+  | {
+      ok: true;
+      accessPoint: string;
+      details: ExnessAccountDetails;
+      snapshot: ExnessTradingSnapshot;
+      instrumentsCount: number;
+    }
+  | { ok: false; status: number; error: string; errorCode?: string }
+> {
+  const detailsRes = await getExnessAccountDetails(creds);
+  if (!detailsRes.ok) {
+    return detailsRes;
+  }
+
+  const credsWithAp: ExnessCredentials = {
+    ...creds,
+    accessPoint: detailsRes.accessPoint,
+  };
+
+  const snapRes = await getExnessTradingSnapshot(credsWithAp);
+  if (!snapRes.ok) {
+    // If trade_mode is trading_disabled, snapshot may be unavailable while account details succeeded
+    return {
+      ok: true,
+      accessPoint: detailsRes.accessPoint,
+      details: detailsRes.details,
+      snapshot: {
+        balance: 0,
+        equity: 0,
+        freeMargin: 0,
+        usedMargin: 0,
+        unrealizedPnl: 0,
+        currency: detailsRes.details.currency,
+        positions: [],
+        orders: [],
+        raw: {},
+      },
+      instrumentsCount: 0,
+    };
+  }
+
+  const instRes = await getExnessAvailableInstruments(credsWithAp, true);
+  return {
+    ok: true,
+    accessPoint: detailsRes.accessPoint,
+    details: detailsRes.details,
+    snapshot: {
+      ...snapRes.snapshot,
+      currency: snapRes.snapshot.currency || detailsRes.details.currency,
+    },
+    instrumentsCount: instRes.ok ? instRes.instruments.length : 0,
+  };
+}

@@ -1,0 +1,279 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  initializeApp,
+  getApps,
+  applicationDefault,
+  cert,
+  App as FirebaseAdminApp,
+} from 'firebase-admin/app';
+import { getFirestore, Firestore } from 'firebase-admin/firestore';
+import type { StoredEncryptedBrokerCreds } from '../vaultStore';
+
+const PRODUCTION_FIRESTORE_DB_ID = 'ai-studio-capitalcomrenkoa-51c13232-27aa-45fd-b7c0-88b3ace1042e';
+const USERS_STATE_COLLECTION = 'youtra_users_state';
+const USERS_STATE_DOC_ID = 'primary';
+const BROKER_ACCOUNTS_COLLECTION = 'youtra_broker_accounts';
+
+export type SupportedBrokerType = 'CAPITAL_COM' | 'EXNESS';
+
+export interface PersistedBrokerAccountDoc {
+  id: string;
+  brokerType: SupportedBrokerType;
+  name: string;
+  role: 'ADMIN' | 'MEMBER';
+  ownerUserId: string | null;
+  accountId: string;
+  currency: string;
+  discoveryBaseUrl?: string;
+  accessPoint?: string;
+  copyTradingEnabled: boolean;
+  lotMultiplier: number;
+  symbols: string[];
+  encryptedCreds: StoredEncryptedBrokerCreds | null;
+  updatedAt: string;
+  updatedByRevision: string;
+}
+
+export interface PersistenceHealthSnapshot {
+  enabled: boolean;
+  firestoreConnected: boolean;
+  projectId: string | null;
+  databaseId: string | null;
+  usersHydrated: boolean;
+  brokerAccountsHydrated: boolean;
+  lastError: string | null;
+  lastSyncAt: string | null;
+}
+
+let cachedDb: Firestore | null = null;
+let initAttempted = false;
+let resolvedProjectId: string | null = null;
+let resolvedDatabaseId: string | null = null;
+let lastFirestoreError: string | null = null;
+let lastFirestoreSyncAt: string | null = null;
+let usersHydratedFlag = false;
+let brokerAccountsHydratedFlag = false;
+let firestoreConnectedFlag = false;
+
+function loadFirebaseConfig(): { projectId: string; firestoreDatabaseId: string } | null {
+  try {
+    const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+    if (!fs.existsSync(cfgPath)) return null;
+    const raw = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+    const projectId = String(raw?.projectId || '').trim();
+    const firestoreDatabaseId = String(raw?.firestoreDatabaseId || '').trim();
+    if (!projectId || projectId === 'remixed-project-id') return null;
+    return { projectId, firestoreDatabaseId };
+  } catch {
+    return null;
+  }
+}
+
+function parseServiceAccountEnv(): Record<string, any> | null {
+  const raw = (process.env.FIREBASE_SERVICE_ACCOUNT_JSON || '').trim();
+  if (!raw) return null;
+  try {
+    const decoded = raw.startsWith('{') ? raw : Buffer.from(raw, 'base64').toString('utf8');
+    const obj = JSON.parse(decoded);
+    if (obj?.project_id && obj?.private_key && obj?.client_email) return obj;
+  } catch {
+    // ignore malformed env
+  }
+  return null;
+}
+
+function getPersistenceFirestoreDb(): Firestore | null {
+  if (initAttempted) return cachedDb;
+  initAttempted = true;
+
+  const cfg = loadFirebaseConfig();
+  if (!cfg) {
+    lastFirestoreError = 'firebase-applet-config.json missing';
+    return null;
+  }
+
+  const effectiveDbId = (process.env.CANDIDATE_FIRESTORE_DATABASE_ID || cfg.firestoreDatabaseId || '(default)').trim();
+  resolvedProjectId = cfg.projectId;
+  resolvedDatabaseId = effectiveDbId;
+
+  // Candidate mode must never access production Firestore
+  if (process.env.CANDIDATE_VERIFICATION_MODE === 'true' && effectiveDbId === PRODUCTION_FIRESTORE_DB_ID) {
+    lastFirestoreError = 'Candidate verification mode blocked from production Firestore';
+    return null;
+  }
+
+  try {
+    const appName = `youtra_persistence_${cfg.projectId}_${effectiveDbId}`;
+    let app: FirebaseAdminApp;
+    const existing = getApps().find(a => a.name === appName);
+    if (existing) {
+      app = existing;
+    } else {
+      const sa = parseServiceAccountEnv();
+      app = initializeApp(
+        {
+          credential: sa ? cert(sa as any) : applicationDefault(),
+          projectId: cfg.projectId,
+        },
+        appName
+      );
+    }
+
+    cachedDb = effectiveDbId && effectiveDbId !== '(default)' ? getFirestore(app, effectiveDbId) : getFirestore(app);
+    return cachedDb;
+  } catch (err: any) {
+    lastFirestoreError = err?.message || 'Could not initialize Firestore persistence';
+    return null;
+  }
+}
+
+export function getPersistenceHealth(): PersistenceHealthSnapshot {
+  getPersistenceFirestoreDb();
+  return {
+    enabled: Boolean(cachedDb),
+    firestoreConnected: firestoreConnectedFlag,
+    projectId: resolvedProjectId,
+    databaseId: resolvedDatabaseId,
+    usersHydrated: usersHydratedFlag,
+    brokerAccountsHydrated: brokerAccountsHydratedFlag,
+    lastError: lastFirestoreError,
+    lastSyncAt: lastFirestoreSyncAt,
+  };
+}
+
+/**
+ * RAM-first startup hydration for users, subscriptions, and active sessions.
+ * Non-blocking 4-second timeout so server startup & live trading are never delayed.
+ */
+export async function loadUsersStateFromFirestore<T = Record<string, any>>(): Promise<T | null> {
+  const db = getPersistenceFirestoreDb();
+  if (!db) return null;
+  try {
+    const snap = await Promise.race([
+      db.collection(USERS_STATE_COLLECTION).doc(USERS_STATE_DOC_ID).get(),
+      new Promise<null>(resolve => setTimeout(() => resolve(null), 4000)),
+    ]);
+    if (!snap) {
+      lastFirestoreError = 'Users hydration timed out (falling back to local state)';
+      return null;
+    }
+    firestoreConnectedFlag = true;
+    usersHydratedFlag = true;
+    lastFirestoreError = null;
+    lastFirestoreSyncAt = new Date().toISOString();
+    if (!snap.exists) return null;
+    return (snap.data() || null) as T | null;
+  } catch (err: any) {
+    lastFirestoreError = err?.message || 'Users Firestore read unavailable';
+    return null;
+  }
+}
+
+let pendingUsersPayload: Record<string, any> | null = null;
+let usersFlushTimer: ReturnType<typeof setTimeout> | null = null;
+
+/**
+ * Async write-behind persistence for users/subscriptions.
+ * Coalesces rapid updates (500ms) and NEVER blocks request handlers or trading loops.
+ */
+export function scheduleUsersStateFirestoreWrite(payload: Record<string, any>): void {
+  const db = getPersistenceFirestoreDb();
+  if (!db) return;
+  pendingUsersPayload = payload;
+  if (usersFlushTimer) return;
+  usersFlushTimer = setTimeout(async () => {
+    usersFlushTimer = null;
+    const toWrite = pendingUsersPayload;
+    pendingUsersPayload = null;
+    if (!toWrite) return;
+    try {
+      await db
+        .collection(USERS_STATE_COLLECTION)
+        .doc(USERS_STATE_DOC_ID)
+        .set(
+          {
+            ...toWrite,
+            updatedByRevision: process.env.K_REVISION || 'node-server',
+          },
+          { merge: true }
+        );
+      firestoreConnectedFlag = true;
+      lastFirestoreError = null;
+      lastFirestoreSyncAt = new Date().toISOString();
+    } catch (err: any) {
+      lastFirestoreError = err?.message || 'Users Firestore background write skipped';
+    }
+  }, 500);
+}
+
+/**
+ * Loads all encrypted multi-broker account documents from Firestore on startup.
+ */
+export async function loadBrokerAccountsFromFirestore(): Promise<PersistedBrokerAccountDoc[]> {
+  const db = getPersistenceFirestoreDb();
+  if (!db) return [];
+  try {
+    const snap = await Promise.race([
+      db.collection(BROKER_ACCOUNTS_COLLECTION).get(),
+      new Promise<null>(resolve => setTimeout(() => resolve(null), 4000)),
+    ]);
+    if (!snap) {
+      lastFirestoreError = 'Broker accounts hydration timed out';
+      return [];
+    }
+    firestoreConnectedFlag = true;
+    brokerAccountsHydratedFlag = true;
+    lastFirestoreError = null;
+    lastFirestoreSyncAt = new Date().toISOString();
+    return snap.docs.map(d => d.data() as PersistedBrokerAccountDoc);
+  } catch (err: any) {
+    lastFirestoreError = err?.message || 'Broker accounts Firestore read unavailable';
+    return [];
+  }
+}
+
+/**
+ * Async write-behind save for a single encrypted multi-broker account document.
+ * NEVER stores plaintext credentials (caller passes AES-256-GCM encryptedCreds envelope).
+ */
+export function saveBrokerAccountToFirestoreAsync(doc: PersistedBrokerAccountDoc): void {
+  const db = getPersistenceFirestoreDb();
+  if (!db) return;
+  if (!doc.id || !/^[a-zA-Z0-9_-]{2,80}$/.test(doc.id)) return;
+  void db
+    .collection(BROKER_ACCOUNTS_COLLECTION)
+    .doc(doc.id)
+    .set(
+      {
+        ...doc,
+        updatedAt: new Date().toISOString(),
+        updatedByRevision: process.env.K_REVISION || 'node-server',
+      },
+      { merge: true }
+    )
+    .then(() => {
+      firestoreConnectedFlag = true;
+      lastFirestoreError = null;
+      lastFirestoreSyncAt = new Date().toISOString();
+    })
+    .catch((err: any) => {
+      lastFirestoreError = err?.message || 'Broker account Firestore write skipped';
+    });
+}
+
+export function deleteBrokerAccountFromFirestoreAsync(portfolioId: string): void {
+  const db = getPersistenceFirestoreDb();
+  if (!db) return;
+  if (!portfolioId || !/^[a-zA-Z0-9_-]{2,80}$/.test(portfolioId)) return;
+  void db
+    .collection(BROKER_ACCOUNTS_COLLECTION)
+    .doc(portfolioId)
+    .delete()
+    .then(() => {
+      lastFirestoreSyncAt = new Date().toISOString();
+    })
+    .catch((err: any) => {
+      lastFirestoreError = err?.message || 'Broker account Firestore delete skipped';
+    });
+}

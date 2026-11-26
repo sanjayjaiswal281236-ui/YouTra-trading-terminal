@@ -54,5 +54,17 @@ service cloud.firestore {
     match /terminal_operator_audit_logs/{auditId} {
       allow read, write: if false;
     }
+
+    // Server-only multi-user accounts, trial/subscription timers, sessions, and settings.
+    // Accessed strictly via server-side firebase-admin IAM credentials.
+    match /youtra_users_state/{docId} {
+      allow read, write: if false;
+    }
+
+    // Server-only AES-256-GCM encrypted Capital.com and Exness multi-broker accounts.
+    // Accessed strictly via server-side firebase-admin IAM credentials.
+    match /youtra_broker_accounts/{accountId} {
+      allow read, write: if false;
+    }
   }
 }

@@ -4195,6 +4195,64 @@ export class PersistentSecurityStore {
     }
   }
 
+  async encryptJsonPayload(
+    payload: Record<string, unknown>
+  ): Promise<{ ok: true; envelope: StoredEncryptedBrokerCreds } | { ok: false; errorCode: string; message: string }> {
+    const { key, status } = await this.resolveEncryptionKeyMaterial();
+    if (!key || !status.available) {
+      return {
+        ok: false,
+        errorCode: status.reason || 'ENCRYPTION_KEY_MISSING',
+        message: 'Encryption key (TERMINAL_ENCRYPTION_KEY) is not configured; skipping encrypted Firestore credential write.',
+      };
+    }
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+    const plaintext = JSON.stringify(payload);
+    const encrypted = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
+    const tag = cipher.getAuthTag();
+    return {
+      ok: true,
+      envelope: {
+        iv: iv.toString('base64'),
+        tag: tag.toString('base64'),
+        ciphertext: encrypted.toString('base64'),
+        keyVersion: status.keyVersion,
+      },
+    };
+  }
+
+  async decryptJsonPayload<T = Record<string, unknown>>(
+    enc?: StoredEncryptedBrokerCreds | null
+  ): Promise<{ ok: true; payload: T } | { ok: false; errorCode: string; message: string }> {
+    if (!enc || !enc.iv || !enc.tag || !enc.ciphertext) {
+      return { ok: false, errorCode: 'NOT_CONFIGURED', message: 'No encrypted payload stored.' };
+    }
+    const { key, status } = await this.resolveEncryptionKeyMaterial();
+    if (!key || !status.available) {
+      return {
+        ok: false,
+        errorCode: status.reason || 'ENCRYPTION_KEY_MISSING',
+        message: 'Encryption key is unavailable; unable to decrypt stored broker payload.',
+      };
+    }
+    try {
+      const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(enc.iv, 'base64'));
+      decipher.setAuthTag(Buffer.from(enc.tag, 'base64'));
+      const decrypted = Buffer.concat([
+        decipher.update(Buffer.from(enc.ciphertext, 'base64')),
+        decipher.final(),
+      ]).toString('utf8');
+      return { ok: true, payload: JSON.parse(decrypted) as T };
+    } catch {
+      return {
+        ok: false,
+        errorCode: 'DECRYPTION_FAILED',
+        message: 'Unable to decrypt stored broker payload with active encryption key.',
+      };
+    }
+  }
+
   hashUserPasscode(passcode: string): { salt: string; hash: string } {
     const salt = crypto.randomBytes(16).toString('hex');
     const derived = crypto.scryptSync(passcode, salt, 64).toString('hex');

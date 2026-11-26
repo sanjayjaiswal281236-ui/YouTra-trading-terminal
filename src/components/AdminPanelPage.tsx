@@ -416,7 +416,8 @@ export const AdminPanelPage: React.FC<AdminPanelPageProps> = ({ portfolios, onRe
                     <option value="">Link Broker Account…</option>
                     {portfolios.map(p => (
                       <option key={p.id} value={p.id}>
-                        {p.name} (${(p.availableMargin || p.balance || 0).toFixed(2)})
+                        [{p.brokerType === 'EXNESS' ? 'Exness' : 'Capital.com'}] {p.name} ($
+                        {(p.availableMargin || p.balance || 0).toFixed(2)})
                       </option>
                     ))}
                   </select>
