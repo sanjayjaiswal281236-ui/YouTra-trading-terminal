@@ -8,3 +8,4 @@ coverage/
 !.env.example
 .server_auth_secret
 .terminal_vault.json
+youtra_users_state.json

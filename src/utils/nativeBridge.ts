@@ -270,22 +270,11 @@ async function executeApiFetch(
   }
 
   const host = typeof window !== 'undefined' ? window.location?.hostname || '' : '';
-  const shouldRewriteOrigin =
-    isCapacitorRuntime() ||
-    isElectronOrMacNativeRuntime() ||
-    host === 'localhost' ||
-    host === '127.0.0.1' ||
-    host === '' ||
-    Boolean(safeGetStorage(STORAGE_BACKEND_URL_KEY));
+  const isNativeShell = isCapacitorRuntime() || isElectronOrMacNativeRuntime() || host === '';
 
-  // Only rewrite origin when running in native WebView or explicit backend URL override (browser preview stays same-origin unless overridden)
-  const useCloudOrigin =
-    isCapacitorRuntime() ||
-    isElectronOrMacNativeRuntime() ||
-    Boolean(safeGetStorage(STORAGE_BACKEND_URL_KEY)) ||
-    (shouldRewriteOrigin && host === '');
-
-  const targetUrl = useCloudOrigin ? `${getCloudBackendUrl()}${relativeApiPath}` : relativeApiPath;
+  // In normal web browsers (including Cloud Run and AI Studio preview), ALWAYS stay same-origin for /api/*
+  // so a stale saved localStorage backend URL from native app setup can never cause CORS / "Failed to fetch" errors.
+  const targetUrl = isNativeShell ? `${getCloudBackendUrl()}${relativeApiPath}` : relativeApiPath;
 
   const mergedHeaders = new Headers(isRequestObj ? input.headers : undefined);
   if (init?.headers) {
@@ -447,10 +436,9 @@ export function installNativeApiBridge(timeoutMs: number = DEFAULT_API_TIMEOUT_M
   }
 
   const isNativeShell = isCapacitorRuntime() || isElectronOrMacNativeRuntime();
-  const hasCustomBackendOverride = Boolean(safeGetStorage(STORAGE_BACKEND_URL_KEY));
 
-  // In ordinary browser preview with no custom backend override, leave native window.fetch untouched
-  if (!isNativeShell && !hasCustomBackendOverride) {
+  // In ordinary web browsers, leave native window.fetch completely untouched
+  if (!isNativeShell) {
     fetchInterceptorInstalled = true;
     return;
   }

@@ -336,7 +336,7 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
   res.setHeader(
     'Access-Control-Allow-Headers',
-    'Content-Type, Authorization, X-Device-Session-Token, X-App-Bundle-Id, X-Client-Platform, X-Client-Device-Id, X-Operator-Recovery-Secret, X-Operator-Id, X-Requested-With'
+    'Content-Type, Authorization, X-User-Auth-Token, X-Device-Session-Token, X-App-Bundle-Id, X-Client-Platform, X-Client-Device-Id, X-Operator-Recovery-Secret, X-Operator-Id, X-Requested-With'
   );
   if (req.method === 'OPTIONS') {
     res.status(204).end();

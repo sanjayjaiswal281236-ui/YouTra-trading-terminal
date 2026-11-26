@@ -84,16 +84,55 @@ export const UserAuthScreen: React.FC<UserAuthScreenProps> = ({
   const handleGoogleSignIn = async () => {
     setErrorMsg(null);
     setGoogleBusy(true);
+    let idToken = '';
     try {
-      const { idToken } = await signInWithGooglePopup();
-      const res = await apiFetch('/api/users/google-login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({ idToken }),
-      });
+      const popupResult = await signInWithGooglePopup();
+      idToken = popupResult.idToken;
+    } catch (err: any) {
+      const code = String(err?.code || '');
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        setErrorMsg('Google sign-in popup was closed. Tap Continue with Google to try again.');
+      } else if (code === 'auth/popup-blocked') {
+        setErrorMsg('Pop-up was blocked by your browser. Please allow pop-ups for YouTra Pro and try again.');
+      } else if (code === 'auth/unauthorized-domain') {
+        setErrorMsg(
+          `This domain (${window.location.hostname}) is not authorized in Firebase Auth. Add it under Firebase Console → Authentication → Settings → Authorised domains.`
+        );
+      } else if (code === 'auth/network-request-failed') {
+        setErrorMsg('Could not reach Google sign-in servers. Check your internet connection or disable any ad/tracker blocker and retry.');
+      } else if (code === 'auth/operation-not-allowed') {
+        setErrorMsg('Google Sign-In is disabled in Firebase Console. Enable Google under Authentication → Sign-in method.');
+      } else {
+        setErrorMsg(err?.message || 'Unable to start Google sign-in popup. Please try again.');
+      }
+      setGoogleBusy(false);
+      return;
+    }
+
+    try {
+      const postToken = () =>
+        apiFetch(
+          '/api/users/google-login',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            body: JSON.stringify({ idToken }),
+          },
+          20000
+        );
+
+      let res: Response;
+      try {
+        res = await postToken();
+      } catch {
+        // Retry once after brief delay in case connection dropped while switching back from Google popup
+        await new Promise(r => setTimeout(r, 400));
+        res = await postToken();
+      }
+
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setErrorMsg(data.error || 'Google sign-in failed. Please try again.');
+        setErrorMsg(data.error || `Server verification failed (HTTP ${res.status}). Please try again.`);
         return;
       }
       if (data.token) {
@@ -103,18 +142,9 @@ export const UserAuthScreen: React.FC<UserAuthScreenProps> = ({
         onAuthSuccess(data.user, data.settings || settings);
       }
     } catch (err: any) {
-      const code = String(err?.code || '');
-      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-        setErrorMsg('Google sign-in popup was closed. Tap Continue with Google to try again.');
-      } else if (code === 'auth/popup-blocked') {
-        setErrorMsg('Pop-up was blocked by your browser. Please allow pop-ups for YouTra Pro and try again.');
-      } else if (code === 'auth/unauthorized-domain') {
-        setErrorMsg(
-          `This domain (${window.location.hostname}) is not yet listed under Firebase Authorized Domains. Add it in Firebase Console → Authentication → Settings → Authorized domains, or sign in with Email below.`
-        );
-      } else {
-        setErrorMsg(err?.message || 'Unable to complete Google sign-in. Please try again.');
-      }
+      setErrorMsg(
+        `Could not reach YouTra Pro server after Google sign-in (${err?.message || 'network error'}). Please refresh the page and try again.`
+      );
     } finally {
       setGoogleBusy(false);
     }
