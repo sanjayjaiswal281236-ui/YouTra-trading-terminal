@@ -283,7 +283,7 @@ export interface SymbolMarket {
   unitDescription: string;
   brokerSpecs?: InstrumentBrokerSpecs;
   diagnostics?: ExecutionDiagnostics;
-  dataSource?: 'CAPITAL' | 'YAHOO' | 'CACHED_SEED' | 'NONE';
+  dataSource?: 'CAPITAL' | 'EXNESS' | 'YAHOO' | 'CACHED_SEED' | 'NONE';
   dataSourceLabel?: string;
   config: SymbolStrategyConfig;
 }

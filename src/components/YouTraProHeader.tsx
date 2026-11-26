@@ -18,6 +18,7 @@ import { useAnimatedNumber } from '../hooks/usePriceFlash';
 import { apiFetch } from '../utils/nativeBridge';
 
 interface BrokerSearchMarket {
+  broker?: string;
   brokerEpic: string;
   name: string;
   instrumentType: string;
@@ -172,7 +173,7 @@ export const YouTraProHeader: React.FC<YouTraProHeaderProps> = ({
       const res = await apiFetch('/api/instruments/add', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({ brokerEpic: market.brokerEpic }),
+        body: JSON.stringify({ brokerEpic: market.brokerEpic, broker: market.broker }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.ok) {

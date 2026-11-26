@@ -4789,6 +4789,10 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                             <span className="text-[8px] font-bold px-1 py-0.5 rounded bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-500/30">
                               LIVE
                             </span>
+                          ) : activeSymbol.dataSource === 'EXNESS' ? (
+                            <span className="text-[8px] font-bold px-1 py-0.5 rounded bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-500/30">
+                              EXNESS LIVE
+                            </span>
                           ) : activeSymbol.dataSource === 'YAHOO' ? (
                             <span className="text-[8px] font-bold px-1 py-0.5 rounded bg-amber-50 dark:bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-500/40">
                               FALLBACK

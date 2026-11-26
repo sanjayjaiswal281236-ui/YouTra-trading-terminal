@@ -985,22 +985,121 @@ export async function cancelExnessOrder(
   };
 }
 
+export async function modifyExnessPositionSlTp(
+  creds: ExnessCredentials,
+  params: {
+    positionId: string;
+    instrument: string;
+    stopLossPrice?: number | null;
+    takeProfitPrice?: number | null;
+    idempotencyKey?: string;
+  }
+): Promise<ExnessOrderResult> {
+  const accountId = validateExnessAccountId(creds.accountId);
+  const posId = encodeURIComponent(String(params.positionId || '').trim());
+  const condRes = await getExnessInstrumentCondition(creds, params.instrument);
+  const cond: ExnessInstrumentCondition = condRes.ok
+    ? condRes.condition
+    : { instrument: params.instrument, volumeMin: 0.01, volumeMax: 100, volumeStep: 0.01, pointDigits: 2, contractSize: 100, tradeMode: 'enabled', raw: {} };
+
+  const body: Record<string, any> = {};
+  if (params.stopLossPrice !== undefined) {
+    body.stop_loss_price =
+      params.stopLossPrice && params.stopLossPrice > 0 ? formatExnessPrice(params.stopLossPrice, cond) : null;
+  }
+  if (params.takeProfitPrice !== undefined) {
+    body.take_profit_price =
+      params.takeProfitPrice && params.takeProfitPrice > 0 ? formatExnessPrice(params.takeProfitPrice, cond) : null;
+  }
+
+  const idem = params.idempotencyKey || `ytp-mod-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+  const res = await callExnessAccessPoint<Record<string, any>>({
+    creds,
+    method: 'PATCH',
+    pathWithQuery: `/v1/trading/accounts/${accountId}/positions/${posId}`,
+    body,
+    idempotencyKey: idem,
+  });
+
+  if (!res.ok) {
+    return {
+      ok: false,
+      statusCode: res.status,
+      errorCode: res.errorCode,
+      error: res.error || 'Exness modify position SL/TP failed.',
+      raw: res.data,
+    };
+  }
+
+  return {
+    ok: true,
+    statusCode: res.status,
+    operationId: res.data?.operation_id ? String(res.data.operation_id) : undefined,
+    clientRequestId: idem,
+    positionId: String(params.positionId),
+    status: String(res.data?.status || 'accepted'),
+    raw: res.data,
+  };
+}
+
+let preferredExnessTimeframeStyle: 'upper' | 'lower' = 'upper';
+
+function normalizeExnessTimeframe(tfRaw: string, style: 'upper' | 'lower'): { tf: string; minutes: number } {
+  const up = String(tfRaw || 'M15').trim().toUpperCase();
+  const table: Record<string, { upper: string; lower: string; minutes: number }> = {
+    M1: { upper: 'M1', lower: '1m', minutes: 1 },
+    '1M': { upper: 'M1', lower: '1m', minutes: 1 },
+    M5: { upper: 'M5', lower: '5m', minutes: 5 },
+    '5M': { upper: 'M5', lower: '5m', minutes: 5 },
+    M15: { upper: 'M15', lower: '15m', minutes: 15 },
+    '15M': { upper: 'M15', lower: '15m', minutes: 15 },
+    M30: { upper: 'M30', lower: '30m', minutes: 30 },
+    '30M': { upper: 'M30', lower: '30m', minutes: 30 },
+    H1: { upper: 'H1', lower: '1h', minutes: 60 },
+    '1H': { upper: 'H1', lower: '1h', minutes: 60 },
+    H4: { upper: 'H4', lower: '4h', minutes: 240 },
+    '4H': { upper: 'H4', lower: '4h', minutes: 240 },
+    D1: { upper: 'D1', lower: '1d', minutes: 1440 },
+    '1D': { upper: 'D1', lower: '1d', minutes: 1440 },
+  };
+  const entry = table[up] || { upper: up, lower: up.toLowerCase(), minutes: 15 };
+  return { tf: style === 'upper' ? entry.upper : entry.lower, minutes: entry.minutes };
+}
+
 export async function getExnessCandles(
   creds: ExnessCredentials,
   params: { instrument: string; timeframe?: string; fromIso?: string; count?: number; priceType?: 'bid' | 'ask' }
 ): Promise<{ ok: true; candles: ExnessCandle[] } | { ok: false; error: string }> {
   const accountId = validateExnessAccountId(creds.accountId);
-  const tf = params.timeframe || 'M1';
   const count = Math.max(1, Math.min(500, params.count || 120));
-  const fromIso = params.fromIso || new Date(Date.now() - count * 60 * 1000).toISOString();
   const priceType = params.priceType || 'bid';
 
-  const query = `instrument=${encodeURIComponent(params.instrument)}&timeframe=${encodeURIComponent(tf)}&from=${encodeURIComponent(fromIso)}&count=${count}&price_type=${priceType}`;
-  const res = await callExnessAccessPoint<any>({
-    creds,
-    method: 'GET',
-    pathWithQuery: `/v1/market-data/accounts/${accountId}/candles?${query}`,
-  });
+  const firstStyle = preferredExnessTimeframeStyle;
+  const altStyle: 'upper' | 'lower' = firstStyle === 'upper' ? 'lower' : 'upper';
+  const primarySpec = normalizeExnessTimeframe(params.timeframe || 'M15', firstStyle);
+  const lookbackMs = Math.ceil(count * primarySpec.minutes * 60 * 1000 * 1.6);
+  const fromIso = params.fromIso || new Date(Date.now() - lookbackMs).toISOString();
+
+  const fetchWithTf = async (tf: string) => {
+    const query = `instrument=${encodeURIComponent(params.instrument)}&timeframe=${encodeURIComponent(tf)}&from=${encodeURIComponent(fromIso)}&count=${count}&price_type=${priceType}`;
+    return callExnessAccessPoint<any>({
+      creds,
+      method: 'GET',
+      pathWithQuery: `/v1/market-data/accounts/${accountId}/candles?${query}`,
+    });
+  };
+
+  let res = await fetchWithTf(primarySpec.tf);
+  if (!res.ok && (res.status === 400 || res.status === 422)) {
+    const altSpec = normalizeExnessTimeframe(params.timeframe || 'M15', altStyle);
+    if (altSpec.tf !== primarySpec.tf) {
+      const retry = await fetchWithTf(altSpec.tf);
+      if (retry.ok) {
+        preferredExnessTimeframeStyle = altStyle;
+        res = retry;
+      }
+    }
+  }
 
   if (!res.ok || !res.data) {
     return { ok: false, error: res.error || 'Could not load Exness candles.' };
@@ -1009,7 +1108,14 @@ export async function getExnessCandles(
   const list = Array.isArray(res.data.candles) ? res.data.candles : Array.isArray(res.data) ? res.data : [];
   const candles: ExnessCandle[] = list
     .map((c: any) => {
-      const ts = typeof c.time === 'number' ? c.time : Date.parse(String(c.open_time || c.time || ''));
+      let ts = 0;
+      if (typeof c.time === 'number') {
+        ts = c.time < 1e12 ? c.time * 1000 : c.time;
+      } else if (typeof c.timestamp === 'number') {
+        ts = c.timestamp < 1e12 ? c.timestamp * 1000 : c.timestamp;
+      } else {
+        ts = Date.parse(String(c.open_time || c.time || c.timestamp || ''));
+      }
       const o = num(c.open ?? c.o, 0);
       const h = num(c.high ?? c.h, o);
       const l = num(c.low ?? c.l, o);
@@ -1023,7 +1129,8 @@ export async function getExnessCandles(
         volume: num(c.volume ?? c.v, 0),
       };
     })
-    .filter((c: ExnessCandle) => c.timestamp > 0 && c.close > 0);
+    .filter((c: ExnessCandle) => c.timestamp > 0 && c.close > 0)
+    .sort((a: ExnessCandle, b: ExnessCandle) => a.timestamp - b.timestamp);
 
   return { ok: true, candles };
 }

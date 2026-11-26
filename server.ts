@@ -16,16 +16,20 @@ import {
   verifyAndSyncExnessAccount,
   getExnessTradingSnapshot,
   getExnessAvailableInstruments,
+  getExnessInstrumentCondition,
+  getExnessCandles,
   mapAppEpicToExnessInstrument,
   openExnessPosition,
   placeExnessPendingOrder,
   closeExnessPosition,
   cancelExnessOrder,
+  modifyExnessPositionSlTp,
   clearExnessCachesForAccount,
   validateExnessAccountId,
   validateExnessBaseUrl,
   loadExnessSigningKey,
   type ExnessCredentials,
+  type ExnessInstrumentCondition,
 } from './server/exnessClient';
 import {
   loadBrokerAccountsFromFirestore,
@@ -1856,7 +1860,7 @@ interface SymbolMarket {
   unitDescription: string;
   brokerSpecs?: InstrumentBrokerSpecs;
   diagnostics?: ExecutionDiagnostics;
-  dataSource?: 'CAPITAL' | 'YAHOO' | 'CACHED_SEED' | 'NONE';
+  dataSource?: 'CAPITAL' | 'EXNESS' | 'YAHOO' | 'CACHED_SEED' | 'NONE';
   dataSourceLabel?: string;
   lastConfirmedCandleTs?: number;
   config: SymbolStrategyConfig;
@@ -2102,6 +2106,19 @@ export let portfolios: LivePortfolio[] = createEnvAdminPortfolioIfConfigured();
 
 export function getPrimaryCapitalPortfolio(): LivePortfolio | null {
   return portfolios.find(p => (p.brokerType || 'CAPITAL_COM') === 'CAPITAL_COM') || null;
+}
+
+export function getPrimaryExnessPortfolio(): LivePortfolio | null {
+  return (
+    portfolios.find(p => p.brokerType === 'EXNESS' && p.connected && Boolean(getExnessCredsForPortfolio(p))) ||
+    portfolios.find(p => p.brokerType === 'EXNESS' && Boolean(getExnessCredsForPortfolio(p))) ||
+    portfolios.find(p => p.brokerType === 'EXNESS') ||
+    null
+  );
+}
+
+export function getActivePrimaryPortfolio(): LivePortfolio | null {
+  return getPrimaryCapitalPortfolio() || getPrimaryExnessPortfolio() || portfolios[0] || null;
 }
 
 function maskIdentifierForClient(identifier?: string): string {
@@ -3398,7 +3415,7 @@ let renkoCheckpoints: Record<SymbolEpic, SymbolRenkoCheckpoints> = {
   USOIL: {},
 };
 
-let lastEvaluatedRenkoSource: Record<SymbolEpic, 'NONE' | 'CACHED_SEED' | 'CAPITAL' | 'YAHOO' | 'SYNTHETIC'> = {
+let lastEvaluatedRenkoSource: Record<SymbolEpic, 'NONE' | 'CACHED_SEED' | 'CAPITAL' | 'EXNESS' | 'YAHOO' | 'SYNTHETIC'> = {
   XAUUSD: 'NONE',
   US100: 'NONE',
   ETHUSD: 'NONE',
@@ -4006,7 +4023,7 @@ const candleCache: Record<
   USOIL: [],
 };
 
-const candleCacheSource: Record<SymbolEpic, 'NONE' | 'CACHED_SEED' | 'CAPITAL' | 'YAHOO'> = {
+const candleCacheSource: Record<SymbolEpic, 'NONE' | 'CACHED_SEED' | 'CAPITAL' | 'EXNESS' | 'YAHOO'> = {
   XAUUSD: 'NONE',
   US100: 'NONE',
   ETHUSD: 'NONE',
@@ -6530,11 +6547,17 @@ async function mirrorLimitOrderToSecondaryAccounts(
     level: number;
     tp: number | null;
     sl: number | null;
-  }
+  },
+  excludePortfolioId?: string
 ): Promise<void> {
-  const targets = portfolios
-    .slice(1)
-    .filter(p => p.connected && p.copyTradingEnabled !== false && (!p.symbols?.length || p.symbols.includes(params.epic)));
+  const primaryId = excludePortfolioId || getActivePrimaryPortfolio()?.id || portfolios[0]?.id;
+  const targets = portfolios.filter(
+    p =>
+      p.id !== primaryId &&
+      p.connected &&
+      p.copyTradingEnabled !== false &&
+      (!p.symbols?.length || p.symbols.includes(params.epic))
+  );
   if (targets.length === 0 || !primaryDealId) return;
 
   await Promise.allSettled(
@@ -6697,11 +6720,17 @@ async function mirrorMarketOrderToSecondaryAccounts(
     size: number;
     tp: number | null;
     sl: number | null;
-  }
+  },
+  excludePortfolioId?: string
 ): Promise<void> {
-  const targets = portfolios
-    .slice(1)
-    .filter(p => p.connected && p.copyTradingEnabled !== false && (!p.symbols?.length || p.symbols.includes(params.epic)));
+  const primaryId = excludePortfolioId || getActivePrimaryPortfolio()?.id || portfolios[0]?.id;
+  const targets = portfolios.filter(
+    p =>
+      p.id !== primaryId &&
+      p.connected &&
+      p.copyTradingEnabled !== false &&
+      (!p.symbols?.length || p.symbols.includes(params.epic))
+  );
   if (targets.length === 0 || !primaryDealId) return;
 
   await Promise.allSettled(
@@ -7412,7 +7441,7 @@ function snapQtyToStep(rawQty: number, step: number): number {
 }
 
 function getAvailableAccountFunds(): { balance: number; equity: number; availableMargin: number } {
-  const acct = portfolios[0];
+  const acct = getActivePrimaryPortfolio();
   if (!acct) return { balance: 0, equity: 0, availableMargin: 0 };
   const equity = Number(acct.equity ?? acct.balance ?? 0);
   const balance = Number(acct.balance ?? equity ?? 0);
@@ -7445,7 +7474,7 @@ export function isCurrencyConversionSupported(
   accountCurrency?: string
 ): { valid: boolean; rate: number; reason?: string } {
   const instCur = (instrumentCurrency || 'USD').trim().toUpperCase();
-  const acctCur = (accountCurrency || portfolios[0]?.currency || 'USD').trim().toUpperCase();
+  const acctCur = (accountCurrency || getActivePrimaryPortfolio()?.currency || 'USD').trim().toUpperCase();
   if (!instCur || !acctCur) {
     return { valid: false, rate: 0, reason: 'Missing instrument or account currency' };
   }
@@ -7473,12 +7502,12 @@ export function isCurrencyConversionSupported(
   return {
     valid: false,
     rate: 0,
-    reason: `Authoritative Capital.com FX conversion unavailable for instrument currency ${instCur} -> account currency ${acctCur}`,
+    reason: `Authoritative broker FX conversion unavailable for instrument currency ${instCur} -> account currency ${acctCur}`,
   };
 }
 
 export function getConfiguredMaxMarginAllocationUsd(): number {
-  const configured = Number(portfolios[0]?.maxMarginAllocationUsd);
+  const configured = Number(getActivePrimaryPortfolio()?.maxMarginAllocationUsd);
   return Number.isFinite(configured) && configured > 0 ? Number(configured.toFixed(2)) : DEFAULT_MAX_MARGIN_ALLOCATION_USD;
 }
 
@@ -7487,11 +7516,12 @@ export function setConfiguredMaxMarginAllocationUsd(
   allocationPct?: number
 ): { maxMarginAllocationUsd: number; riskPercent: number } {
   const validCap = Number.isFinite(Number(capUsd)) && Number(capUsd) > 0 ? Number(Number(capUsd).toFixed(2)) : DEFAULT_MAX_MARGIN_ALLOCATION_USD;
-  if (portfolios[0]) {
-    portfolios[0].maxMarginAllocationUsd = validCap;
+  const primary = getActivePrimaryPortfolio();
+  if (primary) {
+    primary.maxMarginAllocationUsd = validCap;
     if (typeof allocationPct === 'number' && Number.isFinite(allocationPct) && allocationPct > 0) {
       const validPct = Number(allocationPct.toFixed(4));
-      portfolios[0].riskPercent = validPct;
+      primary.riskPercent = validPct;
       const perLegPct = Number((validPct / 2).toFixed(4));
       for (const ep of getActiveEpics()) {
         if (symbolsState[ep]?.config) {
@@ -7510,7 +7540,7 @@ export function setConfiguredMaxMarginAllocationUsd(
   savePersistentState();
   return {
     maxMarginAllocationUsd: getConfiguredMaxMarginAllocationUsd(),
-    riskPercent: Number(portfolios[0]?.riskPercent) || 1.0,
+    riskPercent: Number(getActivePrimaryPortfolio()?.riskPercent) || 1.0,
   };
 }
 
@@ -7519,7 +7549,7 @@ export function convertUsdCapToAccountCurrency(
   accountCurrency?: string
 ): { valid: boolean; capInAccountCurrency: number; rate: number; reason?: string } {
   const cap = Number.isFinite(Number(usdCap)) && Number(usdCap) > 0 ? Number(usdCap) : DEFAULT_MAX_MARGIN_ALLOCATION_USD;
-  const acctCur = (accountCurrency || portfolios[0]?.currency || 'USD').trim().toUpperCase();
+  const acctCur = (accountCurrency || getActivePrimaryPortfolio()?.currency || 'USD').trim().toUpperCase();
   if (!acctCur || acctCur === 'USD') {
     return { valid: true, capInAccountCurrency: Number(cap.toFixed(2)), rate: 1 };
   }
@@ -7546,7 +7576,7 @@ export function computeRequiredMarginUsd(
   accountCurrency?: string
 ): number {
   if (qty <= 0 || price <= 0 || !specs || specs.marginFactorPct <= 0 || specs.lotSize <= 0) return 0;
-  const conv = isCurrencyConversionSupported(specs.currency, accountCurrency || portfolios[0]?.currency || 'USD');
+  const conv = isCurrencyConversionSupported(specs.currency, accountCurrency || getActivePrimaryPortfolio()?.currency || 'USD');
   if (!conv.valid || conv.rate <= 0) return 0;
   return Number((qty * price * specs.lotSize * conv.rate * (specs.marginFactorPct / 100)).toFixed(2));
 }
@@ -7970,7 +8000,7 @@ export function calculateAutonomousPackageSizing(
     return baseFail('INSUFFICIENT_MARGIN', `Authoritative Capital.com marginFactor / dealingRules unavailable for ${sym.epic}`);
   }
 
-  const acctCurrency = portfolios[0]?.currency || 'USD';
+  const acctCurrency = getActivePrimaryPortfolio()?.currency || 'USD';
   const fxConv = isCurrencyConversionSupported(specs.currency, acctCurrency);
   if (!fxConv.valid || fxConv.rate <= 0) {
     return baseFail('INSUFFICIENT_MARGIN', fxConv.reason || `Authoritative FX conversion unavailable for ${sym.epic}`);
@@ -9807,11 +9837,89 @@ export async function brokerSubmitWorkingLimit(params: {
     }
     return adapterRes;
   }
-  if (!portfolios.length) {
-    return { status: 'REJECTED', dealId: '', category: 'BROKER_REJECTED', reason: 'No connected Capital.com account' };
+
+  const capAcct = getPrimaryCapitalPortfolio();
+  const exAcct = !capAcct ? getPrimaryExnessPortfolio() : null;
+  if (!capAcct && !exAcct) {
+    return { status: 'REJECTED', dealId: '', category: 'BROKER_REJECTED', reason: 'No connected broker account (Capital.com or Exness)' };
   }
 
-  const acct = portfolios[0];
+  // Standalone Exness LIVE primary execution when no Capital.com account is connected
+  if (!capAcct && exAcct) {
+    if (!isManual) {
+      const boundaryCheck = await verifyExecutionLeaseAtBoundary(params.epic, 'WORKING_LIMIT');
+      if (!boundaryCheck.ok) {
+        addLog('ERROR', 'Fencing-Boundary', params.epic, `[BOUNDARY_BLOCKED] ${boundaryCheck.reason}`);
+        return {
+          status: 'REJECTED',
+          dealId: '',
+          category: 'BROKER_REJECTED',
+          reason: boundaryCheck.reason || 'Execution lease check failed at socket boundary',
+        };
+      }
+    }
+    const exCreds = getExnessCredsForPortfolio(exAcct);
+    if (!exCreds) {
+      return {
+        status: 'REJECTED',
+        dealId: '',
+        category: 'EXPIRED_SESSION',
+        reason: 'Exness LIVE credentials unavailable in server memory. Reconnect Exness in Broker tab.',
+      };
+    }
+    const mapped = await resolveExnessInstrumentForOrder(exCreds, params.epic, params.brokerEpic);
+    if (!mapped.supported) {
+      return {
+        status: 'REJECTED',
+        dealId: '',
+        category: 'BROKER_REJECTED',
+        reason: mapped.reason,
+      };
+    }
+    const symEx = symbolsState[params.epic];
+    const orderLevelEx = symEx ? rnd(params.level, symEx.tick) : params.level;
+    const exRes = await placeExnessPendingOrder(exCreds, {
+      instrument: mapped.instrument,
+      type: 'limit',
+      side: params.direction === 'BUY' ? 'buy' : 'sell',
+      volume: params.size,
+      price: orderLevelEx,
+      stopLossPrice: params.sl && params.sl > 0 ? params.sl : null,
+      takeProfitPrice: params.tp && params.tp > 0 ? params.tp : null,
+      idempotencyKey: params.intentId ? params.intentId.slice(0, 64) : undefined,
+    });
+    if (!exRes.ok) {
+      const reason = exRes.error || exRes.errorCode || 'Exness pending limit order rejected.';
+      exAcct.lastError = reason;
+      addLog('ERROR', exAcct.name, params.epic, `[EXNESS LIMIT REJECTED] ${params.direction} ${params.size} ${mapped.instrument} @ ${orderLevelEx}: ${reason}`);
+      return {
+        status: 'REJECTED',
+        dealId: '',
+        category: classifyBrokerRejection(exRes.statusCode || 400, reason),
+        reason,
+      };
+    }
+    const dealId = String(exRes.orderId || exRes.positionId || exRes.operationId || `exn-ord-${Date.now()}`);
+    exAcct.lastError = null;
+    addLog(
+      'SUCCESS',
+      exAcct.name,
+      params.epic,
+      `[EXNESS LIMIT ACCEPTED] ${params.direction} ${params.size} ${mapped.instrument} @ $${orderLevelEx} (orderId=${dealId})`,
+      { provenance: 'LIVE_CAPITAL_API', brokerConfirmed: true, dealId, dealReference: exRes.clientRequestId }
+    );
+    await mirrorLimitOrderToSecondaryAccounts(dealId, params, exAcct.id);
+    setTimeout(() => {
+      void syncPrimaryExnessBrokerState(true);
+    }, 600);
+    return {
+      status: 'ACCEPTED',
+      dealId,
+      entryPrice: orderLevelEx,
+    };
+  }
+
+  const acct = capAcct!;
   if (!isManual) {
     // Hard Final Execution Boundary Guard for AUTO path only: Verify distributed lease & fencing token
     const boundaryCheck = await verifyExecutionLeaseAtBoundary(params.epic, 'WORKING_LIMIT');
@@ -10204,11 +10312,90 @@ export async function brokerSubmitMarketOrder(params: {
     }
     return adapterRes;
   }
-  if (!portfolios.length) {
-    return { status: 'REJECTED', dealId: '', entryPrice: estPrice, category: 'BROKER_REJECTED', reason: 'No connected Capital.com account' };
+
+  const capAcct = getPrimaryCapitalPortfolio();
+  const exAcct = !capAcct ? getPrimaryExnessPortfolio() : null;
+  if (!capAcct && !exAcct) {
+    return { status: 'REJECTED', dealId: '', entryPrice: estPrice, category: 'BROKER_REJECTED', reason: 'No connected broker account (Capital.com or Exness)' };
   }
 
-  const acct = portfolios[0];
+  // Standalone Exness LIVE primary execution when no Capital.com account is connected
+  if (!capAcct && exAcct) {
+    if (!isManual) {
+      const boundaryCheck = await verifyExecutionLeaseAtBoundary(params.epic, 'MARKET_ORDER');
+      if (!boundaryCheck.ok) {
+        addLog('ERROR', 'Fencing-Boundary', params.epic, `[BOUNDARY_BLOCKED] ${boundaryCheck.reason}`);
+        return {
+          status: 'REJECTED',
+          dealId: '',
+          entryPrice: estPrice,
+          category: 'BROKER_REJECTED',
+          reason: boundaryCheck.reason || 'Execution lease check failed at socket boundary',
+        };
+      }
+    }
+    const exCreds = getExnessCredsForPortfolio(exAcct);
+    if (!exCreds) {
+      return {
+        status: 'REJECTED',
+        dealId: '',
+        entryPrice: estPrice,
+        category: 'EXPIRED_SESSION',
+        reason: 'Exness LIVE credentials unavailable in server memory. Reconnect Exness in Broker tab.',
+      };
+    }
+    const mapped = await resolveExnessInstrumentForOrder(exCreds, params.epic, params.brokerEpic);
+    if (!mapped.supported) {
+      return {
+        status: 'REJECTED',
+        dealId: '',
+        entryPrice: estPrice,
+        category: 'BROKER_REJECTED',
+        reason: mapped.reason,
+      };
+    }
+    const exRes = await openExnessPosition(exCreds, {
+      instrument: mapped.instrument,
+      side: params.direction === 'BUY' ? 'buy' : 'sell',
+      volume: params.size,
+      stopLossPrice: params.sl && params.sl > 0 ? params.sl : null,
+      takeProfitPrice: params.tp && params.tp > 0 ? params.tp : null,
+      idempotencyKey: params.intentId ? params.intentId.slice(0, 64) : undefined,
+    });
+    if (!exRes.ok) {
+      const reason = exRes.error || exRes.errorCode || 'Exness market order rejected.';
+      exAcct.lastError = reason;
+      addLog('ERROR', exAcct.name, params.epic, `[EXNESS MARKET REJECTED] ${params.direction} ${params.size} ${mapped.instrument}: ${reason}`);
+      return {
+        status: 'REJECTED',
+        dealId: '',
+        entryPrice: estPrice,
+        category: classifyBrokerRejection(exRes.statusCode || 400, reason),
+        reason,
+      };
+    }
+    const dealId = String(exRes.positionId || exRes.operationId || `exn-pos-${Date.now()}`);
+    const fillPx = Number(exRes.raw?.position?.open_price ?? exRes.raw?.open_price ?? estPrice) || estPrice;
+    exAcct.lastError = null;
+    addLog(
+      'SUCCESS',
+      exAcct.name,
+      params.epic,
+      `[EXNESS MARKET FILLED] ${params.direction} ${params.size} ${mapped.instrument} @ $${fillPx} (positionId=${dealId})`,
+      { provenance: 'LIVE_CAPITAL_API', brokerConfirmed: true, dealId, dealReference: exRes.clientRequestId }
+    );
+    await mirrorMarketOrderToSecondaryAccounts(dealId, params, exAcct.id);
+    setTimeout(() => {
+      void syncPrimaryExnessBrokerState(true);
+    }, 600);
+    return {
+      status: 'ACCEPTED',
+      dealId,
+      entryPrice: fillPx,
+    };
+  }
+
+  const acct = capAcct!;
   if (!isManual) {
     const boundaryCheck = await verifyExecutionLeaseAtBoundary(params.epic, 'MARKET_ORDER');
     if (!boundaryCheck.ok) {
@@ -10547,11 +10734,54 @@ export async function brokerCancelWorkingOrder(
     await mirrorCancelWorkingOrderToSecondaryAccounts(dealId, epic);
     return true;
   }
-  if (!portfolios.length) return true;
-  const acct = portfolios[0];
+  const capAcct = getPrimaryCapitalPortfolio();
+  const exAcct = !capAcct ? getPrimaryExnessPortfolio() : null;
+  if (!capAcct && !exAcct) return true;
   const origin = meta?.origin || 'AUTO';
   const isManual = origin === 'MANUAL';
 
+  if (!capAcct && exAcct) {
+    if (!isManual) {
+      const boundaryCheck = await verifyExecutionLeaseAtBoundary(epic, 'CANCEL_WORKING_ORDER');
+      if (!boundaryCheck.ok) {
+        addLog('ERROR', 'Fencing-Boundary', epic, `[BOUNDARY_BLOCKED] ${boundaryCheck.reason}`);
+        return false;
+      }
+    } else {
+      if (meta?.explicitUserConfirmation !== true) return false;
+      if (!(await shouldAllowPreviewInMemoryFallback()) && !isValidServerManualGrant(meta?.serverGrant)) {
+        addLog('ERROR', 'Manual-Guard', epic, `[MANUAL_SERVER_AUTHORIZATION_REQUIRED] Cancel refused without server grant.`);
+        return false;
+      }
+    }
+    const exCreds = getExnessCredsForPortfolio(exAcct);
+    if (!exCreds) return false;
+    let cancelRes = await cancelExnessOrder(exCreds, {
+      orderId: dealId,
+      idempotencyKey: intentId ? intentId.slice(0, 64) : undefined,
+    });
+    if (!cancelRes.ok && cancelRes.statusCode === 404) {
+      // Order may have already been filled or already gone
+      const closeFallback = await closeExnessPosition(exCreds, { positionId: dealId });
+      if (closeFallback.ok || closeFallback.statusCode === 404) {
+        cancelRes = { ok: true, statusCode: 200 };
+      }
+    }
+    if (!cancelRes.ok) {
+      addLog('ERROR', exAcct.name, epic, `[EXNESS CANCEL FAILED] orderId=${dealId}: ${cancelRes.error || cancelRes.errorCode}`);
+      return false;
+    }
+    markDealClosed(dealId);
+    positions = positions.filter(p => p.id !== dealId && p.dealId !== dealId);
+    addLog('INFO', exAcct.name, epic, `[EXNESS CANCELLED] Cancelled pending order ${dealId}.`);
+    await mirrorCancelWorkingOrderToSecondaryAccounts(dealId, epic);
+    setTimeout(() => {
+      void syncPrimaryExnessBrokerState(true);
+    }, 500);
+    return true;
+  }
+
+  const acct = capAcct!;
   if (!isManual) {
     const boundaryCheck = await verifyExecutionLeaseAtBoundary(epic, 'CANCEL_WORKING_ORDER');
     if (!boundaryCheck.ok) {
@@ -10840,11 +11070,53 @@ export async function brokerClosePosition(
     await mirrorClosePositionToSecondaryAccounts(dealId, epic);
     return true;
   }
-  if (!portfolios.length) return true;
-  const acct = portfolios[0];
+  const capAcct = getPrimaryCapitalPortfolio();
+  const exAcct = !capAcct ? getPrimaryExnessPortfolio() : null;
+  if (!capAcct && !exAcct) return true;
   const origin = meta?.origin || 'AUTO';
   const isManual = origin === 'MANUAL';
 
+  if (!capAcct && exAcct) {
+    if (!isManual) {
+      const boundaryCheck = await verifyExecutionLeaseAtBoundary(epic, 'CLOSE_POSITION');
+      if (!boundaryCheck.ok) {
+        addLog('ERROR', 'Fencing-Boundary', epic, `[BOUNDARY_BLOCKED] ${boundaryCheck.reason}`);
+        return false;
+      }
+    } else {
+      if (meta?.explicitUserConfirmation !== true) return false;
+      if (!(await shouldAllowPreviewInMemoryFallback()) && !isValidServerManualGrant(meta?.serverGrant)) {
+        addLog('ERROR', 'Manual-Guard', epic, `[MANUAL_SERVER_AUTHORIZATION_REQUIRED] Close refused without server grant.`);
+        return false;
+      }
+    }
+    const exCreds = getExnessCredsForPortfolio(exAcct);
+    if (!exCreds) return false;
+    let closeRes = await closeExnessPosition(exCreds, {
+      positionId: dealId,
+      idempotencyKey: intentId ? intentId.slice(0, 64) : undefined,
+    });
+    if (!closeRes.ok && closeRes.statusCode === 404) {
+      const cancelFallback = await cancelExnessOrder(exCreds, { orderId: dealId });
+      if (cancelFallback.ok || cancelFallback.statusCode === 404) {
+        closeRes = { ok: true, statusCode: 200 };
+      }
+    }
+    if (!closeRes.ok) {
+      addLog('ERROR', exAcct.name, epic, `[EXNESS CLOSE FAILED] positionId=${dealId}: ${closeRes.error || closeRes.errorCode}`);
+      return false;
+    }
+    markDealClosed(dealId);
+    positions = positions.filter(p => p.id !== dealId && p.dealId !== dealId);
+    addLog('INFO', exAcct.name, epic, `[EXNESS CLOSED] Closed position ${dealId}.`);
+    await mirrorClosePositionToSecondaryAccounts(dealId, epic);
+    setTimeout(() => {
+      void syncPrimaryExnessBrokerState(true);
+    }, 500);
+    return true;
+  }
+
+  const acct = capAcct!;
   if (!isManual) {
     const boundaryCheck = await verifyExecutionLeaseAtBoundary(epic, 'CLOSE_POSITION');
     if (!boundaryCheck.ok) {
@@ -11146,7 +11418,22 @@ export async function brokerUpdatePositionTakeProfit(
     });
     return modRes.ok;
   }
-  const acct = portfolios[0];
+  const capAcctTp = getPrimaryCapitalPortfolio();
+  const exAcctTp = !capAcctTp ? getPrimaryExnessPortfolio() : null;
+  if (!capAcctTp && exAcctTp) {
+    const exCreds = getExnessCredsForPortfolio(exAcctTp);
+    if (!exCreds) return false;
+    const mapped = await resolveExnessInstrumentForOrder(exCreds, epic, BROKER_EPIC_MAP[epic] || epic);
+    if (!mapped.supported) return false;
+    const modRes = await modifyExnessPositionSlTp(exCreds, {
+      positionId: dealId,
+      instrument: mapped.instrument,
+      takeProfitPrice: tp && tp > 0 ? tp : null,
+      idempotencyKey: intentId ? intentId.slice(0, 64) : undefined,
+    });
+    return modRes.ok;
+  }
+  const acct = capAcctTp!;
   const boundaryCheck = await verifyExecutionLeaseAtBoundary(epic, 'TP_MODIFY');
   if (!boundaryCheck.ok) {
     addLog('ERROR', 'Fencing-Boundary', epic, `[BOUNDARY_BLOCKED] ${boundaryCheck.reason}`);
@@ -11298,7 +11585,23 @@ export async function brokerUpdatePositionStopAndTp(
     });
     return { ok: modRes.ok, reason: modRes.reason };
   }
-  const acct = portfolios[0];
+  const capAcctSlTp = getPrimaryCapitalPortfolio();
+  const exAcctSlTp = !capAcctSlTp ? getPrimaryExnessPortfolio() : null;
+  if (!capAcctSlTp && exAcctSlTp) {
+    const exCreds = getExnessCredsForPortfolio(exAcctSlTp);
+    if (!exCreds) return { ok: false, reason: 'Exness credentials unavailable' };
+    const mapped = await resolveExnessInstrumentForOrder(exCreds, epic, BROKER_EPIC_MAP[epic] || epic);
+    if (!mapped.supported) return { ok: false, reason: mapped.reason };
+    const modRes = await modifyExnessPositionSlTp(exCreds, {
+      positionId: dealId,
+      instrument: mapped.instrument,
+      stopLossPrice: sl && sl > 0 ? sl : null,
+      takeProfitPrice: tp && tp > 0 ? tp : null,
+      idempotencyKey: intentId ? intentId.slice(0, 64) : undefined,
+    });
+    return { ok: modRes.ok, reason: modRes.error };
+  }
+  const acct = capAcctSlTp!;
   const boundaryCheck = await verifyExecutionLeaseAtBoundary(epic, 'STOP_TP_MODIFY');
   if (!boundaryCheck.ok) {
     addLog('ERROR', 'Fencing-Boundary', epic, `[BOUNDARY_BLOCKED] ${boundaryCheck.reason}`);
@@ -11954,8 +12257,13 @@ export async function submitAutonomousLeg1Order(
       return false;
     }
   } else {
-    if (!activeTestBrokerAdapter && authStatus !== 'CONNECTED' && portfolios[0]?.apiKey) {
-      await ensureCapitalSession(portfolios[0]);
+    if (!activeTestBrokerAdapter && authStatus !== 'CONNECTED') {
+      const capPrimary = getPrimaryCapitalPortfolio();
+      if (capPrimary?.apiKey) {
+        await ensureCapitalSession(capPrimary);
+      } else if (getPrimaryExnessPortfolio()) {
+        await syncPrimaryExnessBrokerState(false);
+      }
     }
     // Mandatory Backend Execution Authorization Check (Requirement 6)
     const auth = authorizeAutonomousExecution(sym.epic, expectedModeVersion, ws.waveId, 'AUTO', `${direction} 1 (Leg 1)`);
@@ -15266,15 +15574,19 @@ export async function recomputeRenkoForSymbol(
 
   // Resolve active data source and enforce strict CACHED_SEED vs CAPITAL vs YAHOO state isolation
   const isLiveCacheCall = candles === candleCache[sym.epic];
-  const activeSource: 'CAPITAL' | 'YAHOO' | 'CACHED_SEED' | 'SYNTHETIC' =
+  const activeSource: 'CAPITAL' | 'EXNESS' | 'YAHOO' | 'CACHED_SEED' | 'SYNTHETIC' =
     isLiveCacheCall && candleCacheSource[sym.epic] === 'CAPITAL'
       ? 'CAPITAL'
+      : isLiveCacheCall && candleCacheSource[sym.epic] === 'EXNESS'
+      ? 'EXNESS'
       : isLiveCacheCall && candleCacheSource[sym.epic] === 'CACHED_SEED'
       ? 'CACHED_SEED'
       : isLiveCacheCall && candleCacheSource[sym.epic] === 'YAHOO'
       ? 'YAHOO'
       : sym.dataSource === 'CAPITAL'
       ? 'CAPITAL'
+      : sym.dataSource === 'EXNESS'
+      ? 'EXNESS'
       : sym.dataSource === 'CACHED_SEED'
       ? 'CACHED_SEED'
       : sym.dataSource === 'YAHOO'
@@ -15784,7 +16096,10 @@ export async function syncCapitalCandlesForSymbol(acct: LivePortfolio, epic: Sym
  * Fallback market data fetcher (only used if no Capital.com broker session is active and no seed/capital cache is present)
  */
 async function fetchLiveMarketDataForSymbol(epic: SymbolEpic) {
-  if ((candleCacheSource[epic] === 'CAPITAL' || candleCacheSource[epic] === 'CACHED_SEED') && candleCache[epic].length > 0) {
+  if (
+    (candleCacheSource[epic] === 'CAPITAL' || candleCacheSource[epic] === 'EXNESS' || candleCacheSource[epic] === 'CACHED_SEED') &&
+    candleCache[epic].length > 0
+  ) {
     return;
   }
 
@@ -15832,7 +16147,13 @@ async function fetchLiveMarketDataForSymbol(epic: SymbolEpic) {
       parsedCandles[parsedCandles.length - 1].confirmed = false;
     }
 
-    if (parsedCandles.length > 0 && livePrice > 0 && candleCacheSource[epic] !== 'CAPITAL' && candleCacheSource[epic] !== 'CACHED_SEED') {
+    if (
+      parsedCandles.length > 0 &&
+      livePrice > 0 &&
+      candleCacheSource[epic] !== 'CAPITAL' &&
+      candleCacheSource[epic] !== 'EXNESS' &&
+      candleCacheSource[epic] !== 'CACHED_SEED'
+    ) {
       candleCache[epic] = parsedCandles;
       candleCacheSource[epic] = 'YAHOO';
       sym.dataSource = 'YAHOO';
@@ -16858,6 +17179,433 @@ export async function syncAllLiveMarketsForTest(): Promise<void> {
   await syncAllLiveMarkets();
 }
 
+const lastExnessCandleFetchTs: Record<SymbolEpic, number> = {};
+const lastExnessAccountDetailsFetchTs = new Map<string, number>();
+
+export async function resolveExnessInstrumentForOrder(
+  creds: ExnessCredentials,
+  appEpic: SymbolEpic,
+  brokerEpic?: string
+): Promise<{ supported: true; instrument: string } | { supported: false; reason: string }> {
+  const candidates = Array.from(
+    new Set([String(brokerEpic || '').trim(), String(appEpic || '').trim()].filter(Boolean))
+  );
+  const instRes = await getExnessAvailableInstruments(creds);
+  if (instRes.ok && instRes.instruments.length > 0) {
+    for (const c of candidates) {
+      const exact = instRes.instruments.find(sym => sym.toUpperCase() === c.toUpperCase());
+      if (exact) return { supported: true, instrument: exact };
+    }
+  }
+  return mapAppEpicToExnessInstrument(creds, appEpic);
+}
+
+function buildExnessBrokerSpecs(
+  epic: SymbolEpic,
+  exnessInstrument: string,
+  cond: ExnessInstrumentCondition,
+  acct: LivePortfolio
+): InstrumentBrokerSpecs {
+  const nowIso = new Date().toISOString();
+  const raw = cond.raw || {};
+  const rawLev = Number(raw.leverage ?? raw.max_leverage ?? acct.leverage ?? 200);
+  // Exness unlimited leverage (e.g. 2100000000) is capped at 2000 for conservative margin estimation
+  const effectiveLeverage =
+    Number.isFinite(rawLev) && rawLev > 0 ? Math.max(1, Math.min(2000, Math.round(rawLev))) : 200;
+  let marginFactorPct = Number((100 / effectiveLeverage).toFixed(6));
+  const rawMarginRate = Number(raw.initial_margin_rate ?? raw.margin_rate ?? 0);
+  if (Number.isFinite(rawMarginRate) && rawMarginRate > 0) {
+    marginFactorPct = rawMarginRate < 1 ? Number((rawMarginRate * 100).toFixed(6)) : Number(rawMarginRate.toFixed(6));
+  }
+  const cleanUpper = epic.toUpperCase();
+  const defaultContractSize = cleanUpper.startsWith('XAU')
+    ? 100
+    : cleanUpper.startsWith('XAG')
+      ? 5000
+      : cleanUpper.startsWith('BTC') || cleanUpper.startsWith('ETH')
+        ? 1
+        : cleanUpper.includes('OIL')
+          ? 1000
+          : 100000;
+  const lotSize = cond.contractSize > 0 ? cond.contractSize : defaultContractSize;
+  const point = Number((10 ** -(cond.pointDigits || 2)).toFixed(Math.min(8, cond.pointDigits || 2)));
+  const stopsLevelPts = Number(raw.stops_level ?? raw.stop_level ?? 0);
+  const minStopPts = Number.isFinite(stopsLevelPts) && stopsLevelPts > 0 ? Number((stopsLevelPts * point).toFixed(6)) : 0;
+  const marketStatus = String(cond.tradeMode || 'enabled').toLowerCase().includes('disabled') ? 'CLOSED' : 'TRADEABLE';
+  const currency = String(raw.profit_currency || raw.currency || acct.currency || 'USD').toUpperCase();
+
+  return {
+    brokerEpic: exnessInstrument,
+    currency: currency === 'USD' || currency === 'EUR' || currency === 'GBP' || currency === 'JPY' ? currency : 'USD',
+    lotSize,
+    marginFactor: marginFactorPct,
+    marginFactorUnit: 'PERCENTAGE',
+    marginFactorPct,
+    effectiveLeverage: marginFactorPct > 0 ? Math.max(1, Math.round(100 / marginFactorPct)) : effectiveLeverage,
+    minDealSize: cond.volumeMin > 0 ? cond.volumeMin : 0.01,
+    minSizeIncrement: cond.volumeStep > 0 ? cond.volumeStep : 0.01,
+    maxDealSize: cond.volumeMax > 0 ? cond.volumeMax : 100,
+    minStopOrProfitDistancePct: 0,
+    minStopOrProfitDistancePts: minStopPts,
+    marketStatus,
+    lastQuoteAt: nowIso,
+    lastSpecsSyncAt: nowIso,
+  };
+}
+
+function resolveAppEpicFromExnessInstrument(exInstrument: string): SymbolEpic | null {
+  const cleanUpper = String(exInstrument || '').trim().toUpperCase();
+  if (!cleanUpper) return null;
+  if (symbolsState[cleanUpper]) return cleanUpper;
+  if (REVERSE_BROKER_EPIC_MAP[cleanUpper] && symbolsState[REVERSE_BROKER_EPIC_MAP[cleanUpper]]) {
+    return REVERSE_BROKER_EPIC_MAP[cleanUpper];
+  }
+  const stripped = cleanUpper.replace(/[MCRZ]$/, '');
+  if (symbolsState[stripped]) return stripped;
+  if (stripped === 'XTIUSD' && symbolsState.USOIL) return 'USOIL';
+  return null;
+}
+
+async function syncExnessCandlesAndQuoteForSymbol(
+  creds: ExnessCredentials,
+  epic: SymbolEpic,
+  exInstrument: string,
+  cond: ExnessInstrumentCondition,
+  forceFull = false
+): Promise<boolean> {
+  const sym = symbolsState[epic];
+  if (!sym) return false;
+  const nowMs = Date.now();
+  const isInitialLoad = forceFull || candleCacheSource[epic] !== 'EXNESS' || (candleCache[epic]?.length || 0) < 40;
+  const lastFetch = lastExnessCandleFetchTs[epic] || 0;
+
+  if (!isInitialLoad && nowMs - lastFetch < 8000) {
+    return candleCacheSource[epic] === 'EXNESS';
+  }
+
+  try {
+    const count = isInitialLoad ? 240 : 16;
+    const [bidRes, askRes] = await Promise.all([
+      getExnessCandles(creds, { instrument: exInstrument, timeframe: 'M15', count, priceType: 'bid' }),
+      getExnessCandles(creds, { instrument: exInstrument, timeframe: 'M1', count: 3, priceType: 'ask' }).catch(() => ({ ok: false as const, error: '' })),
+    ]);
+
+    if (!bidRes.ok || bidRes.candles.length === 0) {
+      return candleCacheSource[epic] === 'EXNESS';
+    }
+
+    lastExnessCandleFetchTs[epic] = nowMs;
+    const parsedBars = bidRes.candles.map((c, idx) => ({
+      timestamp: Math.floor(c.timestamp / 1000),
+      open: c.open,
+      high: c.high,
+      low: c.low,
+      close: c.close,
+      confirmed: idx < bidRes.candles.length - 1,
+    }));
+
+    if (isInitialLoad) {
+      const switchedFromOther = candleCacheSource[epic] !== 'EXNESS';
+      candleCache[epic] = parsedBars;
+      candleCacheSource[epic] = 'EXNESS';
+      if (switchedFromOther) {
+        if (!(waveStates[epic]?.waveId && waveStates[epic]?.frozenBrickSize > 0)) {
+          sym.brickSize = 0;
+        }
+        lastEvaluatedConfirmedBrickIdx[epic] = 0;
+      }
+    } else {
+      const existing = candleCache[epic];
+      const latestTs = parsedBars[parsedBars.length - 1].timestamp;
+      for (const bar of parsedBars) {
+        const idx = existing.findIndex(c => c.timestamp === bar.timestamp);
+        if (idx >= 0) {
+          if (!existing[idx].confirmed) {
+            existing[idx] = { ...bar, confirmed: bar.timestamp < latestTs };
+          }
+        } else {
+          existing.push({ ...bar, confirmed: bar.timestamp < latestTs });
+        }
+      }
+      existing.sort((a, b) => a.timestamp - b.timestamp);
+      if (existing.length > 500) {
+        candleCache[epic] = existing.slice(-500);
+      }
+    }
+
+    const latestBidBar = bidRes.candles[bidRes.candles.length - 1];
+    const latestAskPrice =
+      askRes.ok && askRes.candles.length > 0 ? askRes.candles[askRes.candles.length - 1].close : 0;
+    const tick = cond.pointDigits >= 0 ? Number((10 ** -cond.pointDigits).toFixed(Math.min(8, cond.pointDigits))) : sym.tick;
+    if (tick > 0 && sym.isCustom) {
+      sym.tick = tick;
+    }
+
+    const liveBid = rnd(latestBidBar.close, sym.tick);
+    const estSpread = Math.max(sym.tick, latestAskPrice > liveBid ? latestAskPrice - liveBid : sym.spread || sym.tick * 2);
+    const liveAsk = rnd(latestAskPrice > liveBid ? latestAskPrice : liveBid + estSpread, sym.tick);
+    const liveCmp = rnd((liveBid + liveAsk) / 2, sym.tick);
+
+    sym.bid = liveBid;
+    sym.ask = liveAsk;
+    sym.cmp = liveCmp;
+    sym.spread = rnd(Math.max(sym.tick, liveAsk - liveBid), sym.tick);
+    sym.dataSource = 'EXNESS';
+    sym.dataSourceLabel = 'EXNESS LIVE DATA';
+    capitalQuoteTimestamps[epic] = nowMs;
+
+    const cacheArr = candleCache[epic];
+    if (cacheArr.length > 2) {
+      const refIdx = Math.max(0, cacheArr.length - 96);
+      const refPx = cacheArr[refIdx]?.close || liveCmp;
+      if (refPx > 0) {
+        sym.change24h = Number((((liveCmp - refPx) / refPx) * 100).toFixed(2));
+      }
+    }
+
+    return true;
+  } catch {
+    return candleCacheSource[epic] === 'EXNESS';
+  }
+}
+
+let primaryExnessSyncInFlight: Promise<boolean> | null = null;
+
+export async function syncPrimaryExnessBrokerState(forceCandles = false): Promise<boolean> {
+  if (getPrimaryCapitalPortfolio()) return false;
+  const exAcct = getPrimaryExnessPortfolio();
+  if (!exAcct) return false;
+  const creds = getExnessCredsForPortfolio(exAcct);
+  if (!creds) return false;
+
+  if (primaryExnessSyncInFlight) {
+    return primaryExnessSyncInFlight;
+  }
+
+  primaryExnessSyncInFlight = (async () => {
+    try {
+      const nowMs = Date.now();
+      const acctKey = String(exAcct.accountId || exAcct.id);
+      const needsDetails =
+        !exAcct.exnessAccessPoint ||
+        !exAcct.leverage ||
+        nowMs - (lastExnessAccountDetailsFetchTs.get(acctKey) || 0) > 10 * 60 * 1000;
+
+      let snapRes;
+      if (needsDetails) {
+        const verified = await verifyAndSyncExnessAccount(creds);
+        if (!verified.ok) {
+          exAcct.connected = false;
+          exAcct.lastError = verified.error;
+          authStatus = 'DISCONNECTED';
+          lastAuthError = verified.error;
+          lastBrokerOrdersSyncHealthy = false;
+          return false;
+        }
+        exAcct.exnessAccessPoint = verified.accessPoint;
+        exAcct.leverage = verified.details.leverage || exAcct.leverage || 200;
+        exAcct.currency = verified.snapshot.currency || verified.details.currency || 'USD';
+        lastExnessAccountDetailsFetchTs.set(acctKey, nowMs);
+        snapRes = { ok: true as const, snapshot: verified.snapshot, accessPoint: verified.accessPoint };
+      } else {
+        snapRes = await getExnessTradingSnapshot(creds);
+        if (!snapRes.ok) {
+          exAcct.lastError = snapRes.error;
+          lastBrokerOrdersSyncHealthy = false;
+          return false;
+        }
+        if (snapRes.accessPoint) exAcct.exnessAccessPoint = snapRes.accessPoint;
+      }
+
+      const snap = snapRes.snapshot;
+      const nowIso = new Date().toISOString();
+      exAcct.currency = snap.currency || exAcct.currency || 'USD';
+      exAcct.balance = snap.balance;
+      exAcct.equity = snap.equity;
+      exAcct.availableMargin = snap.freeMargin;
+      exAcct.marginUsed = snap.usedMargin;
+      if (!exAcct.dayStartEquity && exAcct.equity > 0) exAcct.dayStartEquity = exAcct.equity;
+      exAcct.unrealizedPnl = snap.unrealizedPnl;
+      const totalPnlVal = Number((exAcct.equity - exAcct.balance).toFixed(2));
+      exAcct.totalPnl = totalPnlVal;
+      exAcct.realizedPnl = Number((totalPnlVal - exAcct.unrealizedPnl).toFixed(2));
+      exAcct.openPositionsCount = snap.positions.length;
+      exAcct.workingOrdersCount = snap.orders.length;
+      exAcct.connected = true;
+      exAcct.lastError = null;
+      exAcct.lastSyncAt = nowIso;
+
+      authStatus = 'CONNECTED';
+      lastAuthError = null;
+      lastBrokerReconciliationAt = nowIso;
+      lastBrokerOrdersSyncHealthy = true;
+
+      const updatedCreds = getExnessCredsForPortfolio(exAcct) || creds;
+
+      // Sync live Exness positions & pending orders into authoritative positions[]
+      const syncedPositions: ActivePosition[] = [];
+      for (const p of snap.positions) {
+        const appEpic = resolveAppEpicFromExnessInstrument(p.instrument);
+        if (!appEpic || !symbolsState[appEpic]) continue;
+        const sym = symbolsState[appEpic];
+        const dealId = p.positionId;
+        const isAutoOwned = isExplicitlyBotOwnedDeal(dealId, appEpic, 'AUTO');
+        const isManualStratOwned = !isAutoOwned && isExplicitlyBotOwnedDeal(dealId, appEpic, 'MANUAL');
+        const isStrategyPos = isAutoOwned || isManualStratOwned;
+        const ws = isManualStratOwned ? manualWaveStates[appEpic] : waveStates[appEpic];
+        const reg = isManualStratOwned ? manualStrategyDealRegistry : autoDealRegistry;
+        const isLeg2 = isStrategyPos && (reg[dealId]?.leg === 'LEG2' || ws?.leg2PositionId === dealId);
+        const dir: 'BUY' | 'SELL' = p.side === 'sell' ? 'SELL' : 'BUY';
+        const brokerStop = p.stopLoss && p.stopLoss > 0 ? p.stopLoss : null;
+        const brokerTp = p.takeProfit && p.takeProfit > 0 ? p.takeProfit : null;
+
+        syncedPositions.push({
+          id: dealId,
+          dealId,
+          accountName: exAcct.name,
+          epic: appEpic,
+          direction: dir,
+          lotIndex: isLeg2 ? 1 : 0,
+          lotType: !isStrategyPos ? 'MANUAL_POSITION' : isLeg2 ? 'PULLBACK_50' : 'EDGE_STOP',
+          origin: isAutoOwned ? 'AUTO' : isManualStratOwned ? 'MANUAL' : 'CHART',
+          executionCategory: isAutoOwned ? 'AUTO' : isManualStratOwned ? 'MANUAL' : 'CHART',
+          ownershipCategory: isAutoOwned ? 'YOUTRA_AUTO' : isManualStratOwned ? 'YOUTRA_MANUAL' : 'YOUTRA_CHART',
+          provenance: 'LIVE_CAPITAL_API',
+          lifecycleState: 'FILLED_CONFIRMED',
+          leg: !isStrategyPos ? 'MANUAL' : isLeg2 ? 'LEG2' : 'LEG1',
+          waveId: isStrategyPos ? ws?.waveId || null : null,
+          orderStatus: 'FILLED',
+          entryPrice: p.openPrice,
+          currentPrice: p.currentPrice || sym.cmp || p.openPrice,
+          size: p.volume,
+          marginPct: isLeg2 ? sym.config.lot2MarginPct : sym.config.lot1MarginPct,
+          sl: brokerStop || 0,
+          tp: brokerTp,
+          brokerStopLevel: brokerStop,
+          brokerStopVerified: Boolean(brokerStop),
+          brokerTpLevel: brokerTp,
+          brokerTpVerified: Boolean(brokerTp),
+          protectionStatus: brokerStop ? 'PROTECTED' : 'UNPROTECTED',
+          protectionAlert: null,
+          openTime: p.openTime || nowIso,
+          unrealizedPnl: Number((p.profit + p.swap + p.commission).toFixed(2)),
+        });
+      }
+
+      for (const o of snap.orders) {
+        const appEpic = resolveAppEpicFromExnessInstrument(o.instrument);
+        if (!appEpic || !symbolsState[appEpic]) continue;
+        const sym = symbolsState[appEpic];
+        const dealId = o.orderId;
+        const isAutoOwned = isExplicitlyBotOwnedDeal(dealId, appEpic, 'AUTO');
+        const isManualStratOwned = !isAutoOwned && isExplicitlyBotOwnedDeal(dealId, appEpic, 'MANUAL');
+        const isStrategyOrd = isAutoOwned || isManualStratOwned;
+        const ws = isManualStratOwned ? manualWaveStates[appEpic] : waveStates[appEpic];
+        const reg = isManualStratOwned ? manualStrategyDealRegistry : autoDealRegistry;
+        const isLeg1 = isStrategyOrd && (reg[dealId]?.leg === 'LEG1' || ws?.leg1OrderId === dealId);
+        const dir: 'BUY' | 'SELL' = o.side === 'sell' ? 'SELL' : 'BUY';
+        const brokerStop = o.stopLoss && o.stopLoss > 0 ? o.stopLoss : null;
+        const brokerTp = o.takeProfit && o.takeProfit > 0 ? o.takeProfit : null;
+
+        syncedPositions.push({
+          id: dealId,
+          dealId,
+          accountName: exAcct.name,
+          epic: appEpic,
+          direction: dir,
+          lotIndex: isLeg1 ? 0 : 1,
+          lotType: !isStrategyOrd ? 'MANUAL_LIMIT' : 'PULLBACK_50',
+          origin: isAutoOwned ? 'AUTO' : isManualStratOwned ? 'MANUAL' : 'CHART',
+          executionCategory: isAutoOwned ? 'AUTO' : isManualStratOwned ? 'MANUAL' : 'CHART',
+          ownershipCategory: isAutoOwned ? 'YOUTRA_AUTO' : isManualStratOwned ? 'YOUTRA_MANUAL' : 'YOUTRA_CHART',
+          provenance: 'LIVE_CAPITAL_API',
+          lifecycleState: 'WORKING_CONFIRMED',
+          leg: !isStrategyOrd ? 'MANUAL' : isLeg1 ? 'LEG1' : 'LEG2',
+          waveId: isStrategyOrd ? ws?.waveId || null : null,
+          orderStatus: 'WORKING',
+          entryPrice: o.price,
+          currentPrice: sym.cmp || o.price,
+          size: o.volume,
+          marginPct: isLeg1 ? sym.config.lot1MarginPct : sym.config.lot2MarginPct,
+          sl: brokerStop || 0,
+          tp: brokerTp,
+          brokerStopLevel: brokerStop,
+          brokerStopVerified: Boolean(brokerStop),
+          brokerTpLevel: brokerTp,
+          brokerTpVerified: Boolean(brokerTp),
+          protectionStatus: brokerStop ? 'PROTECTED' : 'UNPROTECTED',
+          protectionAlert: null,
+          openTime: o.createdAt || nowIso,
+          unrealizedPnl: 0,
+        });
+      }
+      positions = syncedPositions;
+
+      // Sync Exness specs, live quotes, and 15m candles for each supported active instrument
+      const allEpics = getActiveEpics();
+      await Promise.allSettled(
+        allEpics.map(async ep => {
+          const sym = symbolsState[ep];
+          if (!sym) return;
+          const mapped = await resolveExnessInstrumentForOrder(updatedCreds, ep, BROKER_EPIC_MAP[ep] || ep);
+          if (!mapped.supported) {
+            // Unsupported instruments on Exness (e.g. stock indices like US100) keep Yahoo fallback chart
+            if (sym.yahooTicker) {
+              await fetchLiveMarketDataForSymbol(ep);
+            }
+            return;
+          }
+          const condRes = await getExnessInstrumentCondition(updatedCreds, mapped.instrument);
+          const cond: ExnessInstrumentCondition = condRes.ok
+            ? condRes.condition
+            : {
+                instrument: mapped.instrument,
+                volumeMin: sym.minDealSize || 0.01,
+                volumeMax: sym.maxDealSize || 100,
+                volumeStep: sym.dealSizeIncrement || 0.01,
+                pointDigits: Math.max(0, (String(sym.tick).split('.')[1] || '').length),
+                contractSize: ep.startsWith('XAU') ? 100 : ep.startsWith('BTC') || ep.startsWith('ETH') ? 1 : 100000,
+                tradeMode: 'enabled',
+                raw: {},
+              };
+          const specs = buildExnessBrokerSpecs(ep, mapped.instrument, cond, exAcct);
+          instrumentBrokerSpecs[ep] = specs;
+          sym.brokerSpecs = specs;
+          sym.minDealSize = specs.minDealSize;
+          sym.dealSizeIncrement = specs.minSizeIncrement;
+          sym.maxDealSize = specs.maxDealSize;
+
+          const candleOk = await syncExnessCandlesAndQuoteForSymbol(updatedCreds, ep, mapped.instrument, cond, forceCandles);
+          if (candleOk && candleCache[ep]?.length > 0 && sym.cmp > 0) {
+            const oldBricks = sym.totalBricks;
+            sym.dataSource = 'EXNESS';
+            sym.dataSourceLabel = 'EXNESS LIVE DATA';
+            await recomputeRenkoForSymbol(sym, candleCache[ep], sym.cmp);
+            if (oldBricks > 0 && sym.totalBricks > oldBricks) {
+              const diff = sym.totalBricks - oldBricks;
+              addLog(
+                'INFO',
+                'Confirmed-Renko',
+                ep,
+                `+${diff} Confirmed ${sym.trend === 1 ? 'GREEN' : 'RED'} Renko Candle Closed @ $${sym.lastClose} (Exness Live CMP: $${sym.cmp})`
+              );
+            }
+          }
+        })
+      );
+
+      return true;
+    } catch (err: any) {
+      exAcct.lastError = err?.message || 'Exness primary sync failed';
+      return false;
+    } finally {
+      primaryExnessSyncInFlight = null;
+    }
+  })();
+
+  return primaryExnessSyncInFlight;
+}
+
 async function syncAllLiveMarkets() {
   if (syncInProgress || isShuttingDown) return;
   syncInProgress = true;
@@ -16897,8 +17645,11 @@ async function syncAllLiveMarkets() {
 
     const brokerSynced = await syncCapitalBrokerState();
     if (!brokerSynced) {
-      const epics: SymbolEpic[] = getActiveEpics().filter(ep => Boolean(symbolsState[ep]?.yahooTicker));
-      await Promise.all(epics.map(e => fetchLiveMarketDataForSymbol(e)));
+      const exnessSynced = await syncPrimaryExnessBrokerState(false);
+      if (!exnessSynced) {
+        const epics: SymbolEpic[] = getActiveEpics().filter(ep => Boolean(symbolsState[ep]?.yahooTicker));
+        await Promise.all(epics.map(e => fetchLiveMarketDataForSymbol(e)));
+      }
     }
   } finally {
     syncInProgress = false;
@@ -19370,25 +20121,31 @@ app.get('/api/bot/status', (req: Request, res: Response) => {
       !autonomousWorkerSyncActive &&
       !activeTestBrokerAdapter &&
       !isShuttingDown &&
-      authStatus === 'CONNECTED' &&
-      portfolios[0]?.connected
+      authStatus === 'CONNECTED'
     ) {
-      void manualCapitalExecutionService.syncManualPositionsAndOrders();
+      if (getPrimaryCapitalPortfolio()?.connected) {
+        void manualCapitalExecutionService.syncManualPositionsAndOrders();
+      } else if (getPrimaryExnessPortfolio()?.connected) {
+        void syncPrimaryExnessBrokerState(false);
+      }
     }
     const nowMs = Date.now();
     for (const ep of Object.keys(symbolsState) as SymbolEpic[]) {
       const src = candleCacheSource[ep];
       const isGenuineLiveCapital = src === 'CAPITAL' && authStatus === 'CONNECTED';
+      const isGenuineLiveExness = src === 'EXNESS' && authStatus === 'CONNECTED';
       const quoteTs = capitalQuoteTimestamps[ep] || 0;
       const quoteAgeMs = quoteTs > 0 ? nowMs - quoteTs : Number.POSITIVE_INFINITY;
       const isQuoteFresh = quoteTs > 0 && quoteAgeMs <= LIVE_QUOTE_STALE_THRESHOLD_MS;
 
-      const resolvedDataSource: 'CAPITAL' | 'YAHOO' | 'CACHED_SEED' | 'NONE' =
+      const resolvedDataSource: 'CAPITAL' | 'EXNESS' | 'YAHOO' | 'CACHED_SEED' | 'NONE' =
         isGenuineLiveCapital
           ? 'CAPITAL'
+          : isGenuineLiveExness
+          ? 'EXNESS'
           : src === 'YAHOO'
           ? 'YAHOO'
-          : src === 'CACHED_SEED' || (src === 'CAPITAL' && candleCache[ep].length > 0)
+          : src === 'CACHED_SEED' || ((src === 'CAPITAL' || src === 'EXNESS') && candleCache[ep].length > 0)
           ? 'CACHED_SEED'
           : 'NONE';
       symbolsState[ep].waveState = waveStates[ep];
@@ -19402,10 +20159,14 @@ app.get('/api/bot/status', (req: Request, res: Response) => {
           ? isQuoteFresh
             ? 'CAPITAL.COM LIVE DATA'
             : 'DATA STALE'
+          : resolvedDataSource === 'EXNESS'
+          ? isQuoteFresh
+            ? 'EXNESS LIVE DATA'
+            : 'DATA STALE'
           : resolvedDataSource === 'YAHOO'
           ? `FALLBACK DATA (Yahoo ${symbolsState[ep].yahooTicker})`
           : resolvedDataSource === 'CACHED_SEED'
-          ? src === 'CAPITAL' && authStatus !== 'CONNECTED'
+          ? (src === 'CAPITAL' || src === 'EXNESS') && authStatus !== 'CONNECTED'
             ? 'DATA STALE'
             : 'CACHED SEED DATA'
           : 'Syncing Market Feed...';
@@ -19783,10 +20544,161 @@ app.post('/api/instruments/add', async (req: Request, res: Response) => {
   }
 
   const acct = getPrimaryCapitalPortfolio();
+  const exAcct = getPrimaryExnessPortfolio();
+  const requestedBroker = String(req.body?.broker || '').trim().toUpperCase();
+  const hasCapitalCreds = Boolean(acct && acct.apiKey && acct.identifier && acct.password);
+  const exCreds = exAcct ? getExnessCredsForPortfolio(exAcct) : null;
+
+  if (!hasCapitalCreds && !exCreds) {
+    return res.status(503).json({
+      ok: false,
+      error: 'Connect a live broker account (Capital.com LIVE or Exness LIVE) before adding an instrument.',
+    });
+  }
+
+  // Add instrument verified directly from Exness LIVE when Exness is the connected broker (or explicitly selected)
+  if ((!hasCapitalCreds || requestedBroker === 'EXNESS') && exAcct && exCreds) {
+    try {
+      const instRes = await getExnessAvailableInstruments(exCreds);
+      if (!instRes.ok || instRes.instruments.length === 0) {
+        return res.status(503).json({
+          ok: false,
+          error: instRes.ok ? 'No instruments available on connected Exness account.' : instRes.error,
+        });
+      }
+      const matchedInstrument = instRes.instruments.find(s => s.toUpperCase() === rawBrokerEpic);
+      if (!matchedInstrument) {
+        return res.status(404).json({
+          ok: false,
+          error: `Exness could not find tradeable instrument "${rawBrokerEpic}" on account #${exAcct.accountId}.`,
+        });
+      }
+
+      const appEpic = matchedInstrument.toUpperCase();
+      if (isCoreEpic(appEpic) || symbolsState[appEpic]) {
+        return res.status(409).json({
+          ok: false,
+          error: `${matchedInstrument} is already active in your terminal as ${appEpic}.`,
+          epic: appEpic,
+        });
+      }
+
+      const condRes = await getExnessInstrumentCondition(exCreds, matchedInstrument);
+      const cond: ExnessInstrumentCondition = condRes.ok
+        ? condRes.condition
+        : {
+            instrument: matchedInstrument,
+            volumeMin: 0.01,
+            volumeMax: 100,
+            volumeStep: 0.01,
+            pointDigits: 2,
+            contractSize: appEpic.startsWith('XAU') ? 100 : appEpic.startsWith('BTC') || appEpic.startsWith('ETH') ? 1 : 100000,
+            tradeMode: 'enabled',
+            raw: {},
+          };
+
+      const tick = Number((10 ** -(cond.pointDigits || 2)).toFixed(Math.min(8, cond.pointDigits || 2))) || 0.01;
+      const category: SymbolMarket['category'] =
+        appEpic.startsWith('XAU') || appEpic.startsWith('XAG') || appEpic.includes('OIL')
+          ? 'Commodities'
+          : appEpic.startsWith('BTC') || appEpic.startsWith('ETH') || appEpic.startsWith('SOL')
+            ? 'Crypto'
+            : 'Forex';
+      const shortTag = appEpic.replace(/[^A-Z0-9]/g, '').slice(0, 4) || 'MKT';
+      const meta: CustomInstrumentMetadata = {
+        epic: appEpic,
+        brokerEpic: matchedInstrument,
+        name: `${matchedInstrument} · Exness`,
+        shortTag,
+        category,
+        tick,
+        minDealSize: cond.volumeMin > 0 ? cond.volumeMin : 0.01,
+        dealSizeIncrement: cond.volumeStep > 0 ? cond.volumeStep : 0.01,
+        maxDealSize: cond.volumeMax > 0 ? cond.volumeMax : 100,
+        unitDescription: `Exness ${matchedInstrument} (Min ${cond.volumeMin}, Step ${cond.volumeStep})`,
+        addedAt: new Date().toISOString(),
+        addedBy: operatorId,
+      };
+
+      const sym = registerCustomInstrumentInMemory(meta, { autoMode: false });
+      const specs = buildExnessBrokerSpecs(appEpic, matchedInstrument, cond, exAcct);
+      instrumentBrokerSpecs[appEpic] = specs;
+      sym.brokerSpecs = specs;
+
+      try {
+        const candleOk = await syncExnessCandlesAndQuoteForSymbol(exCreds, appEpic, matchedInstrument, cond, true);
+        if (candleOk && (candleCache[appEpic]?.length || 0) > 0 && sym.cmp > 0) {
+          await recomputeRenkoForSymbol(sym, candleCache[appEpic], sym.cmp, false, {
+            chartOnlyReadOnly: true,
+          });
+        }
+      } catch (syncErr) {
+        console.warn(`[CustomInstrument/Exness] Initial candle sync deferred for ${appEpic}:`, syncErr);
+      }
+
+      let persistedToFirestore = false;
+      if (isLeaderWorker && leaderFencingToken > 0 && !isShuttingDown) {
+        const pRes = await persistDurableTradingStateForTransition(appEpic, 'CUSTOM_INSTRUMENT_ADDED');
+        persistedToFirestore = pRes.ok;
+      } else {
+        const existingState = await securityStore.getDurableTradingState().catch(() => ({ ok: false, exists: false } as any));
+        if (existingState?.ok && existingState.exists) {
+          const pRes = await persistDurableTradingState({
+            allowOperatorRecoveryWithoutLease: true,
+            source: 'OPERATOR_RECOVERY',
+          }).catch(() => ({ ok: false }));
+          persistedToFirestore = Boolean(pRes.ok);
+        }
+        savePersistentStateLocalOnly();
+      }
+
+      selectedEpicState = appEpic;
+
+      await recordManualOperatorAudit({
+        endpoint: '/api/instruments/add',
+        action: 'ADD_CUSTOM_INSTRUMENT',
+        operatorId,
+        sessionId,
+        outcome: 'EXECUTED',
+        reason: `Added ${appEpic} from Exness LIVE #${exAcct.accountId} in MANUAL mode.`,
+        details: {
+          epic: appEpic,
+          brokerEpic: matchedInstrument,
+          broker: 'EXNESS',
+          category,
+          tick,
+          minDealSize: meta.minDealSize,
+          dealSizeIncrement: meta.dealSizeIncrement,
+          persistedToFirestore,
+        },
+      });
+
+      addLog(
+        'SUCCESS',
+        'Instruments',
+        appEpic,
+        `Added custom instrument ${appEpic} from Exness LIVE #${exAcct.accountId} in MANUAL mode (min ${meta.minDealSize}, step ${meta.dealSizeIncrement}).`
+      );
+
+      return res.json({
+        ok: true,
+        epic: appEpic,
+        brokerEpic: matchedInstrument,
+        symbol: symbolsState[appEpic],
+        persistedToFirestore,
+      });
+    } catch (err: any) {
+      return res.status(502).json({
+        ok: false,
+        error: err?.message || `Failed to add ${rawBrokerEpic} from Exness LIVE.`,
+      });
+    }
+  }
+
   if (!acct || !acct.apiKey || !acct.identifier || !acct.password) {
     return res.status(503).json({
       ok: false,
-      error: 'Capital.com LIVE must be connected to verify broker trading rules before adding an instrument.',
+      error: 'Connect a live broker account (Capital.com LIVE or Exness LIVE) before adding an instrument.',
     });
   }
 
@@ -21072,14 +21984,49 @@ export async function brokerModifyManualOrder(params: {
   if (activeTestBrokerAdapter?.modifyManualOrder) {
     return activeTestBrokerAdapter.modifyManualOrder(params);
   }
-  if (!portfolios.length) {
-    return { ok: false, reason: 'No connected Capital.com account' };
+  const capAcctMod = getPrimaryCapitalPortfolio();
+  const exAcctMod = !capAcctMod ? getPrimaryExnessPortfolio() : null;
+  if (!capAcctMod && !exAcctMod) {
+    return { ok: false, reason: 'No connected broker account (Capital.com or Exness)' };
   }
-  const acct = portfolios[0];
   const matchedPos = positions.find(p => p.dealId === params.dealId || p.id === params.dealId);
   const effEpic: SymbolEpic =
     params.epic || matchedPos?.epic || manualDealRegistry[params.dealId]?.epic || 'XAUUSD';
 
+  if (!capAcctMod && exAcctMod) {
+    if (params.isWorking) {
+      return { ok: false, reason: 'Cancel and re-place pending limit order on Exness to modify entry price.' };
+    }
+    const exCreds = getExnessCredsForPortfolio(exAcctMod);
+    if (!exCreds) {
+      return { ok: false, reason: 'Exness LIVE credentials unavailable.' };
+    }
+    const mapped = await resolveExnessInstrumentForOrder(exCreds, effEpic, BROKER_EPIC_MAP[effEpic] || effEpic);
+    if (!mapped.supported) {
+      return { ok: false, reason: mapped.reason };
+    }
+    const modRes = await modifyExnessPositionSlTp(exCreds, {
+      positionId: params.dealId,
+      instrument: mapped.instrument,
+      stopLossPrice: params.sl && params.sl > 0 ? params.sl : null,
+      takeProfitPrice: params.tp && params.tp > 0 ? params.tp : null,
+      idempotencyKey: effIntentId.slice(0, 64),
+    });
+    if (!modRes.ok) {
+      return { ok: false, reason: modRes.error || 'Exness position SL/TP modification failed.' };
+    }
+    if (matchedPos) {
+      matchedPos.sl = params.sl && params.sl > 0 ? params.sl : 0;
+      matchedPos.tp = params.tp && params.tp > 0 ? params.tp : null;
+      matchedPos.brokerStopLevel = params.sl && params.sl > 0 ? params.sl : null;
+      matchedPos.brokerStopVerified = Boolean(params.sl && params.sl > 0);
+      matchedPos.brokerTpLevel = params.tp && params.tp > 0 ? params.tp : null;
+      matchedPos.brokerTpVerified = Boolean(params.tp && params.tp > 0);
+    }
+    return { ok: true };
+  }
+
+  const acct = capAcctMod!;
   const manualSess = await manualCapitalExecutionService.ensureManualLiveSession(acct, false);
   if (!manualSess.ok) {
     return {
@@ -21722,68 +22669,128 @@ app.delete('/api/bot/positions/:id', async (req: Request, res: Response) => {
 
   // If not tracked in local positions array, verify live broker state before closing/404
   if (!target && portfolios.length > 0) {
-    const acct = portfolios[0];
-    const [posRes, woRes] = await Promise.all([
-      manualCapitalFetch(acct, '/positions', { method: 'GET' }, { origin: 'MANUAL' }).catch(() => null),
-      manualCapitalFetch(acct, '/workingorders', { method: 'GET' }, { origin: 'MANUAL' }).catch(() => null),
-    ]);
-    const livePos = posRes?.ok && Array.isArray(posRes.data?.positions)
-      ? posRes.data.positions.find((x: any) => x?.position?.dealId === id || x?.dealId === id)
-      : null;
-    const liveWo = !livePos && woRes?.ok && Array.isArray(woRes.data?.workingOrders)
-      ? woRes.data.workingOrders.find((x: any) => x?.workingOrderData?.dealId === id || x?.dealId === id)
-      : null;
+    const capLookup = getPrimaryCapitalPortfolio();
+    const exLookup = !capLookup ? getPrimaryExnessPortfolio() : null;
+    if (exLookup) {
+      const exCreds = getExnessCredsForPortfolio(exLookup);
+      if (exCreds) {
+        const snapRes = await getExnessTradingSnapshot(exCreds).catch(() => null);
+        if (snapRes?.ok) {
+          const liveExPos = snapRes.snapshot.positions.find(p => p.positionId === id);
+          const liveExOrd = !liveExPos ? snapRes.snapshot.orders.find(o => o.orderId === id) : null;
+          if (liveExPos) {
+            const appEpic = resolveAppEpicFromExnessInstrument(liveExPos.instrument) || 'XAUUSD';
+            target = {
+              id,
+              dealId: id,
+              accountName: exLookup.name,
+              epic: appEpic,
+              direction: liveExPos.side === 'sell' ? 'SELL' : 'BUY',
+              lotIndex: 0,
+              lotType: 'MANUAL_POSITION',
+              origin: 'MANUAL',
+              leg: 'MANUAL',
+              waveId: null,
+              orderStatus: 'FILLED',
+              entryPrice: liveExPos.openPrice,
+              currentPrice: liveExPos.currentPrice,
+              size: liveExPos.volume,
+              marginPct: 0,
+              sl: liveExPos.stopLoss || 0,
+              tp: liveExPos.takeProfit,
+              openTime: liveExPos.openTime,
+              unrealizedPnl: liveExPos.profit,
+            };
+          } else if (liveExOrd) {
+            const appEpic = resolveAppEpicFromExnessInstrument(liveExOrd.instrument) || 'XAUUSD';
+            target = {
+              id,
+              dealId: id,
+              accountName: exLookup.name,
+              epic: appEpic,
+              direction: liveExOrd.side === 'sell' ? 'SELL' : 'BUY',
+              lotIndex: 1,
+              lotType: 'MANUAL_LIMIT',
+              origin: 'MANUAL',
+              leg: 'MANUAL',
+              waveId: null,
+              orderStatus: 'WORKING',
+              entryPrice: liveExOrd.price,
+              currentPrice: liveExOrd.price,
+              size: liveExOrd.volume,
+              marginPct: 0,
+              sl: liveExOrd.stopLoss || 0,
+              tp: liveExOrd.takeProfit,
+              openTime: liveExOrd.createdAt,
+              unrealizedPnl: 0,
+            };
+          }
+        }
+      }
+    } else if (capLookup) {
+      const acct = capLookup;
+      const [posRes, woRes] = await Promise.all([
+        manualCapitalFetch(acct, '/positions', { method: 'GET' }, { origin: 'MANUAL' }).catch(() => null),
+        manualCapitalFetch(acct, '/workingorders', { method: 'GET' }, { origin: 'MANUAL' }).catch(() => null),
+      ]);
+      const livePos = posRes?.ok && Array.isArray(posRes.data?.positions)
+        ? posRes.data.positions.find((x: any) => x?.position?.dealId === id || x?.dealId === id)
+        : null;
+      const liveWo = !livePos && woRes?.ok && Array.isArray(woRes.data?.workingOrders)
+        ? woRes.data.workingOrders.find((x: any) => x?.workingOrderData?.dealId === id || x?.dealId === id)
+        : null;
 
-    if (livePos) {
-      const p = livePos.position || livePos;
-      const bEpic = String(livePos.market?.epic || p.epic || 'GOLD');
-      const appEpic: SymbolEpic = REVERSE_BROKER_EPIC_MAP[bEpic] || 'XAUUSD';
-      target = {
-        id,
-        dealId: id,
-        accountName: acct.name,
-        epic: appEpic,
-        direction: p.direction === 'SELL' ? 'SELL' : 'BUY',
-        lotIndex: 0,
-        lotType: 'MANUAL_POSITION',
-        origin: 'MANUAL',
-        leg: 'MANUAL',
-        waveId: null,
-        orderStatus: 'FILLED',
-        entryPrice: Number(p.level || 0),
-        currentPrice: Number(p.level || 0),
-        size: Number(p.size || 0),
-        marginPct: 0,
-        sl: Number(p.stopLevel || 0),
-        tp: p.profitLevel ? Number(p.profitLevel) : null,
-        openTime: p.createdDateUTC || new Date().toISOString(),
-        unrealizedPnl: Number(p.upl || 0),
-      };
-    } else if (liveWo) {
-      const w = liveWo.workingOrderData || liveWo;
-      const bEpic = String(liveWo.marketData?.epic || w.epic || 'GOLD');
-      const appEpic: SymbolEpic = REVERSE_BROKER_EPIC_MAP[bEpic] || 'XAUUSD';
-      target = {
-        id,
-        dealId: id,
-        accountName: acct.name,
-        epic: appEpic,
-        direction: w.direction === 'SELL' ? 'SELL' : 'BUY',
-        lotIndex: 1,
-        lotType: 'MANUAL_LIMIT',
-        origin: 'MANUAL',
-        leg: 'MANUAL',
-        waveId: null,
-        orderStatus: 'WORKING',
-        entryPrice: Number(w.orderLevel || 0),
-        currentPrice: Number(w.orderLevel || 0),
-        size: Number(w.orderSize || 0),
-        marginPct: 0,
-        sl: Number(w.stopLevel || 0),
-        tp: w.profitLevel ? Number(w.profitLevel) : null,
-        openTime: w.createdDateUTC || new Date().toISOString(),
-        unrealizedPnl: 0,
-      };
+      if (livePos) {
+        const p = livePos.position || livePos;
+        const bEpic = String(livePos.market?.epic || p.epic || 'GOLD');
+        const appEpic: SymbolEpic = REVERSE_BROKER_EPIC_MAP[bEpic] || 'XAUUSD';
+        target = {
+          id,
+          dealId: id,
+          accountName: acct.name,
+          epic: appEpic,
+          direction: p.direction === 'SELL' ? 'SELL' : 'BUY',
+          lotIndex: 0,
+          lotType: 'MANUAL_POSITION',
+          origin: 'MANUAL',
+          leg: 'MANUAL',
+          waveId: null,
+          orderStatus: 'FILLED',
+          entryPrice: Number(p.level || 0),
+          currentPrice: Number(p.level || 0),
+          size: Number(p.size || 0),
+          marginPct: 0,
+          sl: Number(p.stopLevel || 0),
+          tp: p.profitLevel ? Number(p.profitLevel) : null,
+          openTime: p.createdDateUTC || new Date().toISOString(),
+          unrealizedPnl: Number(p.upl || 0),
+        };
+      } else if (liveWo) {
+        const w = liveWo.workingOrderData || liveWo;
+        const bEpic = String(liveWo.marketData?.epic || w.epic || 'GOLD');
+        const appEpic: SymbolEpic = REVERSE_BROKER_EPIC_MAP[bEpic] || 'XAUUSD';
+        target = {
+          id,
+          dealId: id,
+          accountName: acct.name,
+          epic: appEpic,
+          direction: w.direction === 'SELL' ? 'SELL' : 'BUY',
+          lotIndex: 1,
+          lotType: 'MANUAL_LIMIT',
+          origin: 'MANUAL',
+          leg: 'MANUAL',
+          waveId: null,
+          orderStatus: 'WORKING',
+          entryPrice: Number(w.orderLevel || 0),
+          currentPrice: Number(w.orderLevel || 0),
+          size: Number(w.orderSize || 0),
+          marginPct: 0,
+          sl: Number(w.stopLevel || 0),
+          tp: w.profitLevel ? Number(w.profitLevel) : null,
+          openTime: w.createdDateUTC || new Date().toISOString(),
+          unrealizedPnl: 0,
+        };
+      }
     }
   }
 
@@ -23210,6 +24217,11 @@ app.post('/api/brokers/exness/connect', async (req: Request, res: Response) => {
     'EXNESS-API',
     `Connected Exness LIVE #${accountId} (${targetPortfolio.currency} Balance: ${targetPortfolio.balance.toFixed(2)}, Equity: ${targetPortfolio.equity.toFixed(2)}, Instruments: ${verifyRes.instrumentsCount}, Auto-Mirror: ${copyTradingEnabled ? 'ON' : 'OFF'}).`
   );
+
+  // If no Capital.com primary account is connected, immediately hydrate Exness live candles, specs & positions
+  if (!getPrimaryCapitalPortfolio()) {
+    void syncPrimaryExnessBrokerState(true);
+  }
 
   const visible = filterPortfoliosForRequest(req, portfolios);
   return res.status(existingEx ? 200 : 201).json({
