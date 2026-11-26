@@ -177,9 +177,7 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
     return exnessPortfolios[0] || null;
   }, [exnessPortfolios]);
 
-  const isCapitalConnected = Boolean(
-    primaryCapitalPortfolio?.connected || (isAdmin && setupStatus?.brokerConnected && capitalPortfolios.length > 0)
-  );
+  const isCapitalConnected = Boolean(primaryCapitalPortfolio?.connected);
   const isExnessConnected = exnessPortfolios.some(p => p.connected);
 
   // Regular user policy: 1 connected broker account per login

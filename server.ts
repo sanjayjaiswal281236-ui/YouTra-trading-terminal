@@ -782,7 +782,7 @@ app.get('/api/setup/status', async (req: Request, res: Response) => {
     ep => !symbolsState[ep].config.autoMode
   ).length;
 
-  const p0 = portfolios[0];
+  const p0 = getPrimaryCapitalPortfolio();
   const candidateBrokerTimestamps = [
     vaultData.lastSuccessfulBrokerConnectionAt,
     lastBrokerReconciliationAt,
@@ -2099,6 +2099,10 @@ function createEnvAdminPortfolioIfConfigured(): LivePortfolio[] {
 }
 
 export let portfolios: LivePortfolio[] = createEnvAdminPortfolioIfConfigured();
+
+export function getPrimaryCapitalPortfolio(): LivePortfolio | null {
+  return portfolios.find(p => (p.brokerType || 'CAPITAL_COM') === 'CAPITAL_COM') || null;
+}
 
 function maskIdentifierForClient(identifier?: string): string {
   const raw = String(identifier || '').trim();
@@ -5884,6 +5888,11 @@ async function hydrateBrokerCredsFromVault(): Promise<void> {
       }
     }
 
+    // In direct standalone mode, never auto-resurrect legacy terminal_vault Capital.com credentials
+    if (isDirectStandaloneMode()) {
+      return;
+    }
+
     if (
       creds.identifier &&
       creds.password &&
@@ -5892,10 +5901,12 @@ async function hydrateBrokerCredsFromVault(): Promise<void> {
         creds.source === 'environment' ||
         creds.source === 'ephemeral_preview_memory')
     ) {
-      if (!portfolios[0]) {
+      const primaryCap = getPrimaryCapitalPortfolio();
+      if (!primaryCap) {
         portfolios.unshift({
           id: 'admin-live-1',
           name: (process.env.CAPITAL_ACCOUNT_LABEL || 'Admin Account (Live)').trim(),
+          brokerType: 'CAPITAL_COM',
           role: 'ADMIN',
           identifier: creds.identifier,
           password: creds.password,
@@ -5929,11 +5940,11 @@ async function hydrateBrokerCredsFromVault(): Promise<void> {
           lastError: null,
         });
       } else {
-        portfolios[0].identifier = creds.identifier;
-        portfolios[0].password = creds.password;
-        portfolios[0].apiKey = creds.apiKey;
-        if (creds.preferredAccountId && !portfolios[0].accountId) {
-          portfolios[0].accountId = creds.preferredAccountId;
+        primaryCap.identifier = creds.identifier;
+        primaryCap.password = creds.password;
+        primaryCap.apiKey = creds.apiKey;
+        if (creds.preferredAccountId && !primaryCap.accountId) {
+          primaryCap.accountId = creds.preferredAccountId;
         }
       }
       return;
@@ -5941,7 +5952,8 @@ async function hydrateBrokerCredsFromVault(): Promise<void> {
 
     if (!readiness.ready && creds.source !== 'environment' && creds.source !== 'ephemeral_preview_memory') {
       authStatus = 'DISCONNECTED';
-      if (portfolios[0]) portfolios[0].connected = false;
+      const primaryCap = getPrimaryCapitalPortfolio();
+      if (primaryCap) primaryCap.connected = false;
     }
   } catch (err) {
     console.warn('Firestore vault hydration paused (fail-closed):', err);
@@ -6027,6 +6039,9 @@ let sessionRefreshPromise: Promise<boolean> | null = null;
  * Single-flight Capital.com session manager. Never logs secrets/tokens.
  */
 async function ensureCapitalSession(acct: LivePortfolio, forceRefresh = false): Promise<boolean> {
+  if (!acct || acct.brokerType === 'EXNESS') {
+    return false;
+  }
   if (!acct.apiKey || !acct.identifier || !acct.password) {
     authStatus = 'DISCONNECTED';
     lastAuthError = 'Missing Capital.com credentials';
@@ -6482,12 +6497,14 @@ async function syncSingleMemberAccount(acct: LivePortfolio): Promise<{ ok: boole
 let lastSecondaryMemberSyncMs = 0;
 
 async function syncSecondaryMemberAccounts(force = false): Promise<void> {
-  const secondary = portfolios.slice(1);
-  if (secondary.length === 0) return;
+  const primaryCap = getPrimaryCapitalPortfolio();
+  // Sync ALL Exness accounts (even if Exness is at index 0) PLUS any secondary Capital.com accounts
+  const targets = portfolios.filter(acct => acct.brokerType === 'EXNESS' || acct !== primaryCap);
+  if (targets.length === 0) return;
   const now = Date.now();
   if (!force && now - lastSecondaryMemberSyncMs < 15_000) return;
   lastSecondaryMemberSyncMs = now;
-  await Promise.allSettled(secondary.map(acct => syncSingleMemberAccount(acct)));
+  await Promise.allSettled(targets.map(acct => syncSingleMemberAccount(acct)));
 }
 
 function scaleMemberOrderSize(epic: SymbolEpic, baseSize: number, multiplier?: number): number {
@@ -15830,10 +15847,12 @@ async function fetchLiveMarketDataForSymbol(epic: SymbolEpic) {
 }
 
 export async function syncCapitalBrokerState(): Promise<boolean> {
-  if (!portfolios.length) return false;
-  const acct = portfolios[0];
+  const acct = getPrimaryCapitalPortfolio();
+  if (!acct) return false;
   if (!acct.apiKey || !acct.identifier || !acct.password) {
-    await hydrateBrokerCredsFromVault();
+    if (!isDirectStandaloneMode()) {
+      await hydrateBrokerCredsFromVault();
+    }
   }
   if (!acct.apiKey || !acct.identifier || !acct.password) return false;
 
@@ -17079,15 +17098,15 @@ export function isTradingWorkerEnabled(): boolean {
 
 export async function ensureBrokerConnectedSelfHeal(): Promise<boolean> {
   if (activeTestBrokerAdapter || isShuttingDown) return true;
-  const acct = portfolios[0];
+  const acct = getPrimaryCapitalPortfolio();
   if (!acct) return false;
   if (acct.connected && authStatus === 'CONNECTED' && acct.cst && acct.securityToken) {
     brokerReconnectAttemptCount = 0;
     return true;
   }
 
-  // Hydrate creds from env or in-memory store if missing on portfolios[0]
-  if (!acct.identifier || !acct.password || !acct.apiKey) {
+  // Only hydrate Capital.com credentials onto a Capital.com portfolio when not in direct standalone mode
+  if (!isDirectStandaloneMode() && (!acct.identifier || !acct.password || !acct.apiKey)) {
     const creds = await securityStore.getEffectiveBrokerCreds().catch(() => null);
     if (
       creds &&
@@ -17546,6 +17565,15 @@ export class ReadOnlyCapitalMarketDataService {
     ready: boolean;
     source: string;
   }> {
+    if (acct.brokerType === 'EXNESS') {
+      return { ready: false, source: 'not_capital' };
+    }
+    if (isDirectStandaloneMode()) {
+      if (acct.identifier && acct.password && acct.apiKey) {
+        return { ready: true, source: 'ephemeral_preview_memory' };
+      }
+      return { ready: false, source: 'not_configured' };
+    }
     const eff = await securityStore.getEffectiveBrokerCreds();
     if (
       eff.source === 'firestore_encrypted_vault' ||
@@ -17866,9 +17894,8 @@ export class ReadOnlyCapitalMarketDataService {
     if (isShuttingDown || activeTestBrokerAdapter) return false;
     if (this.syncInFlight) return false;
     if (Date.now() < this.rateLimitBackoffUntilMs) return false;
-    if (!portfolios.length) return false;
-
-    const acct = portfolios[0];
+    const acct = getPrimaryCapitalPortfolio();
+    if (!acct) return false;
     this.syncInFlight = true;
     try {
       const ok = await this.ensureReadOnlySession(acct, false);
@@ -18677,7 +18704,10 @@ export class ManualCapitalExecutionService {
     acct: LivePortfolio,
     forceRefresh = false
   ): Promise<{ ok: boolean; accountId?: string; reason?: string }> {
-    if (!acct.identifier || !acct.password || !acct.apiKey) {
+    if (acct.brokerType === 'EXNESS') {
+      return { ok: false, reason: 'EXNESS_ACCOUNT' };
+    }
+    if (!isDirectStandaloneMode() && (!acct.identifier || !acct.password || !acct.apiKey)) {
       const eff = await securityStore.getEffectiveBrokerCreds();
       if (
         eff.source === 'firestore_encrypted_vault' ||
@@ -19752,7 +19782,7 @@ app.post('/api/instruments/add', async (req: Request, res: Response) => {
     });
   }
 
-  const acct = portfolios[0];
+  const acct = getPrimaryCapitalPortfolio();
   if (!acct || !acct.apiKey || !acct.identifier || !acct.password) {
     return res.status(503).json({
       ok: false,
@@ -22643,12 +22673,13 @@ function removePortfolioById(id: string): { removed: LivePortfolio | null } {
     portfolios[0].role = 'ADMIN';
   }
 
-  if (portfolios.length === 0) {
+  const hasRemainingCapital = portfolios.some(p => (p.brokerType || 'CAPITAL_COM') === 'CAPITAL_COM');
+  if (removed.brokerType !== 'EXNESS' && !hasRemainingCapital) {
     authStatus = 'DISCONNECTED';
     lastAuthError = null;
     positions = [];
     manualExternalPositions = [];
-    securityStore.clearEphemeralPreviewBrokerCreds();
+    void securityStore.purgeLegacyBrokerCredsAsync();
   }
 
   if (removed.brokerType === 'EXNESS' && removed.accountId) {
@@ -22946,13 +22977,14 @@ app.post('/api/members/sync-all', async (req: Request, res: Response) => {
       summary: computeMembersSummary(owned),
     });
   }
-  if (portfolios[0]) {
+  const primaryCap = getPrimaryCapitalPortfolio();
+  if (primaryCap) {
     if (secondaryMemberTransportForTest) {
-      await syncSingleMemberAccount(portfolios[0]).catch(() => {});
+      await syncSingleMemberAccount(primaryCap).catch(() => {});
     } else if (isTradingWorkerEnabled()) {
-      await syncCapitalBrokerState().catch(() => syncSingleMemberAccount(portfolios[0]).catch(() => {}));
+      await syncCapitalBrokerState().catch(() => syncSingleMemberAccount(primaryCap).catch(() => {}));
     } else {
-      await syncSingleMemberAccount(portfolios[0]).catch(() => {});
+      await syncSingleMemberAccount(primaryCap).catch(() => {});
     }
   }
   await syncSecondaryMemberAccounts(true);
@@ -23378,10 +23410,12 @@ async function authenticateCapitalLive(params: {
   currency?: string;
 }> {
   const { identifier, password, apiKey, preferredAccountId } = params;
+  const existingCap = getPrimaryCapitalPortfolio();
   const tempAcct: LivePortfolio = {
-    ...(portfolios[0] || {
-      id: 'live-sanjay-1',
-      name: 'Sanjay Jaiswal (Live)',
+    ...(existingCap || {
+      id: 'admin-live-1',
+      name: 'Admin Account (Live)',
+      brokerType: 'CAPITAL_COM' as const,
       currency: 'USD',
       balance: 0,
       equity: 0,
@@ -23512,16 +23546,18 @@ async function authenticateCapitalLive(params: {
       );
     }
 
+    const existingCapForWrite = getPrimaryCapitalPortfolio();
     const balObj = matchedAcct?.balance || {};
-    const liveBalance = Number(balObj.deposit ?? balObj.balance ?? portfolios[0]?.balance ?? 0);
-    const liveEquity = Number(balObj.balance ?? matchedAcct?.equity ?? portfolios[0]?.equity ?? liveBalance);
-    const liveAvail = Number(balObj.available ?? portfolios[0]?.availableMargin ?? liveEquity);
-    const liveCurrency = String(matchedAcct?.currency || portfolios[0]?.currency || 'USD');
+    const liveBalance = Number(balObj.deposit ?? balObj.balance ?? existingCapForWrite?.balance ?? 0);
+    const liveEquity = Number(balObj.balance ?? matchedAcct?.equity ?? existingCapForWrite?.equity ?? liveBalance);
+    const liveAvail = Number(balObj.available ?? existingCapForWrite?.availableMargin ?? liveEquity);
+    const liveCurrency = String(matchedAcct?.currency || existingCapForWrite?.currency || 'USD');
 
-    if (!portfolios[0]) {
+    if (!existingCapForWrite) {
       portfolios.unshift({
         id: 'admin-live-1',
         name: matchedAcct?.accountName ? `${matchedAcct.accountName} (Admin)` : 'Admin Account (Live)',
+        brokerType: 'CAPITAL_COM',
         role: 'ADMIN',
         identifier: identifier.trim(),
         password,
@@ -23556,23 +23592,27 @@ async function authenticateCapitalLive(params: {
         lastError: null,
       });
     } else {
-      portfolios[0].role = 'ADMIN';
-      portfolios[0].identifier = identifier.trim();
-      portfolios[0].password = password;
-      portfolios[0].apiKey = apiKey.trim();
-      if (activeAccountId) portfolios[0].accountId = activeAccountId;
-      portfolios[0].cst = cst;
-      portfolios[0].securityToken = tok;
-      portfolios[0].sessionCreatedAtMs = Date.now();
-      portfolios[0].connected = Boolean(cst && tok);
-      portfolios[0].currency = liveCurrency;
-      if (liveBalance > 0 || balObj.balance !== undefined) portfolios[0].balance = liveBalance;
-      if (liveEquity > 0 || balObj.balance !== undefined) portfolios[0].equity = liveEquity;
-      if (liveAvail > 0 || balObj.available !== undefined) portfolios[0].availableMargin = liveAvail;
-      portfolios[0].marginUsed = Math.max(0, Number((portfolios[0].equity - portfolios[0].availableMargin).toFixed(2)));
-      portfolios[0].lastSyncAt = new Date().toISOString();
-      portfolios[0].lastError = null;
-      if (!portfolios[0].connectedAt) portfolios[0].connectedAt = new Date().toISOString();
+      existingCapForWrite.brokerType = 'CAPITAL_COM';
+      existingCapForWrite.role = 'ADMIN';
+      existingCapForWrite.identifier = identifier.trim();
+      existingCapForWrite.password = password;
+      existingCapForWrite.apiKey = apiKey.trim();
+      if (activeAccountId) existingCapForWrite.accountId = activeAccountId;
+      existingCapForWrite.cst = cst;
+      existingCapForWrite.securityToken = tok;
+      existingCapForWrite.sessionCreatedAtMs = Date.now();
+      existingCapForWrite.connected = Boolean(cst && tok);
+      existingCapForWrite.currency = liveCurrency;
+      if (liveBalance > 0 || balObj.balance !== undefined) existingCapForWrite.balance = liveBalance;
+      if (liveEquity > 0 || balObj.balance !== undefined) existingCapForWrite.equity = liveEquity;
+      if (liveAvail > 0 || balObj.available !== undefined) existingCapForWrite.availableMargin = liveAvail;
+      existingCapForWrite.marginUsed = Math.max(
+        0,
+        Number((existingCapForWrite.equity - existingCapForWrite.availableMargin).toFixed(2))
+      );
+      existingCapForWrite.lastSyncAt = new Date().toISOString();
+      existingCapForWrite.lastError = null;
+      if (!existingCapForWrite.connectedAt) existingCapForWrite.connectedAt = new Date().toISOString();
     }
 
     authStatus = cst && tok ? 'CONNECTED' : 'DISCONNECTED';
@@ -27426,24 +27466,18 @@ export async function startServer() {
     const envKey = (process.env.CAPITAL_API_KEY || '').trim();
     const envAcctId = (process.env.CAPITAL_ACCOUNT_ID || '').trim();
 
-    if (envId && envPw && envKey && portfolios[0]) {
-      portfolios[0].identifier = envId;
-      portfolios[0].password = envPw;
-      portfolios[0].apiKey = envKey;
-      if (envAcctId) portfolios[0].accountId = envAcctId;
-      console.log('[STARTUP][DirectStandalone] Loaded Capital.com credentials directly from environment variables (0 Firestore calls).');
+    const primaryCapBoot = getPrimaryCapitalPortfolio();
+    if (envId && envPw && envKey && primaryCapBoot) {
+      primaryCapBoot.identifier = envId;
+      primaryCapBoot.password = envPw;
+      primaryCapBoot.apiKey = envKey;
+      if (envAcctId) primaryCapBoot.accountId = envAcctId;
+      console.log('[STARTUP][DirectStandalone] Loaded Capital.com credentials directly from environment variables.');
     } else {
-      // Optional one-shot non-blocking 4s fallback read from legacy vault on boot ONLY when env vars are unset
+      // Purge any stale legacy Capital.com credentials in terminal_vault/primary so an unconnected
+      // Capital.com account is NEVER auto-loaded or mixed into Exness accounts.
+      void securityStore.purgeLegacyBrokerCredsAsync().catch(() => {});
       const bootstrap = await securityStore.tryOneShotBootstrapFromFirestoreVault().catch(() => null);
-      if (bootstrap?.creds && portfolios[0]) {
-        portfolios[0].identifier = bootstrap.creds.identifier;
-        portfolios[0].password = bootstrap.creds.password;
-        portfolios[0].apiKey = bootstrap.creds.apiKey;
-        if (bootstrap.creds.preferredAccountId && !portfolios[0].accountId) {
-          portfolios[0].accountId = bootstrap.creds.preferredAccountId;
-        }
-        console.log('[STARTUP][DirectStandalone] Bootstrapped Capital.com credentials into server RAM (0 ongoing Firestore calls).');
-      }
       if (bootstrap?.symbolConfigs && typeof bootstrap.symbolConfigs === 'object') {
         for (const ep of getActiveEpics()) {
           const cfg = bootstrap.symbolConfigs[ep];

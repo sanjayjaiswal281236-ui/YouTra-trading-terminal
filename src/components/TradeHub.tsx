@@ -217,7 +217,16 @@ export const TradeHub: React.FC<TradeHubProps> = ({
 
   const primaryPortfolio = portfolios[0];
   const accountDisplayName = currentUser?.fullName || primaryPortfolio?.name || 'Admin Account';
-  const brokerStatusText = primaryPortfolio?.connected ? 'Capital.com LIVE' : 'Capital.com Offline';
+  const hasCapLive = portfolios.some(p => p.brokerType !== 'EXNESS' && p.connected);
+  const hasExnLive = portfolios.some(p => p.brokerType === 'EXNESS' && p.connected);
+  const brokerStatusText =
+    hasCapLive && hasExnLive
+      ? 'Capital.com & Exness LIVE'
+      : hasExnLive
+      ? 'Exness LIVE'
+      : hasCapLive
+      ? 'Capital.com LIVE'
+      : 'No Broker Connected';
 
   const triggerRefresh = async () => {
     setRefreshing(true);

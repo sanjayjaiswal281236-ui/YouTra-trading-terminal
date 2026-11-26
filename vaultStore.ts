@@ -3584,9 +3584,37 @@ export class PersistentSecurityStore {
   }
 
   /**
-   * Non-blocking one-shot best-effort read from legacy Firestore vault on boot ONLY when
-   * Capital.com env vars are not set. Times out in 4 seconds and NEVER locks or blocks startup
-   * if Firestore is over quota or unavailable.
+   * Permanently removes legacy Capital.com credentials from server RAM and Firestore terminal_vault/primary
+   * so disconnected or unconfigured Capital.com accounts are never resurrected on boot or sync.
+   */
+  async purgeLegacyBrokerCredsAsync(): Promise<void> {
+    this.cachedEffectiveBrokerCreds = null;
+    this.cachedVaultDoc = null;
+    this.clearEphemeralPreviewBrokerCreds();
+    try {
+      const legacyAdapter = new RealFirestoreAdapter();
+      const timeoutPromise = new Promise<void>(resolve => setTimeout(resolve, 4000));
+      const purgePromise = (async () => {
+        const cur = await legacyAdapter.getVaultDoc();
+        if (cur.ok && cur.exists && (cur.data.brokerCreds || cur.data.preferredAccountId)) {
+          await legacyAdapter.mergeVaultDoc({
+            brokerCreds: null,
+            preferredAccountId: '',
+            lastSuccessfulBrokerConnectionAt: null,
+            updatedAt: new Date().toISOString(),
+          });
+          console.log('[VaultStore] Purged legacy Capital.com credentials from Firestore terminal_vault/primary.');
+        }
+      })();
+      await Promise.race([purgePromise, timeoutPromise]);
+    } catch {
+      // Best-effort non-blocking cleanup
+    }
+  }
+
+  /**
+   * Non-blocking one-shot best-effort read of symbol configs from legacy Firestore durable state.
+   * Does NOT resurrect legacy Capital.com broker credentials into server RAM.
    */
   async tryOneShotBootstrapFromFirestoreVault(): Promise<{
     creds?: { identifier: string; password: string; apiKey: string; preferredAccountId?: string };
@@ -3601,25 +3629,12 @@ export class PersistentSecurityStore {
           symbolConfigs?: Record<string, any>;
         } = {};
 
-        const vaultRes = await legacyAdapter.getVaultDoc();
-        if (vaultRes.ok && vaultRes.exists && vaultRes.data.brokerCreds) {
-          const dec = await this.decryptBrokerCreds(vaultRes.data.brokerCreds);
-          if (dec.ok) {
-            result.creds = {
-              ...dec.creds,
-              preferredAccountId: vaultRes.data.preferredAccountId,
-            };
-            // Store in server RAM for the lifetime of this container (365 days) so Firestore is never needed again
-            this.setEphemeralPreviewBrokerCreds(result.creds, 365 * 24 * 60 * 60 * 1000);
-          }
-        }
-
         const stateRes = await legacyAdapter.getDurableTradingState();
         if (stateRes.ok && stateRes.exists && stateRes.data?.symbolConfigs) {
           result.symbolConfigs = stateRes.data.symbolConfigs;
         }
 
-        return result.creds || result.symbolConfigs ? result : null;
+        return result.symbolConfigs ? result : null;
       })();
 
       return await Promise.race([bootstrapPromise, timeoutPromise]);

@@ -60,6 +60,16 @@ export const YouTraProHeader: React.FC<YouTraProHeaderProps> = ({
 
   const rawBalance = portfolios.reduce((s, p) => s + (p.availableMargin || p.balance || p.equity || 0), 0);
   const animBalance = useAnimatedNumber(rawBalance);
+  const hasCapConnected = portfolios.some(p => p.brokerType !== 'EXNESS' && p.connected);
+  const hasExnConnected = portfolios.some(p => p.brokerType === 'EXNESS' && p.connected);
+  const connectedBrokerLabel =
+    hasCapConnected && hasExnConnected
+      ? 'Capital.com & Exness LIVE'
+      : hasExnConnected
+      ? 'Exness LIVE'
+      : hasCapConnected
+      ? 'Capital.com LIVE'
+      : 'Connected Broker';
 
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [searching, setSearching] = useState(false);
@@ -302,7 +312,7 @@ export const YouTraProHeader: React.FC<YouTraProHeaderProps> = ({
                 <div className="text-[11.5px] font-semibold text-slate-600 dark:text-slate-300">
                   {searchQuery.trim()
                     ? `Broker Scripts matching "${searchQuery.trim()}"`
-                    : 'Search Capital.com scripts to add to Watchlist & Chart'}
+                    : `Search ${connectedBrokerLabel} scripts to add to Watchlist & Chart`}
                 </div>
                 <button
                   type="button"
@@ -339,7 +349,7 @@ export const YouTraProHeader: React.FC<YouTraProHeaderProps> = ({
                 <div className="p-2.5 border-b border-slate-100 dark:border-[#1c2432]">
                   <div className="px-1.5 pb-1.5 flex items-center justify-between">
                     <span className="text-[10.5px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
-                      Connected Broker (Capital.com LIVE)
+                      Connected Broker ({connectedBrokerLabel})
                     </span>
                     {searching && (
                       <span className="text-[10.5px] text-emerald-600 dark:text-emerald-400 font-medium">
