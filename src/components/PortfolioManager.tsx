@@ -1,21 +1,22 @@
-import React, { useState } from 'react';
-import { PortfolioAccount, SymbolEpic, AccountRole } from '../types/trading';
+import React, { useState, useMemo } from 'react';
+import { PortfolioAccount, SymbolEpic } from '../types/trading';
 import {
-  Layers,
-  Plus,
-  Trash2,
-  CheckCircle,
-  XCircle,
-  AlertTriangle,
-  ShieldCheck,
-  Loader2,
-  Radio,
-  Crown,
+  CheckCircle2,
+  AlertCircle,
   RefreshCw,
+  Unlink,
+  Eye,
+  EyeOff,
+  Loader2,
+  ChevronDown,
+  Plus,
   X,
+  Building2,
+  ArrowLeft,
 } from 'lucide-react';
 import { apiFetch } from '../utils/nativeBridge';
-import { ConnectionStatusDashboard, SetupStatusPayload } from './SetupAndStatusWizard';
+import { formatDubaiDateTime } from '../utils/dubaiTime';
+import { SetupStatusPayload } from './SetupAndStatusWizard';
 
 interface PortfolioManagerProps {
   portfolios: PortfolioAccount[];
@@ -26,15 +27,65 @@ interface PortfolioManagerProps {
   onRefresh: () => void;
 }
 
-const ALL_EPICS: SymbolEpic[] = ['XAUUSD', 'US100', 'ETHUSD', 'BTCUSD', 'USOIL'];
+type BrokerKey = 'capital' | 'mt5' | 'ibkr' | 'exness' | 'pepperstone';
 
-function formatUsd(n: number): string {
-  return `$${(Number(n) || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+interface BrokerOption {
+  id: BrokerKey;
+  label: string;
+  liveSupported: boolean;
+  tagline: string;
 }
 
-function formatSignedUsd(n: number): string {
-  const v = Number(n) || 0;
-  return `${v >= 0 ? '+' : '-'}$${Math.abs(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const BROKER_OPTIONS: BrokerOption[] = [
+  {
+    id: 'capital',
+    label: 'Capital.com',
+    liveSupported: true,
+    tagline: 'Isolated per-user connection · AES-256-GCM encrypted vault',
+  },
+  {
+    id: 'mt5',
+    label: 'MetaTrader 5 (MT5)',
+    liveSupported: false,
+    tagline: 'Multi-broker bridge connector · Planned integration',
+  },
+  {
+    id: 'ibkr',
+    label: 'Interactive Brokers',
+    liveSupported: false,
+    tagline: 'Institutional API gateway · Planned integration',
+  },
+  {
+    id: 'exness',
+    label: 'Exness',
+    liveSupported: false,
+    tagline: 'CFD & FX execution adapter · Planned integration',
+  },
+  {
+    id: 'pepperstone',
+    label: 'Pepperstone',
+    liveSupported: false,
+    tagline: 'Razor spread API adapter · Planned integration',
+  },
+];
+
+interface CapitalSubAccount {
+  accountId: string;
+  accountName: string;
+  accountType: string;
+  currency: string;
+  balance: number;
+  available: number;
+  active: boolean;
+}
+
+const ALL_EPICS: SymbolEpic[] = ['XAUUSD', 'US100', 'ETHUSD', 'BTCUSD', 'USOIL'];
+
+function fmtAmount(n: number): string {
+  return (Number(n) || 0).toLocaleString('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
 }
 
 export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
@@ -44,517 +95,746 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
   onDeletePortfolio,
   onRefresh,
 }) => {
-  const [showAddModal, setShowAddModal] = useState(false);
-  const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
-  const [removingId, setRemovingId] = useState<string | null>(null);
-  const [syncingId, setSyncingId] = useState<string | null>(null);
+  const [selectedBroker, setSelectedBroker] = useState<BrokerKey>('capital');
+  const [syncing, setSyncing] = useState(false);
+  const [showCredsForm, setShowCredsForm] = useState(false);
+  const [confirmPurge, setConfirmPurge] = useState(false);
+  const [purging, setPurging] = useState(false);
+  const [switchingAccountId, setSwitchingAccountId] = useState<string | null>(null);
   const [statusNotice, setStatusNotice] = useState<{ ok: boolean; text: string } | null>(null);
 
-  // Add Capital.com LIVE account form
-  const [name, setName] = useState('');
-  const [role, setRole] = useState<AccountRole>('ADMIN');
+  // Sub-accounts discovered from Capital.com connect/switch responses
+  const [discoveredAccounts, setDiscoveredAccounts] = useState<CapitalSubAccount[]>([]);
+  const [activeSubAccountId, setActiveSubAccountId] = useState<string | null>(null);
+
+  // Update Credentials form state
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [apiKey, setApiKey] = useState('');
-  const [accountId, setAccountId] = useState('');
-  const [lotMultiplier, setLotMultiplier] = useState(1);
-  const [copyTradingEnabled, setCopyTradingEnabled] = useState(true);
-  const [symbols, setSymbols] = useState<SymbolEpic[]>([...ALL_EPICS]);
-  const [submitting, setSubmitting] = useState(false);
-  const [formError, setFormError] = useState<string | null>(null);
+  const [preferredAccountId, setPreferredAccountId] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [showApiKey, setShowApiKey] = useState(false);
+  const [savingCreds, setSavingCreds] = useState(false);
 
-  const openAddAccountModal = () => {
-    setName('');
-    setRole(portfolios.length === 0 ? 'ADMIN' : 'MEMBER');
-    setIdentifier('');
-    setPassword('');
-    setApiKey('');
-    setAccountId('');
-    setLotMultiplier(1);
-    setCopyTradingEnabled(true);
-    setSymbols([...ALL_EPICS]);
-    setFormError(null);
-    setShowAddModal(true);
+  // Optional Add Additional Multi-Portfolio Member Account modal
+  const [showAddMember, setShowAddMember] = useState(false);
+  const [memberName, setMemberName] = useState('');
+  const [memberIdentifier, setMemberIdentifier] = useState('');
+  const [memberPassword, setMemberPassword] = useState('');
+  const [memberApiKey, setMemberApiKey] = useState('');
+  const [memberAccountId, setMemberAccountId] = useState('');
+  const [memberLotMultiplier, setMemberLotMultiplier] = useState(1);
+  const [addingMember, setAddingMember] = useState(false);
+
+  const brokerMeta = useMemo(
+    () => BROKER_OPTIONS.find(b => b.id === selectedBroker) || BROKER_OPTIONS[0],
+    [selectedBroker]
+  );
+
+  const primaryPortfolio = useMemo(() => {
+    return portfolios.find(p => p.role === 'ADMIN') || portfolios[0] || null;
+  }, [portfolios]);
+
+  const isConnected = Boolean(primaryPortfolio?.connected || setupStatus?.brokerConnected);
+  const displayCurrency = primaryPortfolio?.currency || 'USD';
+  const displayBalance = Number(primaryPortfolio?.balance ?? primaryPortfolio?.equity ?? 0);
+  const displayAvail = Number(primaryPortfolio?.availableMargin ?? 0);
+  const maskedAccount = primaryPortfolio?.emailHint || primaryPortfolio?.name || 'Not configured';
+  const verifiedTimestamp =
+    primaryPortfolio?.lastSyncAt ||
+    setupStatus?.lastSuccessfulBrokerConnectionAt ||
+    primaryPortfolio?.connectedAt ||
+    null;
+
+  // Build unified account list for the "Select Capital.com Account" card
+  const accountRows = useMemo<CapitalSubAccount[]>(() => {
+    if (discoveredAccounts.length > 0) {
+      const currentId = activeSubAccountId || primaryPortfolio?.accountId || '';
+      return discoveredAccounts.map(acc => ({
+        ...acc,
+        active: Boolean(currentId ? acc.accountId === currentId : acc.active),
+      }));
+    }
+
+    if (portfolios.length > 0) {
+      return portfolios.map((p, idx) => ({
+        accountId: p.accountId || p.id,
+        accountName: idx === 0 && p.role === 'ADMIN' ? 'Account' : p.name,
+        accountType: 'CFD',
+        currency: p.currency || 'USD',
+        balance: Number(p.balance ?? p.equity ?? 0),
+        available: Number(p.availableMargin ?? 0),
+        active: idx === 0 || (Boolean(activeSubAccountId) && p.accountId === activeSubAccountId),
+      }));
+    }
+
+    return [];
+  }, [discoveredAccounts, portfolios, activeSubAccountId, primaryPortfolio]);
+
+  const handleRefreshAll = async () => {
+    setSyncing(true);
+    setStatusNotice(null);
+    try {
+      await apiFetch('/api/members/sync-all', { method: 'POST' }).catch(() => {});
+      await onRefreshStatus?.();
+      onRefresh();
+    } finally {
+      setSyncing(false);
+    }
   };
 
-  const toggleSymbol = (sym: SymbolEpic) => {
-    setSymbols(prev => (prev.includes(sym) ? prev.filter(s => s !== sym) : [...prev, sym]));
-  };
-
-  const handleConnectAccount = async (e: React.FormEvent) => {
+  const handleUpdateCredentials = async (e: React.FormEvent) => {
     e.preventDefault();
-    setSubmitting(true);
-    setFormError(null);
+    setSavingCreds(true);
+    setStatusNotice(null);
+    try {
+      const res = await apiFetch('/api/setup/update-broker', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({
+          identifier: identifier.trim(),
+          password,
+          apiKey: apiKey.trim(),
+          accountId: preferredAccountId.trim() || undefined,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        setStatusNotice({
+          ok: false,
+          text: data.message || 'Capital.com verification failed. Check your email, password, and API key.',
+        });
+        return;
+      }
+
+      if (Array.isArray(data.accounts) && data.accounts.length > 0) {
+        const currentId = String(data.currentAccountId || '');
+        setActiveSubAccountId(currentId || null);
+        setDiscoveredAccounts(
+          data.accounts.map((a: any) => ({
+            accountId: String(a.accountId || a.id || ''),
+            accountName: String(a.accountName || a.name || 'Account'),
+            accountType: String(a.accountType || 'CFD'),
+            currency: String(a.currency || data.currency || 'USD'),
+            balance: Number(a.balance?.balance ?? a.balance ?? a.deposit ?? data.equity ?? 0),
+            available: Number(a.balance?.available ?? a.available ?? data.availableMargin ?? 0),
+            active: String(a.accountId || a.id || '') === currentId,
+          }))
+        );
+      }
+
+      setPassword('');
+      setApiKey('');
+      setShowCredsForm(false);
+      setStatusNotice({
+        ok: true,
+        text: data.message || 'Capital.com LIVE credentials verified and updated.',
+      });
+      await onRefreshStatus?.();
+      onRefresh();
+    } catch (err: any) {
+      setStatusNotice({ ok: false, text: err?.message || 'Unable to connect to server.' });
+    } finally {
+      setSavingCreds(false);
+    }
+  };
+
+  const handleDisconnectAndPurge = async () => {
+    if (!primaryPortfolio) {
+      setConfirmPurge(false);
+      return;
+    }
+    setPurging(true);
+    setStatusNotice(null);
+    try {
+      await onDeletePortfolio(primaryPortfolio.id);
+      setDiscoveredAccounts([]);
+      setActiveSubAccountId(null);
+      setConfirmPurge(false);
+      setStatusNotice({
+        ok: true,
+        text: 'Broker credentials disconnected and purged from bot memory. Open positions on Capital.com were not touched.',
+      });
+      await onRefreshStatus?.();
+      onRefresh();
+    } catch (err: any) {
+      setStatusNotice({ ok: false, text: err?.message || 'Could not disconnect broker.' });
+    } finally {
+      setPurging(false);
+    }
+  };
+
+  const handleSelectAccount = async (accountId: string) => {
+    if (!accountId || switchingAccountId) return;
+    setSwitchingAccountId(accountId);
+    setStatusNotice(null);
+    try {
+      const res = await apiFetch('/api/setup/select-account', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ accountId }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        setStatusNotice({
+          ok: false,
+          text: data.message || 'Could not switch Capital.com account.',
+        });
+        return;
+      }
+      setActiveSubAccountId(String(data.currentAccountId || accountId));
+      if (Array.isArray(data.accounts) && data.accounts.length > 0) {
+        const currentId = String(data.currentAccountId || accountId);
+        setDiscoveredAccounts(
+          data.accounts.map((a: any) => ({
+            accountId: String(a.accountId || a.id || ''),
+            accountName: String(a.accountName || a.name || 'Account'),
+            accountType: String(a.accountType || 'CFD'),
+            currency: String(a.currency || data.currency || 'USD'),
+            balance: Number(a.balance?.balance ?? a.balance ?? a.deposit ?? 0),
+            available: Number(a.balance?.available ?? a.available ?? 0),
+            active: String(a.accountId || a.id || '') === currentId,
+          }))
+        );
+      }
+      setStatusNotice({
+        ok: true,
+        text: data.message || 'Active Capital.com trading account switched.',
+      });
+      await onRefreshStatus?.();
+      onRefresh();
+    } catch (err: any) {
+      setStatusNotice({ ok: false, text: err?.message || 'Network error while switching account.' });
+    } finally {
+      setSwitchingAccountId(null);
+    }
+  };
+
+  const handleAddMemberAccount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAddingMember(true);
+    setStatusNotice(null);
     try {
       const res = await apiFetch('/api/members', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify({
-          name: name.trim(),
-          role,
-          identifier: identifier.trim(),
-          password,
-          apiKey: apiKey.trim(),
-          accountId: accountId.trim() || undefined,
-          lotMultiplier,
-          copyTradingEnabled,
-          symbols,
+          name: memberName.trim() || 'Member Account',
+          role: portfolios.length === 0 ? 'ADMIN' : 'MEMBER',
+          identifier: memberIdentifier.trim(),
+          password: memberPassword,
+          apiKey: memberApiKey.trim(),
+          accountId: memberAccountId.trim() || undefined,
+          lotMultiplier: memberLotMultiplier,
+          copyTradingEnabled: true,
+          symbols: ALL_EPICS,
         }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.success) {
-        setFormError(data.message || 'Capital.com authentication failed. Please check your login details.');
+        setStatusNotice({
+          ok: false,
+          text: data.message || 'Failed to connect additional Capital.com account.',
+        });
         return;
       }
-      setShowAddModal(false);
-      setStatusNotice({ ok: true, text: data.message || `${name.trim()} connected to Capital.com LIVE.` });
-      await onRefreshStatus?.();
-      onRefresh();
-    } catch (err: any) {
-      setFormError(err?.message || 'Unable to connect to server.');
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const handleSyncAccount = async (acct: PortfolioAccount) => {
-    setSyncingId(acct.id);
-    setStatusNotice(null);
-    try {
-      const res = await apiFetch(`/api/members/${encodeURIComponent(acct.id)}/sync`, { method: 'POST' });
-      const data = await res.json().catch(() => ({}));
-      setStatusNotice({
-        ok: Boolean(res.ok && data.success),
-        text: data.message || (res.ok ? `Synced ${acct.name}.` : `Failed to sync ${acct.name}.`),
-      });
-      await onRefreshStatus?.();
-      onRefresh();
-    } catch (err: any) {
-      setStatusNotice({ ok: false, text: err?.message || 'Sync error.' });
-    } finally {
-      setSyncingId(null);
-    }
-  };
-
-  const handleConfirmDelete = async (acct: PortfolioAccount) => {
-    setRemovingId(acct.id);
-    setStatusNotice(null);
-    try {
-      await onDeletePortfolio(acct.id);
-      setConfirmRemoveId(null);
+      setShowAddMember(false);
+      setMemberName('');
+      setMemberIdentifier('');
+      setMemberPassword('');
+      setMemberApiKey('');
+      setMemberAccountId('');
       setStatusNotice({
         ok: true,
-        text: `Removed ${acct.name} from YouTra. Existing open positions on Capital.com were not touched.`,
+        text: data.message || 'Connected additional Capital.com account.',
       });
       await onRefreshStatus?.();
       onRefresh();
+    } catch (err: any) {
+      setStatusNotice({ ok: false, text: err?.message || 'Unable to connect account.' });
     } finally {
-      setRemovingId(null);
+      setAddingMember(false);
     }
   };
 
   return (
-    <div className="space-y-5 pb-4">
-      <ConnectionStatusDashboard
-        setupStatus={setupStatus}
-        onRefreshStatus={onRefreshStatus || onRefresh}
-        onAccountUpdated={() => {
-          onRefreshStatus?.();
-          onRefresh();
-        }}
-      />
+    <div className="max-w-xl w-full mx-auto px-3.5 sm:px-4 py-5 pb-10 space-y-4">
+      {/* Top Page Title + Broker Dropdown + Refresh Button */}
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <h1 className="text-[20px] sm:text-[22px] font-bold tracking-tight text-slate-900 dark:text-white leading-tight">
+            {brokerMeta.label} Broker
+          </h1>
+          <p className="text-[12px] text-slate-500 dark:text-slate-400 mt-1">
+            {brokerMeta.tagline}
+          </p>
+        </div>
 
-      {/* Multi-Account Execution Hub Header */}
-      <div className="bg-white dark:bg-[#0b0d11] border border-gray-200 dark:border-[#1f242d] rounded-xl p-5 shadow-xs">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div>
-            <div className="flex items-center gap-2 flex-wrap">
-              <Layers className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
-              <h2 className="text-base font-bold text-gray-900 dark:text-white">
-                LIVE Capital.com Multi-Account Execution Hub
-              </h2>
-            </div>
-            <p className="text-xs text-gray-500 dark:text-slate-400 mt-1 max-w-3xl">
-              Connect multiple Capital.com LIVE accounts at the same time. Your Admin account leads execution and all enabled Member accounts receive AUTO and MANUAL orders simultaneously.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={openAddAccountModal}
-            className="min-h-[42px] flex items-center justify-center gap-2 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition shrink-0 cursor-pointer"
+        <button
+          type="button"
+          onClick={handleRefreshAll}
+          disabled={syncing}
+          aria-label="Refresh broker balance and status"
+          title="Refresh broker balance and status"
+          className="w-10 h-10 shrink-0 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-[#131a26] dark:hover:bg-[#1a2333] border border-slate-200/80 dark:border-[#243043] flex items-center justify-center text-slate-700 dark:text-slate-200 transition-colors cursor-pointer disabled:opacity-60"
+        >
+          <RefreshCw className={`w-4 h-4 ${syncing ? 'animate-spin text-emerald-600 dark:text-emerald-400' : ''}`} />
+        </button>
+      </div>
+
+      {/* Broker Selector Dropdown */}
+      <div className="flex items-center justify-between gap-3 rounded-2xl bg-white dark:bg-[#0e131b] border border-slate-200/90 dark:border-[#1f2937] px-4 py-3 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+        <label
+          htmlFor="broker-select"
+          className="flex items-center gap-2 text-[12.5px] font-semibold text-slate-700 dark:text-slate-200 shrink-0"
+        >
+          <Building2 className="w-4 h-4 text-slate-400 dark:text-slate-500" />
+          <span>Broker</span>
+        </label>
+        <div className="relative flex-1 max-w-[240px]">
+          <select
+            id="broker-select"
+            value={selectedBroker}
+            onChange={e => {
+              setSelectedBroker(e.target.value as BrokerKey);
+              setStatusNotice(null);
+              setConfirmPurge(false);
+            }}
+            className="w-full h-9 pl-3 pr-8 rounded-xl bg-slate-50 dark:bg-[#090d14] border border-slate-200 dark:border-[#243043] text-[13px] font-semibold text-slate-900 dark:text-white appearance-none focus:outline-none focus:border-emerald-500 cursor-pointer"
           >
-            <Plus className="w-4 h-4" />
-            <span>{portfolios.length === 0 ? 'Connect Capital.com Account' : 'Add Another Account'}</span>
-          </button>
+            {BROKER_OPTIONS.map(opt => (
+              <option key={opt.id} value={opt.id}>
+                {opt.liveSupported ? `${opt.label} (LIVE)` : `${opt.label} · Coming Soon`}
+              </option>
+            ))}
+          </select>
+          <ChevronDown className="w-4 h-4 text-slate-400 pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2" />
         </div>
       </div>
 
+      {/* Status Notice Banner */}
       {statusNotice && (
         <div
-          className={`px-4 py-3 rounded-xl border text-xs flex items-center justify-between gap-3 ${
+          className={`rounded-xl px-3.5 py-2.5 text-xs font-medium flex items-start justify-between gap-2 border ${
             statusNotice.ok
-              ? 'bg-emerald-50 dark:bg-emerald-500/10 border-emerald-200 dark:border-emerald-500/30 text-emerald-800 dark:text-emerald-300'
-              : 'bg-rose-50 dark:bg-rose-500/10 border-rose-200 dark:border-rose-500/30 text-rose-800 dark:text-rose-300'
+              ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-500/35 text-emerald-800 dark:text-emerald-300'
+              : 'bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-500/35 text-rose-700 dark:text-rose-300'
           }`}
         >
-          <div className="flex items-center gap-2">
-            {statusNotice.ok ? <CheckCircle className="w-4 h-4 shrink-0" /> : <XCircle className="w-4 h-4 shrink-0" />}
-            <span>{statusNotice.text}</span>
-          </div>
-          <button type="button" onClick={() => setStatusNotice(null)} className="p-1 opacity-70 hover:opacity-100">
+          <span className="leading-relaxed">{statusNotice.text}</span>
+          <button
+            type="button"
+            onClick={() => setStatusNotice(null)}
+            aria-label="Dismiss notice"
+            className="opacity-70 hover:opacity-100 cursor-pointer shrink-0"
+          >
             <X className="w-3.5 h-3.5" />
           </button>
         </div>
       )}
 
-      {/* Hedging Mode Notice */}
-      <div className="bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 rounded-xl p-4 flex items-start gap-3">
-        <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-        <div className="text-xs text-gray-700 dark:text-slate-300 space-y-0.5">
-          <div className="font-bold text-amber-800 dark:text-amber-300">Capital.com Hedging Mode Required</div>
-          <p className="text-gray-600 dark:text-slate-400">
-            Keep <strong>Hedging Mode = ON</strong> on every connected Capital.com account (<em>Settings → Trading Preferences → Hedging Mode</em>) so Leg 1 and Leg 2 execute as independent positions.
-          </p>
-        </div>
-      </div>
-
-      {/* Connected Accounts Grid */}
-      {portfolios.length === 0 ? (
-        <div className="bg-white dark:bg-[#0b0d11] border border-dashed border-gray-300 dark:border-[#1f242d] rounded-xl p-10 text-center space-y-3">
-          <Radio className="w-8 h-8 text-emerald-600 dark:text-emerald-400 mx-auto" />
-          <div className="text-sm font-bold text-gray-900 dark:text-white">
-            Fresh Start — No Capital.com Accounts Connected
+      {/* Non-Capital.com Selected Broker Info Card */}
+      {selectedBroker !== 'capital' ? (
+        <div className="rounded-2xl bg-white dark:bg-[#0e131b] border border-slate-200/90 dark:border-[#1f2937] p-5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] space-y-4">
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-xl bg-slate-100 dark:bg-[#131a26] border border-slate-200 dark:border-[#243043] flex items-center justify-center shrink-0">
+              <Building2 className="w-5 h-5 text-slate-500 dark:text-slate-400" />
+            </div>
+            <div>
+              <div className="text-[14.5px] font-bold text-slate-900 dark:text-white">
+                {brokerMeta.label} Integration Coming Soon
+              </div>
+              <p className="text-[12.5px] text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
+                Live autonomous execution is currently active on <strong>Capital.com</strong>. Your existing Capital.com open positions and AUTO/MANUAL status remain active and unaffected.
+              </p>
+            </div>
           </div>
-          <p className="text-xs text-gray-500 dark:text-slate-400 max-w-md mx-auto">
-            Old placeholder data has been cleared. Click <strong>Connect Capital.com Account</strong> above to log in your Admin account and add member accounts.
-          </p>
+
+          <button
+            type="button"
+            onClick={() => setSelectedBroker('capital')}
+            className="h-10 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            Switch back to Capital.com (LIVE)
+          </button>
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {portfolios.map((acct, idx) => {
-            const isAdmin = acct.role === 'ADMIN' || idx === 0;
-            const totalPnl =
-              typeof acct.totalPnl === 'number'
-                ? acct.totalPnl
-                : Number(((acct.equity || 0) - (acct.balance || 0)).toFixed(2));
-            const isConfirming = confirmRemoveId === acct.id;
-
-            return (
-              <div
-                key={acct.id}
-                className="bg-white dark:bg-[#0b0d11] border border-gray-200 dark:border-[#1f242d] rounded-xl p-5 space-y-4 shadow-xs"
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <h3 className="text-sm font-bold text-gray-900 dark:text-white truncate">{acct.name}</h3>
-                      {isAdmin ? (
-                        <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase text-amber-600 dark:text-amber-400">
-                          <Crown className="w-3 h-3" /> Admin
-                        </span>
-                      ) : (
-                        <span className="text-[10px] font-semibold uppercase text-gray-500 dark:text-slate-400">
-                          Member · {acct.lotMultiplier || 1}x
-                        </span>
-                      )}
-                      <span
-                        className={`inline-flex items-center gap-1 text-[11px] font-semibold ${
-                          acct.connected ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
-                        }`}
-                      >
-                        <span className={`w-1.5 h-1.5 rounded-full ${acct.connected ? 'bg-emerald-500' : 'bg-rose-500'}`} />
-                        {acct.connected ? 'Live' : 'Offline'}
-                      </span>
-                    </div>
-                    <div className="text-[11px] font-mono text-gray-500 dark:text-slate-400 mt-0.5 truncate">
-                      {acct.emailHint || 'Server-managed session'}
-                      {acct.accountId ? ` · #${acct.accountId}` : ''}
-                    </div>
-                  </div>
-
-                  {isConfirming ? (
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        disabled={removingId === acct.id}
-                        onClick={() => handleConfirmDelete(acct)}
-                        className="px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-bold cursor-pointer"
-                      >
-                        {removingId === acct.id ? 'Removing...' : 'Confirm'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmRemoveId(null)}
-                        className="px-2.5 py-1.5 rounded-lg bg-gray-100 dark:bg-slate-800 text-gray-700 dark:text-slate-300 text-[11px] cursor-pointer"
-                      >
-                        Cancel
-                      </button>
-                    </div>
+        <>
+          {/* CARD 1: Connection Status, Live Balance & Actions (Matches Screenshot) */}
+          <div className="rounded-2xl bg-white dark:bg-[#0e131b] border border-slate-200/90 dark:border-[#1f2937] p-5 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  {isConnected ? (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
                   ) : (
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        disabled={syncingId === acct.id}
-                        onClick={() => handleSyncAccount(acct)}
-                        className="px-2.5 py-1.5 rounded-lg border border-gray-200 dark:border-[#2a3140] text-gray-700 dark:text-slate-300 hover:bg-gray-50 dark:hover:bg-white/5 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
-                        title="Refresh live balance & P&L"
-                      >
-                        <RefreshCw className={`w-3.5 h-3.5 ${syncingId === acct.id ? 'animate-spin' : ''}`} />
-                        <span>Sync</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmRemoveId(acct.id)}
-                        className="p-1.5 rounded-lg border border-gray-200 dark:border-[#2a3140] hover:bg-rose-50 hover:text-rose-600 hover:border-rose-200 dark:hover:bg-rose-950/50 dark:hover:text-rose-400 text-gray-500 dark:text-slate-400 transition cursor-pointer"
-                        title="Remove Account"
-                        aria-label={`Remove ${acct.name}`}
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
+                    <AlertCircle className="w-4 h-4 text-amber-500 shrink-0" />
                   )}
+                  <span className="text-[14.5px] font-bold text-slate-900 dark:text-white">
+                    {isConnected ? 'Connected (LIVE)' : 'Not Connected'}
+                  </span>
                 </div>
+                <p className="text-[12px] text-slate-500 dark:text-slate-400 mt-1.5 leading-relaxed break-words">
+                  Account: {maskedAccount}
+                  {' · '}
+                  {primaryPortfolio?.name && primaryPortfolio.name !== maskedAccount
+                    ? primaryPortfolio.name
+                    : 'Account'}
+                  {verifiedTimestamp ? ` · Verified ${formatDubaiDateTime(verifiedTimestamp)}` : ''}
+                </p>
+              </div>
 
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-3.5 rounded-lg bg-gray-50 dark:bg-[#050608] border border-gray-200 dark:border-[#1f242d] font-mono tabular-nums">
-                  <div>
-                    <div className="text-[10px] text-gray-500 dark:text-slate-400">Balance</div>
-                    <div className="text-xs font-bold text-gray-900 dark:text-white mt-0.5">{formatUsd(acct.balance)}</div>
-                  </div>
-                  <div>
-                    <div className="text-[10px] text-gray-500 dark:text-slate-400">Equity</div>
-                    <div className="text-xs font-bold text-gray-900 dark:text-white mt-0.5">{formatUsd(acct.equity)}</div>
-                  </div>
-                  <div>
-                    <div className="text-[10px] text-gray-500 dark:text-slate-400">Available</div>
-                    <div className="text-xs font-bold text-cyan-700 dark:text-cyan-400 mt-0.5">{formatUsd(acct.availableMargin)}</div>
-                  </div>
-                  <div>
-                    <div className="text-[10px] text-gray-500 dark:text-slate-400">Total P&amp;L</div>
-                    <div
-                      className={`text-xs font-bold mt-0.5 ${
-                        totalPnl >= 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400'
-                      }`}
-                    >
-                      {formatSignedUsd(totalPnl)}
-                    </div>
-                  </div>
+              <div className="text-right shrink-0">
+                <div className="text-[11px] font-medium text-slate-400 dark:text-slate-500">
+                  Balance
                 </div>
-
-                <div className="space-y-2 text-xs font-mono">
-                  <div className="flex justify-between items-center text-gray-600 dark:text-slate-400">
-                    <span>Hedging &amp; Copy Orders:</span>
-                    <span className="flex items-center gap-2 font-bold">
-                      <span className="text-emerald-700 dark:text-emerald-400 flex items-center gap-1">
-                        <ShieldCheck className="w-3.5 h-3.5" /> {acct.hedgingMode ? 'HEDGING ON' : 'CHECK PREFS'}
-                      </span>
-                      <span className="text-gray-400">·</span>
-                      <span className={acct.copyTradingEnabled !== false ? 'text-emerald-600 dark:text-emerald-400' : 'text-gray-400'}>
-                        {isAdmin ? 'MASTER' : acct.copyTradingEnabled !== false ? 'COPY ON' : 'COPY PAUSED'}
-                      </span>
-                    </span>
-                  </div>
-                  <div className="flex justify-between items-center text-gray-600 dark:text-slate-400 gap-2">
-                    <span>Active Scripts:</span>
-                    <div className="flex flex-wrap gap-1 justify-end">
-                      {acct.symbols.map(s => (
-                        <span
-                          key={s}
-                          className="px-1.5 py-0.5 rounded bg-gray-100 dark:bg-[#12161f] text-gray-700 dark:text-slate-300 border border-gray-200 dark:border-[#2a3140] text-[10px] font-bold"
-                        >
-                          {s}
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-                  {acct.lastError && (
-                    <div className="text-[11px] text-rose-500 font-sans pt-1">{acct.lastError}</div>
-                  )}
+                <div className="text-[18px] sm:text-[19px] font-bold tabular-nums text-slate-900 dark:text-white leading-tight mt-0.5 whitespace-nowrap">
+                  {displayCurrency} {fmtAmount(displayBalance)}
+                </div>
+                <div className="text-[11.5px] font-medium tabular-nums text-emerald-600 dark:text-emerald-400 mt-0.5 whitespace-nowrap">
+                  Avail: {fmtAmount(displayAvail)}
                 </div>
               </div>
-            );
-          })}
-        </div>
-      )}
+            </div>
 
-      {/* Add Multi-Account Capital.com Modal */}
-      {showAddModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-          <div className="bg-white dark:bg-[#0b0d11] border border-gray-200 dark:border-[#1f242d] rounded-2xl max-w-lg w-full max-h-[90vh] overflow-y-auto p-6 shadow-2xl space-y-4">
-            <div className="flex items-center justify-between border-b border-gray-200 dark:border-[#1f242d] pb-3">
-              <h3 className="text-sm font-bold text-gray-900 dark:text-white flex items-center gap-2">
-                <Plus className="w-4 h-4 text-emerald-500" />
-                <span>{portfolios.length === 0 ? 'Connect Admin Capital.com Account' : 'Add Capital.com LIVE Account'}</span>
-              </h3>
+            <div className="my-4 border-t border-slate-100 dark:border-[#1c2432]" />
+
+            <div className="flex items-center gap-2.5 flex-wrap">
               <button
                 type="button"
-                onClick={() => setShowAddModal(false)}
-                aria-label="Close modal"
-                className="text-gray-500 dark:text-slate-400 hover:text-gray-900 dark:hover:text-white p-1"
+                onClick={() => {
+                  setShowCredsForm(prev => !prev);
+                  setConfirmPurge(false);
+                }}
+                className="h-10 px-4 rounded-xl bg-white hover:bg-slate-50 dark:bg-[#131a26] dark:hover:bg-[#1a2333] border border-slate-200 dark:border-[#2a364a] text-slate-900 dark:text-white text-[12.5px] font-semibold transition-colors cursor-pointer"
               >
-                <X className="w-4 h-4" />
+                {showCredsForm ? 'Close Form' : isConnected ? 'Update Credentials' : 'Connect Capital.com'}
+              </button>
+
+              {isConnected && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfirmPurge(prev => !prev);
+                    setShowCredsForm(false);
+                  }}
+                  className="h-10 px-4 rounded-xl bg-rose-50/75 hover:bg-rose-100/80 dark:bg-rose-950/30 dark:hover:bg-rose-950/50 border border-rose-200 dark:border-rose-500/35 text-rose-600 dark:text-rose-400 text-[12.5px] font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <Unlink className="w-3.5 h-3.5" />
+                  <span>Disconnect &amp; Purge</span>
+                </button>
+              )}
+            </div>
+
+            {/* Inline Confirmation for Disconnect & Purge */}
+            {confirmPurge && (
+              <div className="mt-4 rounded-xl bg-rose-50/70 dark:bg-rose-950/25 border border-rose-200 dark:border-rose-500/35 p-3.5 space-y-3">
+                <p className="text-xs text-rose-800 dark:text-rose-200 leading-relaxed">
+                  Remove saved Capital.com credentials from YouTra Pro? Your existing open positions and working orders on Capital.com will <strong>not</strong> be closed or modified.
+                </p>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={purging}
+                    onClick={handleDisconnectAndPurge}
+                    className="h-9 px-3.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  >
+                    {purging && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    Confirm Disconnect
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmPurge(false)}
+                    className="h-9 px-3 rounded-lg bg-white dark:bg-[#131a26] border border-slate-200 dark:border-[#2a364a] text-slate-700 dark:text-slate-300 text-xs font-semibold cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Inline Update / Connect Credentials Form */}
+            {(showCredsForm || !isConnected) && (
+              <form
+                onSubmit={handleUpdateCredentials}
+                className="mt-4 pt-4 border-t border-slate-100 dark:border-[#1c2432] space-y-3"
+              >
+                <div className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                  Capital.com LIVE API Credentials
+                </div>
+
+                <div>
+                  <label className="block text-[11.5px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                    Capital.com Login Email
+                  </label>
+                  <input
+                    type="email"
+                    required
+                    value={identifier}
+                    onChange={e => setIdentifier(e.target.value)}
+                    placeholder="name@example.com"
+                    className="w-full h-10 px-3 rounded-xl bg-slate-50 dark:bg-[#090d14] border border-slate-200 dark:border-[#243043] text-[13px] text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11.5px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                      API Password
+                    </label>
+                    <div className="relative">
+                      <input
+                        type={showPassword ? 'text' : 'password'}
+                        required
+                        value={password}
+                        onChange={e => setPassword(e.target.value)}
+                        placeholder="Capital.com password"
+                        className="w-full h-10 pl-3 pr-9 rounded-xl bg-slate-50 dark:bg-[#090d14] border border-slate-200 dark:border-[#243043] text-[13px] text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword(p => !p)}
+                        aria-label="Toggle password visibility"
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                      >
+                        {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11.5px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                      API Key
+                    </label>
+                    <div className="relative">
+                      <input
+                        type={showApiKey ? 'text' : 'password'}
+                        required
+                        value={apiKey}
+                        onChange={e => setApiKey(e.target.value)}
+                        placeholder="Capital.com API key"
+                        className="w-full h-10 pl-3 pr-9 rounded-xl bg-slate-50 dark:bg-[#090d14] border border-slate-200 dark:border-[#243043] text-[13px] text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowApiKey(p => !p)}
+                        aria-label="Toggle API key visibility"
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                      >
+                        {showApiKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[11.5px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                    Preferred Sub-Account ID (optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={preferredAccountId}
+                    onChange={e => setPreferredAccountId(e.target.value)}
+                    placeholder="Auto-detected if left blank"
+                    className="w-full h-10 px-3 rounded-xl bg-slate-50 dark:bg-[#090d14] border border-slate-200 dark:border-[#243043] text-[13px] text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
+                  />
+                </div>
+
+                <div className="flex items-center gap-2 pt-1">
+                  <button
+                    type="submit"
+                    disabled={savingCreds}
+                    className="h-10 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  >
+                    {savingCreds && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    {savingCreds ? 'Verifying LIVE...' : 'Verify & Save Credentials'}
+                  </button>
+                  {isConnected && (
+                    <button
+                      type="button"
+                      onClick={() => setShowCredsForm(false)}
+                      className="h-10 px-3.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-[#141b26] text-slate-700 dark:text-slate-300 text-xs font-semibold cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  )}
+                </div>
+              </form>
+            )}
+          </div>
+
+          {/* CARD 2: Select Capital.com Account (Matches Screenshot) */}
+          <div className="rounded-2xl bg-white dark:bg-[#0e131b] border border-slate-200/90 dark:border-[#1f2937] overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+            <div className="px-5 py-4 flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-[14.5px] font-bold text-slate-900 dark:text-white">
+                  Select Capital.com Account
+                </h2>
+                <p className="text-[12px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  Switch the active account used for AUTO, MANUAL, and CHART execution.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAddMember(prev => !prev)}
+                title="Add another Capital.com account"
+                className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-[#243043] bg-slate-50 hover:bg-slate-100 dark:bg-[#131a26] dark:hover:bg-[#1a2333] text-slate-700 dark:text-slate-200 text-[11.5px] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Add</span>
               </button>
             </div>
 
-            <form onSubmit={handleConnectAccount} className="space-y-3.5 text-xs">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-gray-600 dark:text-slate-400 mb-1">Account / Member Name</label>
-                  <input
-                    type="text"
-                    required
-                    value={name}
-                    onChange={e => setName(e.target.value)}
-                    placeholder={portfolios.length === 0 ? 'e.g. Sanjay (Admin)' : 'e.g. Member 2 Live'}
-                    className="w-full h-10 bg-gray-50 dark:bg-[#050608] border border-gray-300 dark:border-[#2a3140] rounded-lg px-3 text-gray-900 dark:text-white focus:border-emerald-500 focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="block text-gray-600 dark:text-slate-400 mb-1">Account Role</label>
-                  <select
-                    value={role}
-                    onChange={e => setRole(e.target.value as AccountRole)}
-                    className="w-full h-10 bg-gray-50 dark:bg-[#050608] border border-gray-300 dark:border-[#2a3140] rounded-lg px-3 text-gray-900 dark:text-white focus:border-emerald-500 focus:outline-none"
-                  >
-                    <option value="ADMIN">Admin (Master Account)</option>
-                    <option value="MEMBER">Member (Mirrors Admin)</option>
-                  </select>
-                </div>
+            {accountRows.length === 0 ? (
+              <div className="px-5 py-5 border-t border-slate-100 dark:border-[#1c2432] text-xs text-slate-500 dark:text-slate-400">
+                No Capital.com accounts connected yet. Enter your credentials above to link your LIVE account.
               </div>
+            ) : (
+              <div className="border-t border-slate-100 dark:border-[#1c2432] divide-y divide-slate-100 dark:divide-[#1c2432]">
+                {accountRows.map(acc => {
+                  const isSwitching = switchingAccountId === acc.accountId;
+                  return (
+                    <button
+                      key={acc.accountId}
+                      type="button"
+                      disabled={isSwitching}
+                      onClick={() => {
+                        if (!acc.active) {
+                          void handleSelectAccount(acc.accountId);
+                        }
+                      }}
+                      className={`w-full px-5 py-4 flex items-center justify-between gap-3 text-left transition-colors ${
+                        acc.active
+                          ? 'bg-emerald-50/75 dark:bg-emerald-950/25 cursor-default'
+                          : 'hover:bg-slate-50 dark:hover:bg-[#131a26] cursor-pointer'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="text-[14px] font-bold text-slate-900 dark:text-white truncate">
+                            {acc.accountName}
+                          </span>
+                          {acc.active && (
+                            <span className="text-[10.5px] font-bold tracking-wide text-emerald-600 dark:text-emerald-400">
+                              ACTIVE
+                            </span>
+                          )}
+                          {isSwitching && (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-600 dark:text-emerald-400" />
+                          )}
+                        </div>
+                        <div className="text-[11.5px] text-slate-500 dark:text-slate-400 tabular-nums mt-1 truncate">
+                          ID: {acc.accountId} · {acc.accountType} · {acc.currency}
+                        </div>
+                      </div>
 
-              <div>
-                <label className="block text-gray-600 dark:text-slate-400 mb-1">Capital.com Email / Login ID</label>
-                <input
-                  type="email"
-                  required
-                  autoComplete="off"
-                  value={identifier}
-                  onChange={e => setIdentifier(e.target.value)}
-                  placeholder="your.email@example.com"
-                  className="w-full h-10 bg-gray-50 dark:bg-[#050608] border border-gray-300 dark:border-[#2a3140] rounded-lg px-3 text-gray-900 dark:text-white font-mono focus:border-emerald-500 focus:outline-none"
-                />
+                      <div className="text-right shrink-0">
+                        <div className="text-[14px] font-bold tabular-nums text-slate-900 dark:text-white whitespace-nowrap">
+                          {acc.currency} {fmtAmount(acc.balance)}
+                        </div>
+                        <div className="text-[11.5px] text-slate-500 dark:text-slate-400 tabular-nums mt-0.5 whitespace-nowrap">
+                          Avail {fmtAmount(acc.available)}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
               </div>
+            )}
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-gray-600 dark:text-slate-400 mb-1">Capital.com API Password</label>
-                  <input
-                    type="password"
-                    required
-                    autoComplete="new-password"
-                    value={password}
-                    onChange={e => setPassword(e.target.value)}
-                    placeholder="API custom password"
-                    className="w-full h-10 bg-gray-50 dark:bg-[#050608] border border-gray-300 dark:border-[#2a3140] rounded-lg px-3 text-gray-900 dark:text-white font-mono focus:border-emerald-500 focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="block text-gray-600 dark:text-slate-400 mb-1">Capital.com API Key</label>
-                  <input
-                    type="password"
-                    required
-                    autoComplete="off"
-                    value={apiKey}
-                    onChange={e => setApiKey(e.target.value)}
-                    placeholder="Paste API key"
-                    className="w-full h-10 bg-gray-50 dark:bg-[#050608] border border-gray-300 dark:border-[#2a3140] rounded-lg px-3 text-gray-900 dark:text-white font-mono focus:border-emerald-500 focus:outline-none"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-gray-600 dark:text-slate-400 mb-1">Lot Size Multiplier</label>
-                  <select
-                    value={lotMultiplier}
-                    onChange={e => setLotMultiplier(Number(e.target.value))}
-                    className="w-full h-10 bg-gray-50 dark:bg-[#050608] border border-gray-300 dark:border-[#2a3140] rounded-lg px-3 text-gray-900 dark:text-white font-mono focus:border-emerald-500 focus:outline-none"
-                  >
-                    <option value={0.25}>0.25x</option>
-                    <option value={0.5}>0.5x</option>
-                    <option value={1}>1.0x (Match Admin)</option>
-                    <option value={1.5}>1.5x</option>
-                    <option value={2}>2.0x</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-gray-600 dark:text-slate-400 mb-1">Sub-Account ID (Optional)</label>
-                  <input
-                    type="text"
-                    value={accountId}
-                    onChange={e => setAccountId(e.target.value)}
-                    placeholder="Auto-detect LIVE account"
-                    className="w-full h-10 bg-gray-50 dark:bg-[#050608] border border-gray-300 dark:border-[#2a3140] rounded-lg px-3 text-gray-900 dark:text-white font-mono focus:border-emerald-500 focus:outline-none"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-gray-600 dark:text-slate-400 mb-1.5">Enabled Live Instruments</label>
-                <div className="flex flex-wrap gap-1.5">
-                  {ALL_EPICS.map(sym => {
-                    const active = symbols.includes(sym);
-                    return (
-                      <button
-                        key={sym}
-                        type="button"
-                        onClick={() => toggleSymbol(sym)}
-                        className={`px-2.5 py-1.5 rounded-lg font-mono text-xs font-bold border transition cursor-pointer ${
-                          active
-                            ? 'bg-emerald-50 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-500/50'
-                            : 'bg-gray-100 dark:bg-[#12161f] text-gray-500 dark:text-slate-500 border-gray-200 dark:border-[#1f242d]'
-                        }`}
-                      >
-                        {sym}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {role === 'MEMBER' && (
-                <label className="flex items-center justify-between p-3 rounded-lg bg-gray-50 dark:bg-[#050608] border border-gray-200 dark:border-[#1f242d] cursor-pointer">
-                  <span className="text-gray-700 dark:text-slate-300 font-medium">
-                    Receive Simultaneous Strategy Orders
+            {/* Collapsible Add Additional Portfolio Form */}
+            {showAddMember && (
+              <form
+                onSubmit={handleAddMemberAccount}
+                className="px-5 py-4 border-t border-slate-100 dark:border-[#1c2432] bg-slate-50/60 dark:bg-[#090d14]/70 space-y-3"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-slate-900 dark:text-white">
+                    Connect Additional Capital.com Account
                   </span>
-                  <input
-                    type="checkbox"
-                    checked={copyTradingEnabled}
-                    onChange={e => setCopyTradingEnabled(e.target.checked)}
-                    className="w-4 h-4 accent-emerald-600"
-                  />
-                </label>
-              )}
-
-              <div className="p-3 rounded-lg bg-gray-50 dark:bg-[#050608] border border-gray-200 dark:border-[#1f242d] text-[11px] text-gray-600 dark:text-slate-300">
-                Credentials stay strictly on the server to open your live Capital.com session and are never returned to the browser.
-              </div>
-
-              {formError && (
-                <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs">
-                  {formError}
+                  <button
+                    type="button"
+                    onClick={() => setShowAddMember(false)}
+                    className="text-slate-400 hover:text-slate-600 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
                 </div>
-              )}
 
-              <div className="flex justify-end gap-2.5 pt-2 border-t border-gray-200 dark:border-[#1f242d]">
-                <button
-                  type="button"
-                  onClick={() => setShowAddModal(false)}
-                  className="min-h-[40px] px-4 rounded-lg bg-gray-100 hover:bg-gray-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-gray-700 dark:text-slate-300 cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  className="min-h-[40px] px-4 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                >
-                  {submitting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ShieldCheck className="w-3.5 h-3.5" />}
-                  <span>{submitting ? 'Connecting...' : 'Verify & Connect LIVE'}</span>
-                </button>
-              </div>
-            </form>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <input
+                    type="text"
+                    required
+                    value={memberName}
+                    onChange={e => setMemberName(e.target.value)}
+                    placeholder="Account Label (e.g. Portfolio 2)"
+                    className="h-9 px-3 rounded-xl bg-white dark:bg-[#0e131b] border border-slate-200 dark:border-[#243043] text-xs text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
+                  />
+                  <input
+                    type="email"
+                    required
+                    value={memberIdentifier}
+                    onChange={e => setMemberIdentifier(e.target.value)}
+                    placeholder="Capital.com Login Email"
+                    className="h-9 px-3 rounded-xl bg-white dark:bg-[#0e131b] border border-slate-200 dark:border-[#243043] text-xs text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
+                  />
+                  <input
+                    type="password"
+                    required
+                    value={memberPassword}
+                    onChange={e => setMemberPassword(e.target.value)}
+                    placeholder="Capital.com Password"
+                    className="h-9 px-3 rounded-xl bg-white dark:bg-[#0e131b] border border-slate-200 dark:border-[#243043] text-xs text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
+                  />
+                  <input
+                    type="password"
+                    required
+                    value={memberApiKey}
+                    onChange={e => setMemberApiKey(e.target.value)}
+                    placeholder="Capital.com API Key"
+                    className="h-9 px-3 rounded-xl bg-white dark:bg-[#0e131b] border border-slate-200 dark:border-[#243043] text-xs text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
+                  />
+                  <input
+                    type="text"
+                    value={memberAccountId}
+                    onChange={e => setMemberAccountId(e.target.value)}
+                    placeholder="Sub-Account ID (optional)"
+                    className="h-9 px-3 rounded-xl bg-white dark:bg-[#0e131b] border border-slate-200 dark:border-[#243043] text-xs text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
+                  />
+                  <input
+                    type="number"
+                    step="0.1"
+                    min="0.1"
+                    max="10"
+                    value={memberLotMultiplier}
+                    onChange={e => setMemberLotMultiplier(Number(e.target.value) || 1)}
+                    placeholder="Lot Multiplier (1.0)"
+                    className="h-9 px-3 rounded-xl bg-white dark:bg-[#0e131b] border border-slate-200 dark:border-[#243043] text-xs text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
+                  />
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="submit"
+                    disabled={addingMember}
+                    className="h-9 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  >
+                    {addingMember && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    Connect Account
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowAddMember(false)}
+                    className="h-9 px-3 rounded-xl bg-white dark:bg-[#131a26] border border-slate-200 dark:border-[#243043] text-slate-600 dark:text-slate-300 text-xs font-semibold cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </form>
+            )}
           </div>
-        </div>
+        </>
       )}
     </div>
   );

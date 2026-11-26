@@ -5,6 +5,7 @@ import path from 'path';
 import fs from 'fs';
 import crypto from 'crypto';
 import { fileURLToPath } from 'url';
+import { createUserAuthRouter, resolveRequestAppUser } from './server/userAuthStore';
 import {
   collectHistoricalDataset,
   runCompletePortfolioBacktest,
@@ -871,7 +872,10 @@ async function requireAuth(req: Request, res: Response, next: NextFunction): Pro
     req.path === '/auth/login' ||
     req.path === '/auth/logout' ||
     req.path === '/setup/status' ||
-    req.path === '/health'
+    req.path === '/health' ||
+    req.path.startsWith('/users/') ||
+    req.path.startsWith('/admin/users') ||
+    req.path === '/admin/settings'
   ) {
     next();
     return;
@@ -959,6 +963,28 @@ app.use('/api', (req, res, next) => {
   if (req.path.startsWith('/admin/recovery')) {
     next();
     return;
+  }
+  const appUser = resolveRequestAppUser(req);
+  if (appUser) {
+    (req as any).appUser = appUser;
+    if (
+      appUser.role !== 'admin' &&
+      appUser.isLocked &&
+      req.method !== 'GET' &&
+      (req.path.startsWith('/bot/') ||
+        req.path.startsWith('/members') ||
+        req.path.startsWith('/portfolios') ||
+        req.path.startsWith('/instruments/'))
+    ) {
+      res.status(403).json({
+        error:
+          appUser.lockReason === 'DEACTIVATED'
+            ? 'Your account has been deactivated by Admin.'
+            : 'Your trial or 30-day subscription timer has expired. Contact Admin to renew.',
+        code: 'SUBSCRIPTION_LOCKED',
+      });
+      return;
+    }
   }
   void requireAuth(req, res, next);
 });
@@ -22484,6 +22510,21 @@ app.delete('/api/members/:id', (req: Request, res: Response) => {
     summary: computeMembersSummary(portfolios),
   });
 });
+
+// Multi-User Authentication, 3-Day Trial / 30-Day Subscription & Admin Management API
+app.use(
+  '/api',
+  createUserAuthRouter({
+    getPortfolios: () => sanitizePortfoliosForClient(portfolios),
+    onDeactivateLinkedPortfolio: (portfolioId: string) => {
+      const target = portfolios.find(p => p.id === portfolioId);
+      if (target && target.role !== 'ADMIN') {
+        target.copyTradingEnabled = false;
+        savePersistentState();
+      }
+    },
+  })
+);
 
 async function authenticateCapitalLive(params: {
   identifier: string;

@@ -4,17 +4,16 @@
  */
 
 import React, { useState, useEffect, useRef } from 'react';
-import { ThemeProvider, NavTabId, useTheme } from './context/ThemeContext';
-import { Header } from './components/Header';
-import { Sidebar } from './components/Sidebar';
-import { MobileBottomNav } from './components/MobileBottomNav';
+import { ThemeProvider, NavTabId } from './context/ThemeContext';
+import { YouTraProHeader } from './components/YouTraProHeader';
+import { YouTraBottomNav } from './components/YouTraBottomNav';
 import { OfflineIndicator } from './components/PWAInstallButton';
+import { TradeHub } from './components/TradeHub';
 import { RenkoMonitor } from './components/RenkoMonitor';
-import { PositionsOrdersHistory } from './components/PositionsOrdersHistory';
-import { ConnectedMembersPage } from './components/ConnectedMembersPage';
 import { PortfolioManager } from './components/PortfolioManager';
-import { RiskEngine } from './components/RiskEngine';
-import { SettingsPanel } from './components/SettingsPanel';
+import { UserProfilePage } from './components/UserProfilePage';
+import { AdminPanelPage } from './components/AdminPanelPage';
+import { UserAuthScreen } from './components/UserAuthScreen';
 import {
   PortfolioAccount,
   Position,
@@ -23,73 +22,73 @@ import {
   SymbolEpic,
   SymbolStrategyConfig,
   ExternalManualPosition,
-  PortfolioRiskSummary,
 } from './types/trading';
+import { PublicAppUser, SubscriptionSettings } from './types/users';
 import { AlertOctagon } from 'lucide-react';
 import { NativeAppInstallerModal } from './components/NativeAppInstallerModal';
-import {
-  FailClosedStorageScreen,
-  FirstTimeSetupScreen,
-  FriendlyUnlockScreen,
-  SetupStatusPayload,
-} from './components/SetupAndStatusWizard';
+import { SetupStatusPayload } from './components/SetupAndStatusWizard';
 import {
   apiFetch,
   setDeviceSessionToken,
+  setUserAuthToken,
   onApiUnauthorized,
 } from './utils/nativeBridge';
+import { signOutFirebase } from './firebase';
+
+const DEFAULT_SUBSCRIPTION_SETTINGS: SubscriptionSettings = {
+  monthlyFeeUsd: 49,
+  trialDays: 3,
+  subscriptionDays: 30,
+  adminContactEmail: 'sanjayjaiswal281236@gmail.com',
+  renewalInstructions:
+    'Send your registered Email ID and payment receipt to confirm renewal. Your account unlocks immediately for 30 days once confirmed by Admin.',
+};
 
 function TerminalWorkspace({
-  onLockSession,
+  currentUser,
+  subscriptionSettings,
+  onUserUpdated,
+  onSignOut,
   setupStatus,
   onRefreshSetup,
 }: {
-  onLockSession: () => void;
+  currentUser: PublicAppUser;
+  subscriptionSettings: SubscriptionSettings;
+  onUserUpdated: (user: PublicAppUser) => void;
+  onSignOut: () => Promise<void>;
   setupStatus: SetupStatusPayload | null;
   onRefreshSetup: () => Promise<void>;
 }) {
-  const [running, setRunning] = useState<boolean>(false);
   const [globalPaused, setGlobalPaused] = useState<boolean>(false);
   const [emergencyStop, setEmergencyStop] = useState<boolean>(false);
-  const [autoTradingEnabled, setAutoTradingEnabled] = useState<boolean>(false);
   const [workerEnabled, setWorkerEnabled] = useState<boolean>(false);
   const [workerLeaseIsLeader, setWorkerLeaseIsLeader] = useState<boolean>(false);
   const [workerLeaseDenialReason, setWorkerLeaseDenialReason] = useState<string | null>(null);
   const [authStatus, setAuthStatus] = useState<'CONNECTED' | 'REFRESHING' | 'EXPIRED' | 'DISCONNECTED'>('CONNECTED');
-  const [lastAuthError, setLastAuthError] = useState<string | null>(null);
-  const [lastBrokerReconciliationAt, setLastBrokerReconciliationAt] = useState<string | null>(null);
-  const [connectionDegraded, setConnectionDegraded] = useState<boolean>(false);
   const [portfolios, setPortfolios] = useState<PortfolioAccount[]>([]);
   const [symbols, setSymbols] = useState<Record<string, SymbolMarket>>({});
   const [positions, setPositions] = useState<Position[]>([]);
   const [manualExternalPositions, setManualExternalPositions] = useState<ExternalManualPosition[]>([]);
-  const [portfolioRiskSummary, setPortfolioRiskSummary] = useState<PortfolioRiskSummary | null>(null);
-  const { isMobileLayout } = useTheme();
   const [logs, setLogs] = useState<LogEntry[]>([]);
-  const validTabs: NavTabId[] = [
-    'overview',
-    'terminal',
-    'instruments',
-    'positions',
-    'orders',
-    'history',
-    'members',
-    'portfolios',
-    'risk',
-    'settings',
-  ];
+  const [searchQuery, setSearchQuery] = useState<string>('');
+
+  const isAdmin = currentUser.role === 'admin';
+  const validTabs: NavTabId[] = isAdmin
+    ? ['trade', 'chart', 'broker', 'profile', 'admin']
+    : ['trade', 'chart', 'broker', 'profile'];
 
   const [activeTab, setActiveTabState] = useState<NavTabId>(() => {
     try {
-      const saved = window.localStorage.getItem('youtra_device_active_tab') as NavTabId | null;
+      const saved = window.localStorage.getItem('youtra_pro_active_tab') as NavTabId | null;
       if (saved && validTabs.includes(saved)) {
-        return saved === 'overview' || saved === 'instruments' ? 'terminal' : saved;
+        return saved;
       }
     } catch {
       // Ignore storage access errors
     }
-    return 'terminal';
+    return 'trade';
   });
+
   const [selectedEpic, setSelectedEpicState] = useState<SymbolEpic>(() => {
     try {
       const saved = window.localStorage.getItem('youtra_device_selected_epic');
@@ -101,9 +100,9 @@ function TerminalWorkspace({
     }
     return 'XAUUSD';
   });
+
   const [showPanicModal, setShowPanicModal] = useState<boolean>(false);
   const [showNativeInstallerModal, setShowNativeInstallerModal] = useState<boolean>(false);
-  const [mobileSidebarOpen, setMobileSidebarOpen] = useState<boolean>(false);
   const initialSyncDone = useRef<boolean>(false);
 
   const fetchBotStatus = async () => {
@@ -114,26 +113,17 @@ function TerminalWorkspace({
       const contentType = res.headers.get('content-type') || '';
       if (res.ok && contentType.includes('application/json')) {
         const data = await res.json();
-        setConnectionDegraded(false);
-        setRunning(Boolean(data.running));
         setGlobalPaused(Boolean(data.globalPaused));
         setEmergencyStop(Boolean(data.emergencyStop));
-        setAutoTradingEnabled(Boolean(data.autoTradingEnabled));
         setWorkerEnabled(Boolean(data.workerEnabled));
         setWorkerLeaseIsLeader(Boolean(data.workerLease?.isLeader));
         setWorkerLeaseDenialReason(data.workerLease?.lastDeniedReason ?? null);
         if (data.authStatus) setAuthStatus(data.authStatus);
-        setLastAuthError(data.lastAuthError ?? null);
-        setLastBrokerReconciliationAt(data.lastBrokerReconciliationAt ?? null);
         setPortfolios(data.portfolios || []);
         setSymbols(data.symbols || {});
         setPositions(data.positions || []);
         setManualExternalPositions(data.manualExternalPositions || []);
-        if (data.portfolioRiskSummary) {
-          setPortfolioRiskSummary(data.portfolioRiskSummary);
-        }
         setLogs(data.logs || []);
-        // Per-device display isolation: keep each device's selected instrument & tab independent
         if (!initialSyncDone.current) {
           initialSyncDone.current = true;
         }
@@ -152,12 +142,8 @@ function TerminalWorkspace({
             return fallback;
           });
         }
-      } else {
-        setConnectionDegraded(true);
       }
     } catch (err) {
-      setConnectionDegraded(true);
-      // Graceful warn during dev server startup or network hiccups
       console.warn('Backend sync paused, retrying next tick...', err);
     }
   };
@@ -168,27 +154,28 @@ function TerminalWorkspace({
     return () => clearInterval(interval);
   }, []);
 
-  const setActiveTab = async (tab: NavTabId) => {
+  const setActiveTab = (tab: NavTabId) => {
+    if (tab === 'admin' && !isAdmin) return;
     setActiveTabState(tab);
     try {
-      window.localStorage.setItem('youtra_device_active_tab', tab);
+      window.localStorage.setItem('youtra_pro_active_tab', tab);
     } catch {
-      // Ignore storage access errors
+      // Ignore storage errors
     }
   };
 
-  const handleSelectEpic = async (epic: SymbolEpic) => {
+  const handleSelectEpic = (epic: SymbolEpic) => {
     setSelectedEpicState(epic);
     try {
       window.localStorage.setItem('youtra_device_selected_epic', epic);
     } catch {
-      // Ignore storage access errors
+      // Ignore storage errors
     }
   };
 
-  const handleSelectInstrumentForChart = async (epic: SymbolEpic) => {
-    await handleSelectEpic(epic);
-    await setActiveTab('terminal');
+  const handleSelectInstrumentForChart = (epic: SymbolEpic) => {
+    handleSelectEpic(epic);
+    setActiveTab('chart');
   };
 
   const handleToggleGlobalPause = async (paused: boolean) => {
@@ -203,23 +190,12 @@ function TerminalWorkspace({
         if (typeof data.globalPaused === 'boolean') {
           setGlobalPaused(data.globalPaused);
         }
-        if (typeof data.running === 'boolean') {
-          setRunning(data.running);
-        }
       }
       await fetchBotStatus();
     } catch (err) {
       console.warn(err);
       await fetchBotStatus();
     }
-  };
-
-  const handleToggleRun = async (newRunning: boolean) => {
-    await handleToggleGlobalPause(!newRunning);
-  };
-
-  const handlePanicStop = async () => {
-    setShowPanicModal(true);
   };
 
   const confirmPanicStop = async () => {
@@ -232,8 +208,6 @@ function TerminalWorkspace({
       });
       setEmergencyStop(true);
       setGlobalPaused(true);
-      setRunning(false);
-      // Preserve open positions in UI so operator can still perform risk-reducing closures during Emergency Stop
       fetchBotStatus();
     } catch (err) {
       console.warn(err);
@@ -278,10 +252,8 @@ function TerminalWorkspace({
         if (typeof data.globalPaused === 'boolean') {
           setGlobalPaused(data.globalPaused);
         }
-        if (typeof data.running === 'boolean') {
-          setRunning(data.running);
-        }
-        const nowLeader = typeof data.workerLeaseIsLeader === 'boolean' ? data.workerLeaseIsLeader : workerLeaseIsLeader;
+        const nowLeader =
+          typeof data.workerLeaseIsLeader === 'boolean' ? data.workerLeaseIsLeader : workerLeaseIsLeader;
         setWorkerLeaseIsLeader(nowLeader);
         if (!nowLeader && workerEnabled) {
           await handleAuthorizeCurrentRevision();
@@ -312,10 +284,6 @@ function TerminalWorkspace({
     }
   };
 
-  // Unified conflict-free MANUAL <-> AUTO slider handler:
-  // Sliding to AUTO seamlessly clears Emergency Stop, authorizes running Cloud Run revision if mismatched,
-  // clears Global Pause, and switches the instrument to AUTO in one step.
-  // Sliding to MANUAL switches the instrument to MANUAL and clears Emergency Stop so manual orders execute immediately.
   const handleSwitchExecutionMode = async (epic: SymbolEpic, targetAuto: boolean) => {
     try {
       if (targetAuto) {
@@ -325,9 +293,7 @@ function TerminalWorkspace({
             headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
             body: JSON.stringify({ confirmed: true, reason: `Operator switched ${epic} to AUTO` }),
           });
-          if (res.ok) {
-            setEmergencyStop(false);
-          }
+          if (res.ok) setEmergencyStop(false);
         }
         if (!workerLeaseIsLeader) {
           await handleAuthorizeCurrentRevision();
@@ -338,10 +304,7 @@ function TerminalWorkspace({
             headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
             body: JSON.stringify({ paused: false }),
           });
-          if (gpRes.ok) {
-            setGlobalPaused(false);
-            setRunning(true);
-          }
+          if (gpRes.ok) setGlobalPaused(false);
         }
         await handleUpdateSymbolConfig(epic, { autoMode: true });
       } else {
@@ -352,9 +315,7 @@ function TerminalWorkspace({
             headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
             body: JSON.stringify({ confirmed: true, reason: `Operator switched ${epic} to MANUAL` }),
           });
-          if (res.ok) {
-            setEmergencyStop(false);
-          }
+          if (res.ok) setEmergencyStop(false);
         }
       }
       await fetchBotStatus();
@@ -393,10 +354,7 @@ function TerminalWorkspace({
       if (contentType.includes('application/json')) {
         const data = await res.json();
         await fetchBotStatus();
-        if (res.ok) {
-          return data.brokerConfirmations || [];
-        }
-        // Surface exact backend/broker rejection reason instead of failing silently
+        if (res.ok) return data.brokerConfirmations || [];
         if (Array.isArray(data.brokerConfirmations) && data.brokerConfirmations.length > 0) {
           return data.brokerConfirmations;
         }
@@ -459,62 +417,69 @@ function TerminalWorkspace({
     }
   };
 
-  const isChartWorkspace =
-    activeTab === 'terminal' || activeTab === 'overview' || activeTab === 'instruments';
+  const isChartWorkspace = activeTab === 'chart';
 
   return (
     <div className="h-terminal-viewport flex flex-col overflow-hidden theme-canvas">
       <OfflineIndicator />
-      <Header
-        running={running}
-        globalPaused={globalPaused}
-        emergencyStop={emergencyStop}
-        autoTradingEnabled={autoTradingEnabled}
-        workerEnabled={workerEnabled}
-        workerLeaseIsLeader={workerLeaseIsLeader}
-        workerLeaseDenialReason={workerLeaseDenialReason}
-        authStatus={authStatus}
-        lastAuthError={lastAuthError}
-        onToggleRun={handleToggleRun}
-        onToggleGlobalPause={handleToggleGlobalPause}
-        onPanicStop={handlePanicStop}
-        onResumeEmergency={handleResumeEmergency}
-        onAuthorizeRevision={handleAuthorizeCurrentRevision}
+
+      <YouTraProHeader
         portfolios={portfolios}
-        positions={positions}
-        symbols={symbols}
+        symbols={Object.values(symbols)}
+        searchQuery={searchQuery}
+        onSearchChange={setSearchQuery}
+        onLogoClick={() => setActiveTab('trade')}
         activeTab={activeTab}
-        setActiveTab={setActiveTab}
-        onSelectSymbolForChart={handleSelectEpic}
-        connectionDegraded={connectionDegraded}
-        onOpenNativeApps={() => setShowNativeInstallerModal(true)}
-        onLockSession={onLockSession}
-        onOpenMobileMenu={() => setMobileSidebarOpen(true)}
+        onInstrumentAdded={async (epic, openInChart) => {
+          await fetchBotStatus();
+          handleSelectEpic(epic);
+          if (openInChart) {
+            setActiveTab('chart');
+          } else {
+            setActiveTab('trade');
+          }
+        }}
+        onOpenChartForEpic={epic => {
+          handleSelectEpic(epic);
+          setActiveTab('chart');
+        }}
+        onOpenWatchlistForEpic={epic => {
+          handleSelectEpic(epic);
+          setActiveTab('trade');
+          setSearchQuery(epic);
+        }}
+        onOpenBrokerTab={() => setActiveTab('broker')}
       />
 
-      <div className="flex-1 min-h-0 flex overflow-hidden">
-        <Sidebar
-          activeTab={activeTab}
-          setActiveTab={setActiveTab}
-          positionsCount={positions.length}
-          portfoliosCount={portfolios.length}
-          emergencyStop={emergencyStop}
-          onPanicStop={handlePanicStop}
-          onResumeEmergency={handleResumeEmergency}
-          onOpenNativeApps={() => setShowNativeInstallerModal(true)}
-          onLockSession={onLockSession}
-          mobileOpen={mobileSidebarOpen}
-          onCloseMobile={() => setMobileSidebarOpen(false)}
-        />
+      <main
+        className={
+          isChartWorkspace
+            ? 'flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden p-1.5'
+            : 'flex-1 min-w-0 min-h-0 overflow-y-auto'
+        }
+      >
+        {activeTab === 'trade' && (
+          <TradeHub
+            currentUser={currentUser}
+            symbols={symbols}
+            portfolios={portfolios}
+            positions={positions}
+            manualExternalPositions={manualExternalPositions}
+            logs={logs}
+            searchQuery={searchQuery}
+            onRefresh={fetchBotStatus}
+            onSelectInstrumentForChart={handleSelectInstrumentForChart}
+            onSwitchExecutionMode={async (epic, nextMode) => {
+              await handleSwitchExecutionMode(epic, nextMode === 'AUTO');
+              return { ok: true };
+            }}
+            onUpdateSymbolConfig={handleUpdateSymbolConfig}
+            onDeployPackage={handleDeployPackage}
+            onClosePosition={handleClosePosition}
+          />
+        )}
 
-        <main
-          className={
-            isChartWorkspace
-              ? 'flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden p-1.5'
-              : 'flex-1 min-w-0 min-h-0 overflow-y-auto px-4 sm:px-6 lg:px-8 py-4 sm:py-6'
-          }
-        >
-        {isChartWorkspace && (
+        {activeTab === 'chart' && (
           <RenkoMonitor
             symbols={symbols}
             portfolios={portfolios}
@@ -540,34 +505,7 @@ function TerminalWorkspace({
           />
         )}
 
-        {(activeTab === 'positions' || activeTab === 'orders' || activeTab === 'history') && (
-          <PositionsOrdersHistory
-            mode={activeTab}
-            positions={positions}
-            manualExternalPositions={manualExternalPositions}
-            portfolioRiskSummary={portfolioRiskSummary}
-            logs={logs}
-            symbols={symbols}
-            globalPaused={globalPaused}
-            authStatus={authStatus}
-            lastAuthError={lastAuthError}
-            lastBrokerReconciliationAt={lastBrokerReconciliationAt}
-            onClosePosition={handleClosePosition}
-            onSelectInstrumentForChart={handleSelectInstrumentForChart}
-          />
-        )}
-
-        {activeTab === 'members' && (
-          <ConnectedMembersPage
-            portfolios={portfolios}
-            onRefresh={async () => {
-              await fetchBotStatus();
-              await onRefreshSetup();
-            }}
-          />
-        )}
-
-        {activeTab === 'portfolios' && (
+        {activeTab === 'broker' && (
           <PortfolioManager
             portfolios={portfolios}
             setupStatus={setupStatus}
@@ -578,71 +516,55 @@ function TerminalWorkspace({
           />
         )}
 
-        {activeTab === 'risk' && (
-          <RiskEngine
-            symbols={symbols}
-            portfolios={portfolios}
-            positions={positions}
-            manualExternalPositions={manualExternalPositions}
-            portfolioRiskSummary={portfolioRiskSummary}
-            onDeployPackage={handleDeployPackage}
-            onClosePosition={handleClosePosition}
-            onSelectInstrumentForChart={handleSelectInstrumentForChart}
-            onSwitchExecutionMode={handleSwitchExecutionMode}
-            onUpdateSymbolConfig={handleUpdateSymbolConfig}
-            onRefresh={fetchBotStatus}
+        {activeTab === 'profile' && (
+          <UserProfilePage
+            user={currentUser}
+            settings={subscriptionSettings}
+            emergencyStop={emergencyStop}
+            onUserUpdated={onUserUpdated}
+            onPanicStop={() => setShowPanicModal(true)}
+            onResumeEmergency={handleResumeEmergency}
+            onOpenNativeApps={() => setShowNativeInstallerModal(true)}
+            onSignOut={onSignOut}
           />
         )}
 
-        {activeTab === 'settings' && <SettingsPanel />}
-        </main>
-      </div>
+        {activeTab === 'admin' && isAdmin && (
+          <AdminPanelPage portfolios={portfolios} onRefreshBot={fetchBotStatus} />
+        )}
+      </main>
 
-      {isMobileLayout && (
-        <MobileBottomNav
-          activeTab={activeTab}
-          setActiveTab={setActiveTab}
-          positionsCount={positions.length}
-          membersCount={portfolios.length}
-        />
-      )}
+      <YouTraBottomNav activeTab={activeTab} setActiveTab={setActiveTab} isAdmin={isAdmin} />
 
       {showPanicModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 dark:bg-black/80 backdrop-blur-sm">
-          <div className="bg-white dark:bg-[#0b0d11] border border-rose-300 dark:border-rose-500/50 rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 dark:bg-black/80 backdrop-blur-xs">
+          <div className="bg-white dark:bg-[#0e131b] border border-rose-300 dark:border-rose-500/50 rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4">
             <div className="flex items-center gap-3 text-rose-600 dark:text-rose-400">
               <div className="w-10 h-10 rounded-full bg-rose-100 dark:bg-rose-500/20 flex items-center justify-center shrink-0">
                 <AlertOctagon className="w-6 h-6 text-rose-600 dark:text-rose-500" />
               </div>
               <div>
-                <h3 className="text-sm font-bold text-gray-900 dark:text-white">Trigger Emergency Kill Switch?</h3>
-                <p className="text-xs text-gray-500 dark:text-slate-400">Immediate liquidation across all live portfolios</p>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">Trigger Emergency Kill Switch?</h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">Immediate liquidation across all live portfolios</p>
               </div>
             </div>
 
-            <p className="text-xs text-gray-700 dark:text-slate-300 leading-relaxed">Activating the Kill Switch will:</p>
-            <ul className="text-xs text-gray-600 dark:text-slate-400 list-disc list-inside space-y-1">
-              <li>
-                Close all <strong className="text-rose-600 dark:text-rose-400">{positions.length} active 2-Lot deals</strong> at current market prices
-              </li>
-              <li>Cancel armed Breakout Stop and 50% Pullback Limit triggers</li>
-              <li>
-                Activate the <code className="text-gray-900 dark:text-white bg-gray-100 dark:bg-slate-800 px-1 rounded">STOP</code> lock, halting new entries
-              </li>
-            </ul>
+            <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
+              Activating the Kill Switch will close all active positions, cancel working limit orders, and pause new entries.
+            </p>
 
-            <div className="flex justify-end gap-3 pt-3 border-t border-gray-200 dark:border-[#1f242d]">
+            <div className="flex justify-end gap-2.5 pt-3 border-t border-slate-200 dark:border-[#1f2937]">
               <button
                 type="button"
                 onClick={() => setShowPanicModal(false)}
-                className="px-3.5 py-1.5 rounded-lg bg-gray-100 hover:bg-gray-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-gray-700 dark:text-slate-300 text-xs font-medium"
+                className="h-9 px-3.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-semibold cursor-pointer"
               >
                 Cancel
               </button>
               <button
                 type="button"
                 onClick={confirmPanicStop}
-                className="px-4 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold shadow-sm dark:shadow-md dark:shadow-rose-950/50"
+                className="h-9 px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold cursor-pointer"
               >
                 Confirm Emergency Halt
               </button>
@@ -663,135 +585,151 @@ function TerminalWorkspace({
 }
 
 function TerminalAuthGate() {
-  const [authChecked, setAuthChecked] = useState<boolean>(false);
-  const [authenticated, setAuthenticated] = useState<boolean>(false);
+  const [checked, setChecked] = useState<boolean>(false);
+  const [currentUser, setCurrentUser] = useState<PublicAppUser | null>(null);
+  const [adminEmail, setAdminEmail] = useState<string>('sanjayjaiswal281236@gmail.com');
+  const [adminClaimRequired, setAdminClaimRequired] = useState<boolean>(false);
+  const [subscriptionSettings, setSubscriptionSettings] = useState<SubscriptionSettings>(
+    DEFAULT_SUBSCRIPTION_SETTINGS
+  );
   const [setupStatus, setSetupStatus] = useState<SetupStatusPayload | null>(null);
-  const [authError, setAuthError] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
-  const loadGateState = async (forceCheck: boolean = false) => {
+  const loadUserSession = async () => {
     try {
-      const statusUrl = forceCheck ? '/api/setup/status?force=1' : '/api/setup/status';
-      const [setupRes, sessionRes] = await Promise.all([
-        apiFetch(statusUrl, { headers: { Accept: 'application/json' } }),
-        apiFetch('/api/auth/session', { headers: { Accept: 'application/json' } }),
+      const [meRes, setupRes] = await Promise.all([
+        apiFetch('/api/users/me', { headers: { Accept: 'application/json' } }),
+        apiFetch('/api/setup/status', { headers: { Accept: 'application/json' } }),
       ]);
+      if (meRes.ok) {
+        const meData = await meRes.json();
+        setCurrentUser(meData.authenticated && meData.user ? meData.user : null);
+        if (meData.adminEmail) setAdminEmail(meData.adminEmail);
+        setAdminClaimRequired(Boolean(meData.adminClaimRequired));
+        if (meData.settings) setSubscriptionSettings(meData.settings);
+      } else {
+        setCurrentUser(null);
+      }
       if (setupRes.ok) {
         const sData: SetupStatusPayload = await setupRes.json();
         setSetupStatus(sData);
       }
-      if (sessionRes.ok) {
-        const data = await sessionRes.json();
-        setAuthenticated(Boolean(data.authenticated));
-      } else {
-        setAuthenticated(false);
-      }
     } catch {
-      setAuthenticated(false);
+      setCurrentUser(null);
     } finally {
-      setAuthChecked(true);
+      setChecked(true);
     }
   };
 
   const refreshSetupStatus = async () => {
     try {
-      const setupRes = await apiFetch('/api/setup/status', { headers: { Accept: 'application/json' } });
-      if (setupRes.ok) {
-        const sData: SetupStatusPayload = await setupRes.json();
-        setSetupStatus(sData);
+      const res = await apiFetch('/api/setup/status', { headers: { Accept: 'application/json' } });
+      if (res.ok) {
+        setSetupStatus(await res.json());
       }
     } catch {
-      // Keep previous status if transient network error occurs
+      // Ignore transient errors
     }
   };
 
   useEffect(() => {
-    loadGateState();
+    loadUserSession();
     const unsubscribe = onApiUnauthorized(() => {
-      setAuthenticated(false);
-      setAuthError('Your terminal session expired. Enter your unlock password to continue.');
-      refreshSetupStatus();
+      setUserAuthToken(null);
+      setCurrentUser(null);
     });
     return unsubscribe;
   }, []);
 
-  const handleLockSession = async () => {
+  // Re-check timer every 5 seconds so expired trial/subscription locks automatically
+  useEffect(() => {
+    if (!currentUser || currentUser.role === 'admin') return;
+    const t = setInterval(() => {
+      setNowMs(Date.now());
+    }, 5000);
+    return () => clearInterval(t);
+  }, [currentUser]);
+
+  const handleSignOut = async () => {
     try {
-      await apiFetch('/api/auth/logout', { method: 'POST' });
+      await Promise.allSettled([
+        apiFetch('/api/users/logout', { method: 'POST' }),
+        signOutFirebase(),
+      ]);
     } catch {
-      // Clear local session regardless
+      // Clear client token regardless
     } finally {
+      setUserAuthToken(null);
       setDeviceSessionToken(null);
-      setAuthenticated(false);
-      setAuthError(null);
-      await refreshSetupStatus();
+      setCurrentUser(null);
+      await loadUserSession();
     }
   };
 
-  if (!authChecked) {
+  if (!checked) {
     return (
-      <div className="min-h-screen bg-white dark:bg-[#000000] text-gray-700 dark:text-slate-300 flex flex-col items-center justify-center p-4 gap-3">
+      <div className="min-h-terminal-viewport bg-slate-50 dark:bg-[#070a0f] text-slate-700 dark:text-slate-300 flex flex-col items-center justify-center p-4 gap-3">
         <img
-          src="/app-icon.jpg"
-          alt="Youtra Multi Portfolio Bot"
-          className="w-12 h-12 rounded-xl border border-emerald-500/40 object-cover shadow-lg"
+          src="/pwa-192x192.png?v=3"
+          alt="YouTra Pro"
+          referrerPolicy="no-referrer"
+          className="w-12 h-12 rounded-xl border border-slate-700/60 bg-[#04101f] object-cover shadow-md"
         />
-        <div className="text-sm font-extrabold text-gray-900 dark:text-white tracking-tight">Youtra Multi Portfolio Bot</div>
-        <div className="text-xs text-gray-500 dark:text-slate-400">Loading workspace &amp; checking security status...</div>
+        <div className="text-sm font-bold text-slate-900 dark:text-white tracking-tight">YouTra Pro</div>
+        <div className="text-xs text-slate-500 dark:text-slate-400">Loading workspace…</div>
       </div>
     );
   }
 
-  const isDevPreview =
-    setupStatus?.hostingEnvironment?.stage === 'development_preview' ||
-    setupStatus?.hostingEnvironment?.stage === 'local' ||
-    (typeof window !== 'undefined' &&
-      (window.location.hostname.includes('ais-dev-') ||
-        window.location.hostname.includes('localhost') ||
-        window.location.port === '3000'));
-
-  const isDirectStandalone =
-    setupStatus?.persistenceMode === 'local_direct' ||
-    (setupStatus && !setupStatus.terminalLockedFailClosed && setupStatus.productionStorageReady && authenticated);
-
-  // Only show FailClosedStorageScreen when explicitly running in legacy Firestore-locked mode
-  if (
-    !isDevPreview &&
-    !isDirectStandalone &&
-    (!setupStatus ||
-      setupStatus.terminalLockedFailClosed ||
-      !setupStatus.productionStorageReady)
-  ) {
-    return <FailClosedStorageScreen setupStatus={setupStatus} onRetryCheck={() => loadGateState(true)} />;
-  }
-
-  if (setupStatus?.needsSetup && !authenticated && !isDevPreview && !isDirectStandalone) {
+  if (!currentUser) {
     return (
-      <FirstTimeSetupScreen
-        setupStatus={setupStatus}
-        onSetupSuccess={async () => {
-          setAuthError(null);
-          await loadGateState();
+      <UserAuthScreen
+        mode="auth"
+        adminEmail={adminEmail}
+        adminClaimRequired={adminClaimRequired}
+        settings={subscriptionSettings}
+        onAuthSuccess={(user, settings) => {
+          setCurrentUser(user);
+          setSubscriptionSettings(settings);
+          setAdminClaimRequired(false);
         }}
       />
     );
   }
 
-  if (!authenticated && !isDevPreview && !isDirectStandalone) {
+  const timerExpiredLocally =
+    currentUser.role !== 'admin' &&
+    currentUser.expiresAtMs !== null &&
+    nowMs >= currentUser.expiresAtMs;
+
+  if (currentUser.role !== 'admin' && (currentUser.isLocked || timerExpiredLocally)) {
     return (
-      <FriendlyUnlockScreen
-        setupStatus={setupStatus}
-        authError={authError}
-        onUnlockSuccess={async () => {
-          setAuthError(null);
-          await loadGateState();
+      <UserAuthScreen
+        mode="locked"
+        adminEmail={adminEmail}
+        adminClaimRequired={false}
+        lockedUser={{
+          ...currentUser,
+          isLocked: true,
+          lockReason: currentUser.lockReason || 'EXPIRED',
         }}
+        settings={subscriptionSettings}
+        onAuthSuccess={(user, settings) => {
+          setCurrentUser(user);
+          setSubscriptionSettings(settings);
+        }}
+        onRefreshStatus={loadUserSession}
+        onLogout={handleSignOut}
       />
     );
   }
 
   return (
     <TerminalWorkspace
-      onLockSession={handleLockSession}
+      currentUser={currentUser}
+      subscriptionSettings={subscriptionSettings}
+      onUserUpdated={setCurrentUser}
+      onSignOut={handleSignOut}
       setupStatus={setupStatus}
       onRefreshSetup={refreshSetupStatus}
     />
@@ -805,4 +743,3 @@ export default function App() {
     </ThemeProvider>
   );
 }
-

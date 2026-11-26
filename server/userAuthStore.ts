@@ -1,0 +1,1083 @@
+import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
+import express, { Request, Response, NextFunction, Router } from 'express';
+import {
+  initializeApp as initializeFirebaseAdminApp,
+  getApps as getFirebaseAdminApps,
+  App as FirebaseAdminApp,
+} from 'firebase-admin/app';
+import { getAuth as getFirebaseAdminAuth } from 'firebase-admin/auth';
+
+export type AppUserRole = 'admin' | 'user';
+export type StoredUserStatus = 'trial' | 'active' | 'deactivated';
+export type EffectiveUserStatus = 'admin' | 'trial' | 'active' | 'expired' | 'deactivated';
+
+export interface AppUserRecord {
+  id: string;
+  fullName: string;
+  email: string;
+  mobile: string;
+  role: AppUserRole;
+  status: StoredUserStatus;
+  passwordHash: string | null; // format: scrypt$<saltHex>$<hashHex>
+  pinHash: string | null; // format: scrypt$<saltHex>$<hashHex>
+  createdAtMs: number;
+  lastLoginAtMs: number | null;
+  trialEndsAtMs: number | null;
+  subscriptionStartedAtMs: number | null;
+  expiresAtMs: number | null; // null for admin (lifetime)
+  lastPaymentConfirmedAtMs: number | null;
+  linkedPortfolioId: string | null;
+  brokerName: string | null;
+}
+
+export interface UserSessionRecord {
+  sessionId: string;
+  userId: string;
+  tokenHash: string;
+  createdAtMs: number;
+  expiresAtMs: number;
+  lastSeenAtMs: number;
+  userAgent: string;
+}
+
+export interface SubscriptionSettings {
+  monthlyFeeUsd: number;
+  trialDays: number;
+  subscriptionDays: number;
+  adminContactEmail: string;
+  renewalInstructions: string;
+}
+
+export interface PublicAppUser {
+  id: string;
+  fullName: string;
+  email: string;
+  mobile: string;
+  role: AppUserRole;
+  status: EffectiveUserStatus;
+  rawStatus: StoredUserStatus;
+  hasPin: boolean;
+  isLocked: boolean;
+  lockReason: 'EXPIRED' | 'DEACTIVATED' | null;
+  createdAt: string;
+  lastLoginAt: string | null;
+  trialEndsAt: string | null;
+  subscriptionStartedAt: string | null;
+  expiresAt: string | null;
+  expiresAtMs: number | null;
+  remainingMs: number | null;
+  lastPaymentConfirmedAt: string | null;
+  linkedPortfolioId: string | null;
+}
+
+export interface BrokerSnapshotForUser {
+  id: string;
+  name: string;
+  role?: string;
+  accountRole?: string;
+  connected: boolean;
+  balance: number;
+  equity: number;
+  availableMargin: number;
+  unrealizedPnl: number;
+  realizedPnl: number;
+  totalPnl: number;
+  accountName?: string | null;
+  currency?: string;
+  copyTradingEnabled?: boolean;
+}
+
+export interface AdminUserView extends PublicAppUser {
+  brokerConnected: boolean;
+  brokerLabel: string;
+  brokerAccountName: string | null;
+  availableBalance: number;
+  equity: number;
+  pnl: number;
+  unrealizedPnl: number;
+  realizedPnl: number;
+}
+
+interface PersistedUserStoreState {
+  version: number;
+  users: AppUserRecord[];
+  sessions: UserSessionRecord[];
+  settings: SubscriptionSettings;
+  updatedAt: string;
+}
+
+const USERS_STATE_FILE = path.resolve(process.cwd(), 'youtra_users_state.json');
+const USER_SESSION_COOKIE = 'youtra_pro_user_session';
+const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days sliding
+const DAY_MS = 24 * 60 * 60 * 1000;
+const PRIMARY_ADMIN_EMAIL = (process.env.YOUTRA_ADMIN_EMAIL || 'sanjayjaiswal281236@gmail.com')
+  .trim()
+  .toLowerCase();
+
+const DEFAULT_SETTINGS: SubscriptionSettings = {
+  monthlyFeeUsd: 49,
+  trialDays: 3,
+  subscriptionDays: 30,
+  adminContactEmail: PRIMARY_ADMIN_EMAIL,
+  renewalInstructions:
+    'Send your registered Email ID and payment receipt to confirm renewal. Your account unlocks immediately for 30 days once confirmed by Admin.',
+};
+
+interface RateLimitEntry {
+  count: number;
+  windowStartMs: number;
+  lockedUntilMs: number;
+}
+
+const loginRateLimit = new Map<string, RateLimitEntry>();
+
+let usersList: AppUserRecord[] = [];
+let sessionsList: UserSessionRecord[] = [];
+let subscriptionSettings: SubscriptionSettings = { ...DEFAULT_SETTINGS };
+let storeLoaded = false;
+let googleTokenVerifierApp: FirebaseAdminApp | null = null;
+
+function getFirebaseProjectId(): string | null {
+  try {
+    const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+    if (fs.existsSync(cfgPath)) {
+      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+      const pid = String(parsed?.projectId || '').trim();
+      if (pid && pid !== 'remixed-project-id') {
+        return pid;
+      }
+    }
+  } catch {
+    // Fallback to environment variable
+  }
+  const envPid = String(process.env.FIREBASE_PROJECT_ID || process.env.GOOGLE_CLOUD_PROJECT || '').trim();
+  return envPid || null;
+}
+
+function getGoogleTokenVerifierApp(): FirebaseAdminApp | null {
+  if (googleTokenVerifierApp) return googleTokenVerifierApp;
+  const projectId = getFirebaseProjectId();
+  if (!projectId) return null;
+  const appName = 'youtra-google-id-token-verifier';
+  const existing = getFirebaseAdminApps().find(a => a.name === appName);
+  googleTokenVerifierApp = existing || initializeFirebaseAdminApp({ projectId }, appName);
+  return googleTokenVerifierApp;
+}
+
+function sha256Hex(input: string): string {
+  return crypto.createHash('sha256').update(input).digest('hex');
+}
+
+function hashSecret(secret: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(secret, salt, 64).toString('hex');
+  return `scrypt$${salt}$${derived}`;
+}
+
+function verifySecret(secret: string, storedHash: string | null): boolean {
+  if (!secret || !storedHash) return false;
+  const parts = storedHash.split('$');
+  if (parts.length !== 3 || parts[0] !== 'scrypt') return false;
+  const [, salt, expectedHex] = parts;
+  if (!salt || !expectedHex) return false;
+  try {
+    const derivedBuf = crypto.scryptSync(secret, salt, 64);
+    const expectedBuf = Buffer.from(expectedHex, 'hex');
+    if (derivedBuf.length !== expectedBuf.length) return false;
+    return crypto.timingSafeEqual(derivedBuf, expectedBuf);
+  } catch {
+    return false;
+  }
+}
+
+function timingSafeStringEquals(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function normalizeEmail(raw: unknown): string {
+  return String(raw || '').trim().toLowerCase();
+}
+
+function isValidEmail(email: string): boolean {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email) && email.length <= 160;
+}
+
+function sanitizeMobile(raw: unknown): string {
+  return String(raw || '')
+    .trim()
+    .replace(/[^\d+\-\s()]/g, '')
+    .slice(0, 28);
+}
+
+function sanitizeName(raw: unknown): string {
+  return String(raw || '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .slice(0, 80);
+}
+
+function isValidPin(pin: string): boolean {
+  return /^\d{4,6}$/.test(pin);
+}
+
+function persistStore(): void {
+  try {
+    const now = Date.now();
+    // Prune expired sessions on save
+    sessionsList = sessionsList.filter(s => s.expiresAtMs > now);
+    const payload: PersistedUserStoreState = {
+      version: 1,
+      users: usersList,
+      sessions: sessionsList,
+      settings: subscriptionSettings,
+      updatedAt: new Date().toISOString(),
+    };
+    const tmpFile = `${USERS_STATE_FILE}.${process.pid}.tmp`;
+    fs.writeFileSync(tmpFile, JSON.stringify(payload, null, 2), { encoding: 'utf8', mode: 0o600 });
+    fs.renameSync(tmpFile, USERS_STATE_FILE);
+  } catch (err) {
+    console.error('[UserAuthStore] Failed to persist user state:', err);
+  }
+}
+
+function ensureAdminSeeded(): void {
+  const existingAdmin = usersList.find(u => u.email === PRIMARY_ADMIN_EMAIL);
+  if (!existingAdmin) {
+    usersList.unshift({
+      id: 'usr-admin-primary',
+      fullName: 'Sanjay Jaiswal',
+      email: PRIMARY_ADMIN_EMAIL,
+      mobile: '',
+      role: 'admin',
+      status: 'active',
+      passwordHash: null,
+      pinHash: null,
+      createdAtMs: Date.now(),
+      lastLoginAtMs: null,
+      trialEndsAtMs: null,
+      subscriptionStartedAtMs: null,
+      expiresAtMs: null,
+      lastPaymentConfirmedAtMs: null,
+      linkedPortfolioId: null,
+      brokerName: 'Capital.com LIVE',
+    });
+    persistStore();
+  } else if (existingAdmin.role !== 'admin') {
+    existingAdmin.role = 'admin';
+    existingAdmin.status = 'active';
+    existingAdmin.expiresAtMs = null;
+    persistStore();
+  }
+}
+
+export function loadUserAuthStore(): void {
+  if (storeLoaded) return;
+  storeLoaded = true;
+  try {
+    if (fs.existsSync(USERS_STATE_FILE)) {
+      const raw = fs.readFileSync(USERS_STATE_FILE, 'utf8');
+      const parsed = JSON.parse(raw) as Partial<PersistedUserStoreState>;
+      if (Array.isArray(parsed.users)) {
+        usersList = parsed.users;
+      }
+      if (Array.isArray(parsed.sessions)) {
+        const now = Date.now();
+        sessionsList = parsed.sessions.filter(s => s && typeof s.expiresAtMs === 'number' && s.expiresAtMs > now);
+      }
+      if (parsed.settings && typeof parsed.settings === 'object') {
+        subscriptionSettings = {
+          ...DEFAULT_SETTINGS,
+          ...parsed.settings,
+          monthlyFeeUsd: Number(parsed.settings.monthlyFeeUsd) > 0 ? Number(parsed.settings.monthlyFeeUsd) : DEFAULT_SETTINGS.monthlyFeeUsd,
+          trialDays: Number(parsed.settings.trialDays) > 0 ? Number(parsed.settings.trialDays) : DEFAULT_SETTINGS.trialDays,
+          subscriptionDays: Number(parsed.settings.subscriptionDays) > 0 ? Number(parsed.settings.subscriptionDays) : DEFAULT_SETTINGS.subscriptionDays,
+        };
+      }
+    }
+  } catch (err) {
+    console.warn('[UserAuthStore] Could not read existing youtra_users_state.json, initializing fresh:', err);
+  }
+  ensureAdminSeeded();
+}
+
+export function computeEffectiveStatus(user: AppUserRecord, now = Date.now()): {
+  status: EffectiveUserStatus;
+  isLocked: boolean;
+  lockReason: 'EXPIRED' | 'DEACTIVATED' | null;
+  remainingMs: number | null;
+} {
+  if (user.role === 'admin') {
+    return { status: 'admin', isLocked: false, lockReason: null, remainingMs: null };
+  }
+  if (user.status === 'deactivated') {
+    return { status: 'deactivated', isLocked: true, lockReason: 'DEACTIVATED', remainingMs: 0 };
+  }
+  const exp = user.expiresAtMs ?? 0;
+  const remaining = Math.max(0, exp - now);
+  if (remaining <= 0) {
+    return { status: 'expired', isLocked: true, lockReason: 'EXPIRED', remainingMs: 0 };
+  }
+  return {
+    status: user.status === 'active' ? 'active' : 'trial',
+    isLocked: false,
+    lockReason: null,
+    remainingMs: remaining,
+  };
+}
+
+export function toPublicAppUser(user: AppUserRecord, now = Date.now()): PublicAppUser {
+  const eff = computeEffectiveStatus(user, now);
+  return {
+    id: user.id,
+    fullName: user.fullName,
+    email: user.email,
+    mobile: user.mobile,
+    role: user.role,
+    status: eff.status,
+    rawStatus: user.status,
+    hasPin: Boolean(user.pinHash),
+    isLocked: eff.isLocked,
+    lockReason: eff.lockReason,
+    createdAt: new Date(user.createdAtMs).toISOString(),
+    lastLoginAt: user.lastLoginAtMs ? new Date(user.lastLoginAtMs).toISOString() : null,
+    trialEndsAt: user.trialEndsAtMs ? new Date(user.trialEndsAtMs).toISOString() : null,
+    subscriptionStartedAt: user.subscriptionStartedAtMs ? new Date(user.subscriptionStartedAtMs).toISOString() : null,
+    expiresAt: user.expiresAtMs ? new Date(user.expiresAtMs).toISOString() : null,
+    expiresAtMs: user.expiresAtMs,
+    remainingMs: eff.remainingMs,
+    lastPaymentConfirmedAt: user.lastPaymentConfirmedAtMs ? new Date(user.lastPaymentConfirmedAtMs).toISOString() : null,
+    linkedPortfolioId: user.linkedPortfolioId,
+  };
+}
+
+function getEnvAdminPassword(): string {
+  return (process.env.YOUTRA_ADMIN_PASSWORD || '').trim();
+}
+
+function isAdminClaimRequired(): boolean {
+  loadUserAuthStore();
+  if (getEnvAdminPassword().length >= 6) return false;
+  const admin = usersList.find(u => u.email === PRIMARY_ADMIN_EMAIL);
+  return !admin || !admin.passwordHash;
+}
+
+function parseCookies(req: Request): Record<string, string> {
+  const header = req.headers.cookie || '';
+  const map: Record<string, string> = {};
+  for (const part of header.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const k = part.slice(0, idx).trim();
+    const v = part.slice(idx + 1).trim();
+    if (k) {
+      try {
+        map[k] = decodeURIComponent(v);
+      } catch {
+        map[k] = v;
+      }
+    }
+  }
+  return map;
+}
+
+function extractUserToken(req: Request): string | null {
+  const explicitHeader = String(req.headers['x-user-auth-token'] || '').trim();
+  if (explicitHeader) return explicitHeader;
+
+  const authHeader = String(req.headers.authorization || '').trim();
+  if (authHeader.toLowerCase().startsWith('bearer ')) {
+    const tok = authHeader.slice(7).trim();
+    if (tok.startsWith('ytp_usr_')) return tok;
+  }
+
+  const cookies = parseCookies(req);
+  if (cookies[USER_SESSION_COOKIE]) {
+    return cookies[USER_SESSION_COOKIE];
+  }
+  return null;
+}
+
+function isRequestHttps(req: Request): boolean {
+  const xfProto = String(req.headers['x-forwarded-proto'] || '').toLowerCase();
+  return req.secure || xfProto.includes('https');
+}
+
+function setUserSessionCookie(res: Response, req: Request, token: string): void {
+  const maxAgeSec = Math.floor(SESSION_TTL_MS / 1000);
+  const secure = isRequestHttps(req);
+  const parts = [
+    `${USER_SESSION_COOKIE}=${encodeURIComponent(token)}`,
+    'Path=/',
+    `Max-Age=${maxAgeSec}`,
+    'HttpOnly',
+  ];
+  if (secure) {
+    parts.push('Secure', 'SameSite=None', 'Partitioned');
+  } else {
+    parts.push('SameSite=Lax');
+  }
+  res.append('Set-Cookie', parts.join('; '));
+}
+
+function clearUserSessionCookie(res: Response, req: Request): void {
+  const secure = isRequestHttps(req);
+  const parts = [
+    `${USER_SESSION_COOKIE}=`,
+    'Path=/',
+    'Max-Age=0',
+    'HttpOnly',
+  ];
+  if (secure) {
+    parts.push('Secure', 'SameSite=None', 'Partitioned');
+  } else {
+    parts.push('SameSite=Lax');
+  }
+  res.append('Set-Cookie', parts.join('; '));
+}
+
+function createUserSession(user: AppUserRecord, req: Request): { token: string; session: UserSessionRecord } {
+  const now = Date.now();
+  const token = `ytp_usr_${crypto.randomBytes(32).toString('base64url')}`;
+  const session: UserSessionRecord = {
+    sessionId: `usess_${crypto.randomBytes(8).toString('hex')}`,
+    userId: user.id,
+    tokenHash: sha256Hex(token),
+    createdAtMs: now,
+    expiresAtMs: now + SESSION_TTL_MS,
+    lastSeenAtMs: now,
+    userAgent: String(req.headers['user-agent'] || '').slice(0, 140),
+  };
+  sessionsList.push(session);
+  // Cap sessions per user to latest 10
+  const userSessions = sessionsList.filter(s => s.userId === user.id);
+  if (userSessions.length > 10) {
+    const oldestIds = new Set(
+      userSessions
+        .sort((a, b) => a.lastSeenAtMs - b.lastSeenAtMs)
+        .slice(0, userSessions.length - 10)
+        .map(s => s.sessionId)
+    );
+    sessionsList = sessionsList.filter(s => !oldestIds.has(s.sessionId));
+  }
+  user.lastLoginAtMs = now;
+  persistStore();
+  return { token, session };
+}
+
+export function resolveRequestAppUser(req: Request): PublicAppUser | null {
+  loadUserAuthStore();
+  const token = extractUserToken(req);
+  if (!token) return null;
+  const hash = sha256Hex(token);
+  const now = Date.now();
+  const session = sessionsList.find(s => s.tokenHash === hash && s.expiresAtMs > now);
+  if (!session) return null;
+  const user = usersList.find(u => u.id === session.userId);
+  if (!user) return null;
+  session.lastSeenAtMs = now;
+  return toPublicAppUser(user, now);
+}
+
+function checkRateLimit(req: Request): { blocked: boolean; retryAfterSec: number } {
+  const ip = String(req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'unknown')
+    .split(',')[0]
+    .trim();
+  const key = sha256Hex(ip);
+  const now = Date.now();
+  const entry = loginRateLimit.get(key);
+  if (!entry) return { blocked: false, retryAfterSec: 0 };
+  if (entry.lockedUntilMs > now) {
+    return { blocked: true, retryAfterSec: Math.ceil((entry.lockedUntilMs - now) / 1000) };
+  }
+  if (now - entry.windowStartMs > 5 * 60 * 1000) {
+    loginRateLimit.delete(key);
+  }
+  return { blocked: false, retryAfterSec: 0 };
+}
+
+function recordFailedLogin(req: Request): void {
+  const ip = String(req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'unknown')
+    .split(',')[0]
+    .trim();
+  const key = sha256Hex(ip);
+  const now = Date.now();
+  const prev = loginRateLimit.get(key);
+  if (!prev || now - prev.windowStartMs > 5 * 60 * 1000) {
+    loginRateLimit.set(key, { count: 1, windowStartMs: now, lockedUntilMs: 0 });
+    return;
+  }
+  prev.count += 1;
+  if (prev.count >= 8) {
+    prev.lockedUntilMs = now + 5 * 60 * 1000;
+  }
+}
+
+function clearRateLimit(req: Request): void {
+  const ip = String(req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'unknown')
+    .split(',')[0]
+    .trim();
+  loginRateLimit.delete(sha256Hex(ip));
+}
+
+function verifyMutationCsrf(req: Request): boolean {
+  // Enforce custom header OR same-host Origin on cookie-authenticated mutations
+  const xrw = String(req.headers['x-requested-with'] || '').trim();
+  if (xrw.length > 0) return true;
+  const hasBearer = Boolean(req.headers['x-user-auth-token'] || String(req.headers.authorization || '').startsWith('Bearer '));
+  if (hasBearer) return true;
+  const origin = String(req.headers.origin || '').trim();
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').trim();
+  if (origin && host) {
+    try {
+      const originHost = new URL(origin).host;
+      return originHost === host;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+export function createUserAuthRouter(deps: {
+  getPortfolios: () => BrokerSnapshotForUser[];
+  onDeactivateLinkedPortfolio?: (portfolioId: string) => void;
+}): Router {
+  loadUserAuthStore();
+  const router = express.Router();
+
+  // Current authenticated user session + subscription settings
+  router.get('/users/me', (req: Request, res: Response) => {
+    loadUserAuthStore();
+    const user = resolveRequestAppUser(req);
+    return res.json({
+      authenticated: Boolean(user),
+      user,
+      adminEmail: PRIMARY_ADMIN_EMAIL,
+      adminClaimRequired: isAdminClaimRequired(),
+      settings: subscriptionSettings,
+      serverNowMs: Date.now(),
+    });
+  });
+
+  // One-time Admin password claim (only works when no admin password is set yet and no env password is configured)
+  router.post('/users/claim-admin', (req: Request, res: Response) => {
+    loadUserAuthStore();
+    if (!isAdminClaimRequired()) {
+      return res.status(403).json({
+        error: 'Admin account is already configured. Please sign in with your password.',
+        code: 'ADMIN_ALREADY_CLAIMED',
+      });
+    }
+    const email = normalizeEmail(req.body?.email || PRIMARY_ADMIN_EMAIL);
+    const fullName = sanitizeName(req.body?.fullName || 'Sanjay Jaiswal') || 'Sanjay Jaiswal';
+    const mobile = sanitizeMobile(req.body?.mobile || '');
+    const password = String(req.body?.password || '').trim();
+    const pin = String(req.body?.pin || '').trim();
+
+    if (email !== PRIMARY_ADMIN_EMAIL) {
+      return res.status(403).json({
+        error: `Admin setup is reserved for ${PRIMARY_ADMIN_EMAIL}.`,
+        code: 'INVALID_ADMIN_EMAIL',
+      });
+    }
+    if (password.length < 6 || password.length > 128) {
+      return res.status(400).json({ error: 'Password must be at least 6 characters long.' });
+    }
+    if (pin && !isValidPin(pin)) {
+      return res.status(400).json({ error: 'Quick Login PIN must be 4 to 6 digits.' });
+    }
+
+    const admin = usersList.find(u => u.email === PRIMARY_ADMIN_EMAIL)!;
+    admin.fullName = fullName;
+    admin.mobile = mobile;
+    admin.passwordHash = hashSecret(password);
+    admin.pinHash = pin ? hashSecret(pin) : admin.pinHash;
+    admin.role = 'admin';
+    admin.status = 'active';
+    admin.expiresAtMs = null;
+
+    const { token } = createUserSession(admin, req);
+    setUserSessionCookie(res, req, token);
+
+    return res.json({
+      success: true,
+      token,
+      user: toPublicAppUser(admin),
+      settings: subscriptionSettings,
+    });
+  });
+
+  // New user registration (automatic 3-day free trial)
+  router.post('/users/register', (req: Request, res: Response) => {
+    loadUserAuthStore();
+    const rl = checkRateLimit(req);
+    if (rl.blocked) {
+      return res.status(429).json({ error: `Too many attempts. Try again in ${rl.retryAfterSec}s.` });
+    }
+
+    const fullName = sanitizeName(req.body?.fullName);
+    const email = normalizeEmail(req.body?.email);
+    const mobile = sanitizeMobile(req.body?.mobile);
+    const password = String(req.body?.password || '').trim();
+    const pin = String(req.body?.pin || '').trim();
+
+    if (!fullName || fullName.length < 2) {
+      return res.status(400).json({ error: 'Please enter your full name.' });
+    }
+    if (!isValidEmail(email)) {
+      return res.status(400).json({ error: 'Please enter a valid email address.' });
+    }
+    if (password.length < 6 || password.length > 128) {
+      return res.status(400).json({ error: 'Password must be at least 6 characters long.' });
+    }
+    if (pin && !isValidPin(pin)) {
+      return res.status(400).json({ error: 'Quick Login PIN must be 4 to 6 digits.' });
+    }
+
+    const existing = usersList.find(u => u.email === email);
+    if (existing) {
+      return res.status(409).json({ error: 'An account with this email already exists. Please sign in.' });
+    }
+
+    const now = Date.now();
+    const trialEndsAtMs = now + subscriptionSettings.trialDays * DAY_MS;
+    const newUser: AppUserRecord = {
+      id: `usr-${crypto.randomBytes(6).toString('hex')}`,
+      fullName,
+      email,
+      mobile,
+      role: 'user',
+      status: 'trial',
+      passwordHash: hashSecret(password),
+      pinHash: pin ? hashSecret(pin) : null,
+      createdAtMs: now,
+      lastLoginAtMs: now,
+      trialEndsAtMs,
+      subscriptionStartedAtMs: null,
+      expiresAtMs: trialEndsAtMs,
+      lastPaymentConfirmedAtMs: null,
+      linkedPortfolioId: null,
+      brokerName: null,
+    };
+
+    usersList.push(newUser);
+    const { token } = createUserSession(newUser, req);
+    setUserSessionCookie(res, req, token);
+    clearRateLimit(req);
+
+    return res.status(201).json({
+      success: true,
+      token,
+      user: toPublicAppUser(newUser, now),
+      settings: subscriptionSettings,
+    });
+  });
+
+  // User / Admin login (Email + Password OR Email + Quick 4-6 Digit PIN)
+  router.post('/users/login', (req: Request, res: Response) => {
+    loadUserAuthStore();
+    const rl = checkRateLimit(req);
+    if (rl.blocked) {
+      res.setHeader('Retry-After', String(rl.retryAfterSec));
+      return res.status(429).json({ error: `Too many failed login attempts. Try again in ${rl.retryAfterSec}s.` });
+    }
+
+    const email = normalizeEmail(req.body?.email);
+    const password = String(req.body?.password || '').trim();
+    const pin = String(req.body?.pin || '').trim();
+
+    if (!isValidEmail(email)) {
+      return res.status(400).json({ error: 'Please enter a valid email address.' });
+    }
+    if (!password && !pin) {
+      return res.status(400).json({ error: 'Enter your password or Quick Login PIN.' });
+    }
+
+    const user = usersList.find(u => u.email === email);
+    if (!user) {
+      recordFailedLogin(req);
+      return res.status(401).json({ error: 'Invalid email or credentials.' });
+    }
+
+    // Check env override for primary admin password first (never overrides PIN unless password submitted)
+    const envAdminPwd = getEnvAdminPassword();
+    let verified = false;
+    if (password) {
+      if (user.role === 'admin' && envAdminPwd.length >= 6 && timingSafeStringEquals(password, envAdminPwd)) {
+        verified = true;
+      } else if (verifySecret(password, user.passwordHash)) {
+        verified = true;
+      } else if (isValidPin(password) && verifySecret(password, user.pinHash)) {
+        // Allow entering PIN in password box seamlessly
+        verified = true;
+      }
+    } else if (pin) {
+      if (verifySecret(pin, user.pinHash)) {
+        verified = true;
+      }
+    }
+
+    if (!verified) {
+      recordFailedLogin(req);
+      return res.status(401).json({ error: 'Incorrect email, password, or PIN.' });
+    }
+
+    clearRateLimit(req);
+    const { token } = createUserSession(user, req);
+    setUserSessionCookie(res, req, token);
+
+    return res.json({
+      success: true,
+      token,
+      user: toPublicAppUser(user),
+      settings: subscriptionSettings,
+    });
+  });
+
+  // Google Sign-In via verified Firebase ID token (zero IAM required: uses public JWT cert verification)
+  router.post('/users/google-login', async (req: Request, res: Response) => {
+    loadUserAuthStore();
+    const rl = checkRateLimit(req);
+    if (rl.blocked) {
+      res.setHeader('Retry-After', String(rl.retryAfterSec));
+      return res.status(429).json({ error: `Too many sign-in attempts. Try again in ${rl.retryAfterSec}s.` });
+    }
+
+    const idToken = String(req.body?.idToken || '').trim();
+    if (!idToken || idToken.length < 40 || idToken.length > 10000) {
+      return res.status(400).json({ error: 'Missing or invalid Google sign-in token.' });
+    }
+
+    const adminApp = getGoogleTokenVerifierApp();
+    if (!adminApp) {
+      return res.status(503).json({ error: 'Google Sign-In is not configured on the server.' });
+    }
+
+    let decoded: { email?: string; email_verified?: boolean; name?: string; uid?: string };
+    try {
+      decoded = await getFirebaseAdminAuth(adminApp).verifyIdToken(idToken);
+    } catch {
+      recordFailedLogin(req);
+      return res.status(401).json({ error: 'Google sign-in verification failed. Please try again.' });
+    }
+
+    const email = normalizeEmail(decoded.email);
+    if (!isValidEmail(email)) {
+      return res.status(400).json({ error: 'Your Google account did not return a valid email address.' });
+    }
+    if (decoded.email_verified !== true) {
+      return res.status(403).json({ error: 'Please verify your Google account email before signing in.' });
+    }
+
+    clearRateLimit(req);
+    const now = Date.now();
+    const isPrimaryAdmin = email === PRIMARY_ADMIN_EMAIL;
+    const displayName = sanitizeName(decoded.name) || email.split('@')[0] || 'YouTra Trader';
+
+    let user = usersList.find(u => u.email === email);
+    let isNewUser = false;
+
+    if (!user) {
+      isNewUser = true;
+      const trialEndsAtMs = isPrimaryAdmin ? null : now + subscriptionSettings.trialDays * DAY_MS;
+      user = {
+        id: isPrimaryAdmin ? 'usr-admin-primary' : `usr-${crypto.randomBytes(6).toString('hex')}`,
+        fullName: displayName,
+        email,
+        mobile: '',
+        role: isPrimaryAdmin ? 'admin' : 'user',
+        status: isPrimaryAdmin ? 'active' : 'trial',
+        passwordHash: null,
+        pinHash: null,
+        createdAtMs: now,
+        lastLoginAtMs: now,
+        trialEndsAtMs,
+        subscriptionStartedAtMs: null,
+        expiresAtMs: trialEndsAtMs,
+        lastPaymentConfirmedAtMs: null,
+        linkedPortfolioId: null,
+        brokerName: isPrimaryAdmin ? 'Capital.com LIVE' : null,
+      };
+      if (isPrimaryAdmin) {
+        usersList.unshift(user);
+      } else {
+        usersList.push(user);
+      }
+    } else {
+      if (isPrimaryAdmin) {
+        user.role = 'admin';
+        user.status = 'active';
+        user.expiresAtMs = null;
+      }
+      if (!user.fullName && displayName) {
+        user.fullName = displayName;
+      }
+    }
+
+    const { token } = createUserSession(user, req);
+    setUserSessionCookie(res, req, token);
+
+    return res.status(isNewUser ? 201 : 200).json({
+      success: true,
+      isNewUser,
+      token,
+      user: toPublicAppUser(user, now),
+      settings: subscriptionSettings,
+    });
+  });
+
+  // Logout
+  router.post('/users/logout', (req: Request, res: Response) => {
+    loadUserAuthStore();
+    const token = extractUserToken(req);
+    if (token) {
+      const hash = sha256Hex(token);
+      sessionsList = sessionsList.filter(s => s.tokenHash !== hash);
+      persistStore();
+    }
+    clearUserSessionCookie(res, req);
+    return res.json({ success: true });
+  });
+
+  // Update own profile details & optional 4-6 digit Quick Login PIN
+  router.patch('/users/profile', (req: Request, res: Response) => {
+    loadUserAuthStore();
+    if (!verifyMutationCsrf(req)) {
+      return res.status(403).json({ error: 'Forbidden request origin.' });
+    }
+    const pubUser = resolveRequestAppUser(req);
+    if (!pubUser) {
+      return res.status(401).json({ error: 'Sign in required.' });
+    }
+    const user = usersList.find(u => u.id === pubUser.id);
+    if (!user) {
+      return res.status(404).json({ error: 'User not found.' });
+    }
+
+    if (req.body?.fullName !== undefined) {
+      const cleanName = sanitizeName(req.body.fullName);
+      if (cleanName.length < 2) {
+        return res.status(400).json({ error: 'Full name must be at least 2 characters.' });
+      }
+      user.fullName = cleanName;
+    }
+    if (req.body?.mobile !== undefined) {
+      user.mobile = sanitizeMobile(req.body.mobile);
+    }
+    if (req.body?.pin !== undefined && String(req.body.pin).trim() !== '') {
+      const cleanPin = String(req.body.pin).trim();
+      if (!isValidPin(cleanPin)) {
+        return res.status(400).json({ error: 'Quick Login PIN must be 4 to 6 digits.' });
+      }
+      user.pinHash = hashSecret(cleanPin);
+    }
+    if (req.body?.newPassword !== undefined && String(req.body.newPassword).trim() !== '') {
+      const newPwd = String(req.body.newPassword).trim();
+      if (newPwd.length < 6 || newPwd.length > 128) {
+        return res.status(400).json({ error: 'New password must be at least 6 characters.' });
+      }
+      user.passwordHash = hashSecret(newPwd);
+    }
+
+    persistStore();
+    return res.json({
+      success: true,
+      user: toPublicAppUser(user),
+    });
+  });
+
+  // Admin middleware
+  const requireAdmin = (req: Request, res: Response, next: NextFunction): void => {
+    loadUserAuthStore();
+    if (req.method !== 'GET' && !verifyMutationCsrf(req)) {
+      res.status(403).json({ error: 'Forbidden request origin.' });
+      return;
+    }
+    const pubUser = resolveRequestAppUser(req);
+    if (!pubUser) {
+      res.status(401).json({ error: 'Admin sign-in required.' });
+      return;
+    }
+    if (pubUser.role !== 'admin') {
+      res.status(403).json({ error: 'Admin privileges required.' });
+      return;
+    }
+    next();
+  };
+
+  // Admin: List all users enriched with live broker status, balance & P&L
+  router.get('/admin/users', requireAdmin, (_req: Request, res: Response) => {
+    const portfolios = deps.getPortfolios();
+    const now = Date.now();
+
+    const rows: AdminUserView[] = usersList.map(u => {
+      const pub = toPublicAppUser(u, now);
+      let matched: BrokerSnapshotForUser | undefined;
+      if (u.linkedPortfolioId) {
+        matched = portfolios.find(p => p.id === u.linkedPortfolioId);
+      }
+      if (!matched && u.role === 'admin') {
+        matched = portfolios.find(p => p.role === 'ADMIN' || p.accountRole === 'ADMIN') || portfolios[0];
+      }
+      if (!matched) {
+        const lowerEmail = u.email.toLowerCase();
+        const lowerName = u.fullName.toLowerCase();
+        matched = portfolios.find(
+          p =>
+            p.name.toLowerCase().includes(lowerName) ||
+            (p.accountName && p.accountName.toLowerCase().includes(lowerName)) ||
+            p.name.toLowerCase().includes(lowerEmail)
+        );
+      }
+
+      const connected = Boolean(matched?.connected);
+      return {
+        ...pub,
+        brokerConnected: connected,
+        brokerLabel: matched ? 'Capital.com LIVE' : u.brokerName || 'Not Connected',
+        brokerAccountName: matched?.name || matched?.accountName || null,
+        availableBalance: Number((matched?.availableMargin ?? matched?.balance ?? 0).toFixed(2)),
+        equity: Number((matched?.equity ?? 0).toFixed(2)),
+        pnl: Number((matched?.totalPnl ?? matched?.unrealizedPnl ?? 0).toFixed(2)),
+        unrealizedPnl: Number((matched?.unrealizedPnl ?? 0).toFixed(2)),
+        realizedPnl: Number((matched?.realizedPnl ?? 0).toFixed(2)),
+      };
+    });
+
+    const summary = {
+      totalUsers: rows.length,
+      activeSubscribers: rows.filter(r => r.status === 'active').length,
+      onTrial: rows.filter(r => r.status === 'trial').length,
+      expiredOrDeactivated: rows.filter(r => r.status === 'expired' || r.status === 'deactivated').length,
+      totalBrokerBalance: Number(portfolios.reduce((s, p) => s + (p.availableMargin || p.balance || 0), 0).toFixed(2)),
+      totalBrokerEquity: Number(portfolios.reduce((s, p) => s + (p.equity || 0), 0).toFixed(2)),
+      totalBrokerPnl: Number(portfolios.reduce((s, p) => s + (p.totalPnl ?? p.unrealizedPnl ?? 0), 0).toFixed(2)),
+    };
+
+    return res.json({
+      users: rows,
+      portfolios,
+      summary,
+      settings: subscriptionSettings,
+      serverNowMs: now,
+    });
+  });
+
+  // Admin: Activate 30-day subscription, Activate/Deactivate, Reset 3-day trial, or Link Broker
+  router.patch('/admin/users/:id', requireAdmin, (req: Request, res: Response) => {
+    const targetId = String(req.params.id || '').trim();
+    const user = usersList.find(u => u.id === targetId);
+    if (!user) {
+      return res.status(404).json({ error: 'User not found.' });
+    }
+
+    const action = String(req.body?.action || '').trim();
+    const now = Date.now();
+
+    if (action === 'activate_30_days') {
+      if (user.role === 'admin') {
+        return res.status(400).json({ error: 'Admin already has unlimited lifetime access.' });
+      }
+      const baseMs = user.status === 'active' && user.expiresAtMs && user.expiresAtMs > now ? user.expiresAtMs : now;
+      user.status = 'active';
+      user.subscriptionStartedAtMs = now;
+      user.lastPaymentConfirmedAtMs = now;
+      user.expiresAtMs = baseMs + subscriptionSettings.subscriptionDays * DAY_MS;
+      persistStore();
+      return res.json({ success: true, user: toPublicAppUser(user, now) });
+    }
+
+    if (action === 'activate') {
+      if (user.role === 'admin') {
+        return res.json({ success: true, user: toPublicAppUser(user, now) });
+      }
+      user.status = 'active';
+      if (!user.expiresAtMs || user.expiresAtMs <= now) {
+        user.subscriptionStartedAtMs = now;
+        user.expiresAtMs = now + subscriptionSettings.subscriptionDays * DAY_MS;
+      }
+      persistStore();
+      return res.json({ success: true, user: toPublicAppUser(user, now) });
+    }
+
+    if (action === 'deactivate') {
+      if (user.role === 'admin') {
+        return res.status(400).json({ error: 'Cannot deactivate the primary Admin account.' });
+      }
+      user.status = 'deactivated';
+      if (user.linkedPortfolioId && deps.onDeactivateLinkedPortfolio) {
+        deps.onDeactivateLinkedPortfolio(user.linkedPortfolioId);
+      }
+      persistStore();
+      return res.json({ success: true, user: toPublicAppUser(user, now) });
+    }
+
+    if (action === 'reset_trial') {
+      if (user.role === 'admin') {
+        return res.status(400).json({ error: 'Admin already has unlimited lifetime access.' });
+      }
+      const trialEnd = now + subscriptionSettings.trialDays * DAY_MS;
+      user.status = 'trial';
+      user.trialEndsAtMs = trialEnd;
+      user.expiresAtMs = trialEnd;
+      persistStore();
+      return res.json({ success: true, user: toPublicAppUser(user, now) });
+    }
+
+    if (action === 'link_broker') {
+      const portfolioId = req.body?.portfolioId ? String(req.body.portfolioId).trim() : null;
+      user.linkedPortfolioId = portfolioId || null;
+      user.brokerName = portfolioId ? 'Capital.com LIVE' : null;
+      persistStore();
+      return res.json({ success: true, user: toPublicAppUser(user, now) });
+    }
+
+    return res.status(400).json({ error: `Unknown admin action: ${action}` });
+  });
+
+  // Admin: Remove user permanently
+  router.delete('/admin/users/:id', requireAdmin, (req: Request, res: Response) => {
+    const targetId = String(req.params.id || '').trim();
+    const user = usersList.find(u => u.id === targetId);
+    if (!user) {
+      return res.status(404).json({ error: 'User not found.' });
+    }
+    if (user.role === 'admin') {
+      return res.status(400).json({ error: 'Cannot remove the primary Admin account.' });
+    }
+    usersList = usersList.filter(u => u.id !== targetId);
+    sessionsList = sessionsList.filter(s => s.userId !== targetId);
+    persistStore();
+    return res.json({ success: true, removedId: targetId });
+  });
+
+  // Admin: Update monthly subscription fee & renewal settings
+  router.patch('/admin/settings', requireAdmin, (req: Request, res: Response) => {
+    if (req.body?.monthlyFeeUsd !== undefined) {
+      const fee = Number(req.body.monthlyFeeUsd);
+      if (!Number.isFinite(fee) || fee < 0 || fee > 100000) {
+        return res.status(400).json({ error: 'Invalid monthly subscription fee.' });
+      }
+      subscriptionSettings.monthlyFeeUsd = Number(fee.toFixed(2));
+    }
+    if (req.body?.adminContactEmail !== undefined) {
+      const email = normalizeEmail(req.body.adminContactEmail);
+      if (isValidEmail(email)) {
+        subscriptionSettings.adminContactEmail = email;
+      }
+    }
+    if (req.body?.renewalInstructions !== undefined) {
+      const text = String(req.body.renewalInstructions || '').trim().slice(0, 400);
+      if (text) subscriptionSettings.renewalInstructions = text;
+    }
+    persistStore();
+    return res.json({ success: true, settings: subscriptionSettings });
+  });
+
+  return router;
+}

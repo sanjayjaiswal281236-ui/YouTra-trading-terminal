@@ -8,44 +8,44 @@
 }
 
 :root,
-[data-theme="dark"] {
-  --bg-canvas: #000000;
-  --bg-surface: #0b0d11;
-  --bg-elevated: #12151c;
-  --bg-inset: #08090c;
-  --bg-header: #050608;
-  --bg-sidebar: #090b0f;
-  --border-subtle: #1f242d;
-  --border-strong: #2d3440;
-  --text-primary: #ffffff;
-  --text-secondary: #e5e7eb;
-  --text-muted: #a1a8b3;
-  --chart-bg: #000000;
-  --chart-grid: rgba(255, 255, 255, 0.08);
-  --chart-axis-bg: #050608;
-  --chart-axis-text: #e5e7eb;
-  --accent-primary: #b07d56;
-  --accent-glow: rgba(176, 125, 86, 0.22);
+[data-theme="light"] {
+  --bg-canvas: #f8fafc;
+  --bg-surface: #ffffff;
+  --bg-elevated: #f1f5f9;
+  --bg-inset: #f1f5f9;
+  --bg-header: #ffffff;
+  --bg-sidebar: #ffffff;
+  --border-subtle: #e2e8f0;
+  --border-strong: #cbd5e1;
+  --text-primary: #0f172a;
+  --text-secondary: #334155;
+  --text-muted: #64748b;
+  --chart-bg: #ffffff;
+  --chart-grid: rgba(15, 23, 42, 0.08);
+  --chart-axis-bg: #ffffff;
+  --chart-axis-text: #0f172a;
+  --accent-primary: #059669;
+  --accent-glow: rgba(5, 150, 105, 0.18);
 }
 
-[data-theme="light"] {
-  --bg-canvas: #ffffff;
-  --bg-surface: #ffffff;
-  --bg-elevated: #f8f9fa;
-  --bg-inset: #f3f4f6;
-  --bg-header: #ffffff;
-  --bg-sidebar: #fafafa;
-  --border-subtle: #e5e7eb;
-  --border-strong: #d1d5db;
-  --text-primary: #111827;
-  --text-secondary: #374151;
-  --text-muted: #6b7280;
-  --chart-bg: #ffffff;
-  --chart-grid: rgba(17, 24, 39, 0.08);
-  --chart-axis-bg: #ffffff;
-  --chart-axis-text: #111827;
-  --accent-primary: #b07d56;
-  --accent-glow: rgba(176, 125, 86, 0.16);
+[data-theme="dark"] {
+  --bg-canvas: #070a0f;
+  --bg-surface: #0e131b;
+  --bg-elevated: #141b26;
+  --bg-inset: #0a0e15;
+  --bg-header: #090c12;
+  --bg-sidebar: #090c12;
+  --border-subtle: #1f2937;
+  --border-strong: #334155;
+  --text-primary: #ffffff;
+  --text-secondary: #e2e8f0;
+  --text-muted: #94a3b8;
+  --chart-bg: #070a0f;
+  --chart-grid: rgba(255, 255, 255, 0.08);
+  --chart-axis-bg: #090c12;
+  --chart-axis-text: #e2e8f0;
+  --accent-primary: #10b981;
+  --accent-glow: rgba(16, 185, 129, 0.22);
 }
 
 /* Font Size Scaling */

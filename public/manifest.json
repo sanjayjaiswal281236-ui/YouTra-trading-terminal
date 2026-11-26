@@ -1,14 +1,14 @@
 {
   "id": "/",
-  "name": "Youtra Multi Portfolio Bot",
-  "short_name": "YouTra",
-  "description": "Autonomous multi-account Capital.com Renko algorithmic trading platform with Desktop & Mobile app modes.",
+  "name": "YouTra Pro · Multi Portfolio Bot",
+  "short_name": "YouTra Pro",
+  "description": "YouTra Pro — Autonomous multi-account Capital.com Renko algorithmic trading mobile app.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
-  "orientation": "any",
-  "background_color": "#04070e",
-  "theme_color": "#050811",
+  "orientation": "portrait",
+  "background_color": "#071426",
+  "theme_color": "#071426",
   "icons": [
     {
       "src": "/pwa-192x192.png",

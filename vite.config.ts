@@ -20,16 +20,16 @@ export default defineConfig(() => {
         ],
         manifest: {
           id: '/',
-          name: 'Youtra Multi Portfolio Bot',
-          short_name: 'YouTra',
+          name: 'YouTra Pro · Multi Portfolio Bot',
+          short_name: 'YouTra Pro',
           description:
-            'Autonomous multi-account Capital.com Renko algorithmic trading platform with Desktop & Mobile app modes.',
-          theme_color: '#050811',
-          background_color: '#04070e',
+            'YouTra Pro — Autonomous multi-account Capital.com Renko algorithmic trading mobile app.',
+          theme_color: '#071426',
+          background_color: '#071426',
           display: 'standalone',
           start_url: '/',
           scope: '/',
-          orientation: 'any',
+          orientation: 'portrait',
           icons: [
             {
               src: '/pwa-192x192.png',

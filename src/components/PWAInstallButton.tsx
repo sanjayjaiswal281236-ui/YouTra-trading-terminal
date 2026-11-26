@@ -49,14 +49,14 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ compact = fa
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <img
-                  src="/pwa-192x192.png"
-                  alt="YouTra"
+                  src="/pwa-192x192.png?v=3"
+                  alt="YouTra Pro"
                   referrerPolicy="no-referrer"
-                  className="w-8 h-8 rounded-lg object-cover"
+                  className="w-8 h-8 rounded-lg bg-[#04101f] object-cover"
                 />
                 <div>
                   <h3 className="text-sm font-bold text-gray-900 dark:text-white">
-                    {isIOS ? 'Add YouTra to iPhone / iPad' : 'Install YouTra App'}
+                    {isIOS ? 'Add YouTra Pro to iPhone / iPad' : 'Install YouTra Pro App'}
                   </h3>
                   <p className="text-[11px] text-gray-500 dark:text-slate-400">
                     Opens full-screen like a native mobile app

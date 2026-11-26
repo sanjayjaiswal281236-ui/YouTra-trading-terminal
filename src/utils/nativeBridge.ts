@@ -188,7 +188,16 @@ export function getRuntimeInfo(): NativeRuntimeInfo {
 
 let fetchInterceptorInstalled = false;
 let savedOriginalFetch: typeof fetch | null = null;
+let inMemoryUserAuthToken: string | null = null;
 const unauthorizedListeners = new Set<() => void>();
+
+export function getUserAuthToken(): string | null {
+  return inMemoryUserAuthToken;
+}
+
+export function setUserAuthToken(token: string | null): void {
+  inMemoryUserAuthToken = token && token.trim() ? token.trim() : null;
+}
 
 export function getDeviceSessionToken(): string | null {
   return safeGetStorage(STORAGE_ACCESS_PIN_KEY);
@@ -291,6 +300,16 @@ async function executeApiFetch(
   mergedHeaders.set('X-Client-Device-Id', getOrCreateDeviceId());
   if (!mergedHeaders.has('X-Requested-With')) {
     mergedHeaders.set('X-Requested-With', 'XMLHttpRequest');
+  }
+
+  const userToken = getUserAuthToken();
+  if (userToken) {
+    if (!mergedHeaders.has('X-User-Auth-Token')) {
+      mergedHeaders.set('X-User-Auth-Token', userToken);
+    }
+    if (!mergedHeaders.has('Authorization')) {
+      mergedHeaders.set('Authorization', `Bearer ${userToken}`);
+    }
   }
 
   const sessionToken = getDeviceSessionToken();

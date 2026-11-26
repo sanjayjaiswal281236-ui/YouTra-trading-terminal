@@ -1,25 +1,13 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 
-export type ThemeId = 'dark' | 'light';
-export type AccentId = 'emerald' | 'cyan' | 'blue' | 'violet' | 'amber';
+export type ThemeId = 'light' | 'dark';
 export type FontSizeId = 'small' | 'medium' | 'large';
 export type ViewMode = 'auto' | 'mobile' | 'desktop';
 
-export type NavTabId =
-  | 'overview'
-  | 'terminal'
-  | 'instruments'
-  | 'positions'
-  | 'orders'
-  | 'history'
-  | 'members'
-  | 'portfolios'
-  | 'risk'
-  | 'settings';
+export type NavTabId = 'trade' | 'chart' | 'broker' | 'profile' | 'admin';
 
 export interface ThemePreferences {
   theme: ThemeId;
-  accentColor: AccentId;
   fontSize: FontSizeId;
   highContrast: boolean;
   reducedMotion: boolean;
@@ -29,7 +17,6 @@ export interface ThemePreferences {
 interface ThemeContextValue extends ThemePreferences {
   setTheme: (theme: ThemeId) => void;
   toggleTheme: () => void;
-  setAccentColor: (accent: AccentId) => void;
   setFontSize: (size: FontSizeId) => void;
   setHighContrast: (hc: boolean) => void;
   setReducedMotion: (rm: boolean) => void;
@@ -49,33 +36,18 @@ interface ThemeContextValue extends ThemePreferences {
   accentHex: string;
 }
 
-const STORAGE_KEY = 'capital_renko_ui_preferences_v1';
+const STORAGE_KEY = 'youtra_pro_theme_prefs_v2';
 
 const DEFAULT_PREFS: ThemePreferences = {
-  theme: 'dark',
-  accentColor: 'emerald',
+  theme: 'light',
   fontSize: 'medium',
   highContrast: false,
   reducedMotion: false,
-  viewMode: 'auto',
-};
-
-const ACCENT_HEX_MAP: Record<AccentId, string> = {
-  emerald: '#10b981',
-  cyan: '#06b6d4',
-  blue: '#3b82f6',
-  violet: '#8b5cf6',
-  amber: '#b07d56',
+  viewMode: 'mobile',
 };
 
 function normalizeTheme(raw: unknown): ThemeId {
-  if (raw === 'light' || raw === 'arctic') return 'light';
-  return 'dark';
-}
-
-function normalizeViewMode(raw: unknown): ViewMode {
-  if (raw === 'mobile' || raw === 'desktop' || raw === 'auto') return raw;
-  return 'auto';
+  return raw === 'dark' ? 'dark' : 'light';
 }
 
 const ThemeContext = createContext<ThemeContextValue | null>(null);
@@ -89,24 +61,17 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         const parsed = JSON.parse(saved);
         return {
           theme: normalizeTheme(parsed.theme),
-          accentColor: ['emerald', 'cyan', 'blue', 'violet', 'amber'].includes(parsed.accentColor)
-            ? parsed.accentColor
-            : 'emerald',
           fontSize: ['small', 'medium', 'large'].includes(parsed.fontSize) ? parsed.fontSize : 'medium',
           highContrast: Boolean(parsed.highContrast),
           reducedMotion: Boolean(parsed.reducedMotion),
-          viewMode: normalizeViewMode(parsed.viewMode),
+          viewMode: 'mobile',
         };
       }
     } catch {
-      // ignore localStorage read errors
+      // Ignore storage errors
     }
     return DEFAULT_PREFS;
   });
-
-  const [viewportWidth, setViewportWidth] = useState<number>(() =>
-    typeof window !== 'undefined' ? window.innerWidth : 1280
-  );
 
   const [isStandalonePwa, setIsStandalonePwa] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
@@ -118,8 +83,6 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    const onResize = () => setViewportWidth(window.innerWidth);
-    window.addEventListener('resize', onResize, { passive: true });
     const mq = window.matchMedia('(display-mode: standalone)');
     const onDisplayMode = () => {
       setIsStandalonePwa(
@@ -128,19 +91,18 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
     mq.addEventListener?.('change', onDisplayMode);
     return () => {
-      window.removeEventListener('resize', onResize);
       mq.removeEventListener?.('change', onDisplayMode);
     };
   }, []);
 
-  const isMobileLayout =
-    prefs.viewMode === 'mobile' || (prefs.viewMode === 'auto' && viewportWidth < 1024);
+  // Mobile-first high-resolution experience
+  const isMobileLayout = true;
 
   useEffect(() => {
     try {
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(prefs));
     } catch {
-      // ignore localStorage write errors
+      // Ignore storage errors
     }
 
     const root = document.documentElement;
@@ -148,51 +110,50 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     root.setAttribute('data-font-size', prefs.fontSize);
     root.setAttribute('data-high-contrast', String(prefs.highContrast));
     root.setAttribute('data-reduced-motion', String(prefs.reducedMotion));
-    root.setAttribute('data-view-mode', prefs.viewMode);
-    root.setAttribute('data-layout-mode', isMobileLayout ? 'mobile' : 'desktop');
-    root.style.setProperty('--accent-primary', ACCENT_HEX_MAP[prefs.accentColor]);
+    root.setAttribute('data-view-mode', 'mobile');
+    root.setAttribute('data-layout-mode', 'mobile');
+    root.style.setProperty('--accent-primary', '#059669');
 
-    if (prefs.theme === 'light') {
-      root.classList.remove('dark');
-    } else {
+    if (prefs.theme === 'dark') {
       root.classList.add('dark');
+    } else {
+      root.classList.remove('dark');
     }
-  }, [prefs, isMobileLayout]);
+  }, [prefs]);
 
   const isLight = prefs.theme === 'light';
 
   const cardClass = isLight
-    ? 'bg-white border border-gray-200 text-gray-900 shadow-xs'
-    : 'bg-[#0b0d11] border border-[#1f242d] text-white';
+    ? 'bg-white border border-slate-200/90 text-slate-900 shadow-[0_1px_2px_rgba(15,23,42,0.04)]'
+    : 'bg-[#0e131b] border border-[#1f2937] text-white';
 
   const insetClass = isLight
-    ? 'bg-gray-100 border border-gray-200 text-gray-900'
-    : 'bg-[#08090c] border border-[#1f242d] text-white';
+    ? 'bg-slate-50 border border-slate-200/80 text-slate-900'
+    : 'bg-[#090d14] border border-[#1c2432] text-white';
 
   const headerClass = isLight
-    ? 'bg-white border-b border-gray-200 text-gray-900'
-    : 'bg-[#050608] border-b border-[#1f242d] text-white';
+    ? 'bg-white/95 backdrop-blur-md border-b border-slate-200/90 text-slate-900'
+    : 'bg-[#090c12]/95 backdrop-blur-md border-b border-[#1c2432] text-white';
 
   const sidebarClass = isLight
-    ? 'bg-[#fafafa] border-r border-gray-200 text-gray-900'
-    : 'bg-[#090b0f] border-r border-[#1f242d] text-white';
+    ? 'bg-white border-r border-slate-200 text-slate-900'
+    : 'bg-[#090c12] border-r border-[#1c2432] text-white';
 
-  const textPrimary = isLight ? 'text-gray-900' : 'text-white';
-  const textSecondary = isLight ? 'text-gray-700' : 'text-[#e5e7eb]';
-  const textMuted = isLight ? 'text-gray-500' : 'text-[#a1a8b3]';
-  const borderClass = isLight ? 'border-gray-200' : 'border-[#1f242d]';
+  const textPrimary = isLight ? 'text-slate-900' : 'text-white';
+  const textSecondary = isLight ? 'text-slate-700' : 'text-slate-200';
+  const textMuted = isLight ? 'text-slate-500' : 'text-slate-400';
+  const borderClass = isLight ? 'border-slate-200' : 'border-[#1f2937]';
 
   return (
     <ThemeContext.Provider
       value={{
         ...prefs,
-        setTheme: theme => setPrefs(p => ({ ...p, theme })),
+        setTheme: theme => setPrefs(p => ({ ...p, theme: normalizeTheme(theme) })),
         toggleTheme: () => setPrefs(p => ({ ...p, theme: p.theme === 'dark' ? 'light' : 'dark' })),
-        setAccentColor: accentColor => setPrefs(p => ({ ...p, accentColor })),
         setFontSize: fontSize => setPrefs(p => ({ ...p, fontSize })),
         setHighContrast: highContrast => setPrefs(p => ({ ...p, highContrast })),
         setReducedMotion: reducedMotion => setPrefs(p => ({ ...p, reducedMotion })),
-        setViewMode: viewMode => setPrefs(p => ({ ...p, viewMode })),
+        setViewMode: () => setPrefs(p => ({ ...p, viewMode: 'mobile' })),
         resetPreferences: () => setPrefs(DEFAULT_PREFS),
         isLight,
         isMobileLayout,
@@ -205,7 +166,7 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         textSecondary,
         textMuted,
         borderClass,
-        accentHex: ACCENT_HEX_MAP[prefs.accentColor],
+        accentHex: '#059669',
       }}
     >
       {children}

@@ -1,0 +1,1113 @@
+import React, { useState, useMemo } from 'react';
+import {
+  Check,
+  RefreshCw,
+  SlidersHorizontal,
+  Lock,
+  TrendingUp,
+  TrendingDown,
+  X,
+} from 'lucide-react';
+import {
+  SymbolMarket,
+  Position,
+  ExternalManualPosition,
+  PortfolioAccount,
+  LogEntry,
+  SymbolEpic,
+  SymbolStrategyConfig,
+} from '../types/trading';
+import { PublicAppUser } from '../types/users';
+import { formatDubaiDateTime } from '../utils/dubaiTime';
+
+type TradeSubTab = 'watchlists' | 'positions' | 'orders' | 'history';
+type CategoryFilter = 'ALL' | 'AUTO' | 'MANUAL' | 'CHART';
+
+interface TradeHubProps {
+  currentUser: PublicAppUser | null;
+  symbols: Record<string, SymbolMarket>;
+  portfolios: PortfolioAccount[];
+  positions: Position[];
+  manualExternalPositions: ExternalManualPosition[];
+  logs: LogEntry[];
+  searchQuery: string;
+  onRefresh: () => Promise<void> | void;
+  onSelectInstrumentForChart: (epic: SymbolEpic) => void;
+  onSwitchExecutionMode: (epic: SymbolEpic, nextMode: 'AUTO' | 'MANUAL') => Promise<{ ok: boolean; error?: string }>;
+  onUpdateSymbolConfig: (epic: SymbolEpic, updates: Partial<SymbolStrategyConfig>) => Promise<void> | void;
+  onDeployPackage: (
+    epic: SymbolEpic,
+    direction: 'BUY' | 'SELL',
+    lot1MarginPct: number,
+    lot2MarginPct: number,
+    source?: 'CHART' | 'MANUAL'
+  ) => Promise<any>;
+  onClosePosition: (id: string) => Promise<void>;
+}
+
+function fmtPrice(val: number, tick: number = 0.01): string {
+  if (!Number.isFinite(val)) return '0.00';
+  const dec = tick >= 1 ? 1 : tick >= 0.1 ? 1 : tick >= 0.01 ? 2 : tick >= 0.001 ? 3 : 4;
+  return val.toFixed(dec);
+}
+
+function displayShortName(sym: SymbolMarket): { primary: string; secondary: string } {
+  const map: Record<string, { primary: string; secondary: string }> = {
+    XAUUSD: { primary: 'GOLD', secondary: 'XAUUSD' },
+    US100: { primary: 'US100', secondary: 'NASDAQ 100' },
+    USOIL: { primary: 'OIL_CRUDE', secondary: 'USOIL' },
+    BTCUSD: { primary: 'BTCUSD', secondary: 'BTC/USD' },
+    ETHUSD: { primary: 'ETHUSD', secondary: 'ETH/USD' },
+  };
+  return map[sym.epic] || { primary: sym.epic, secondary: sym.name || sym.shortTag };
+}
+
+/** Crisp SVG Mini Renko Brick Sparkline matching screenshot 1 */
+const MiniRenkoSparkline: React.FC<{ bricks: SymbolMarket['bricksHistory'] }> = ({ bricks }) => {
+  const slice = bricks.slice(-18);
+  if (slice.length === 0) {
+    return <div className="h-[34px] w-[140px] flex items-center text-[11px] text-slate-400">Syncing bricks…</div>;
+  }
+
+  let minP = Infinity;
+  let maxP = -Infinity;
+  for (const b of slice) {
+    const hi = Math.max(b.open, b.close);
+    const lo = Math.min(b.open, b.close);
+    if (lo < minP) minP = lo;
+    if (hi > maxP) maxP = hi;
+  }
+  const range = Math.max(1e-6, maxP - minP);
+  const w = 148;
+  const h = 36;
+  const padY = 3;
+  const usableH = h - padY * 2;
+  const slotW = w / Math.max(slice.length, 10);
+  const bw = Math.max(4, slotW - 1.5);
+
+  return (
+    <svg
+      width={w}
+      height={h}
+      viewBox={`0 0 ${w} ${h}`}
+      className="overflow-visible shrink-0"
+      aria-label="Recent Renko bricks"
+    >
+      {slice.map((b, i) => {
+        const topVal = Math.max(b.open, b.close);
+        const botVal = Math.min(b.open, b.close);
+        const yTop = padY + ((maxP - topVal) / range) * usableH;
+        const yBot = padY + ((maxP - botVal) / range) * usableH;
+        const bh = Math.max(4.5, yBot - yTop);
+        const isBull = b.direction === 1;
+        return (
+          <rect
+            key={`${b.index}-${i}`}
+            x={i * slotW}
+            y={yTop}
+            width={bw}
+            height={bh}
+            rx={1.2}
+            fill={isBull ? '#10b981' : '#f97316'}
+            opacity={0.92}
+          />
+        );
+      })}
+    </svg>
+  );
+};
+
+export const TradeHub: React.FC<TradeHubProps> = ({
+  currentUser,
+  symbols,
+  portfolios,
+  positions,
+  manualExternalPositions,
+  logs,
+  searchQuery,
+  onRefresh,
+  onSelectInstrumentForChart,
+  onSwitchExecutionMode,
+  onUpdateSymbolConfig,
+  onDeployPackage,
+  onClosePosition,
+}) => {
+  const [subTab, setSubTab] = useState<TradeSubTab>('watchlists');
+  const [filterCat, setFilterCat] = useState<CategoryFilter>('ALL');
+  const [refreshing, setRefreshing] = useState(false);
+  const [switchingEpic, setSwitchingEpic] = useState<string | null>(null);
+  const [deployingEpic, setDeployingEpic] = useState<string | null>(null);
+  const [closingId, setClosingId] = useState<string | null>(null);
+  const [feedbackBanner, setFeedbackBanner] = useState<{ ok: boolean; text: string } | null>(null);
+  const [stModalEpic, setStModalEpic] = useState<string | null>(null);
+  const [stLenDraft, setStLenDraft] = useState<string>('1');
+  const [stFactorDraft, setStFactorDraft] = useState<string>('2.1');
+
+  const query = searchQuery.trim().toLowerCase();
+
+  // Separate Filled Open Positions vs Working Limit Orders
+  const filledPositions = useMemo(() => {
+    const internal = positions.filter(
+      p => p.orderStatus === 'FILLED' || p.lotType === 'EDGE_STOP' || p.lotType === 'MANUAL_POSITION'
+    );
+    const external = manualExternalPositions.filter(e => e.orderStatus === 'FILLED');
+    return { internal, external, total: internal.length + external.length };
+  }, [positions, manualExternalPositions]);
+
+  const workingOrders = useMemo(() => {
+    const internal = positions.filter(
+      p => p.orderStatus === 'WORKING' || p.lotType === 'PULLBACK_50' || p.lotType === 'MANUAL_LIMIT'
+    );
+    const external = manualExternalPositions.filter(e => e.orderStatus === 'WORKING');
+    return { internal, external, total: internal.length + external.length };
+  }, [positions, manualExternalPositions]);
+
+  const symbolList = useMemo(() => {
+    const list = Object.values(symbols);
+    if (!query) return list;
+    return list.filter(s => {
+      const names = displayShortName(s);
+      return (
+        s.epic.toLowerCase().includes(query) ||
+        s.name.toLowerCase().includes(query) ||
+        names.primary.toLowerCase().includes(query) ||
+        names.secondary.toLowerCase().includes(query)
+      );
+    });
+  }, [symbols, query]);
+
+  // Filter helper for Positions / Orders / History
+  const matchesCategory = (origin?: string, execCat?: string, isExt?: boolean): boolean => {
+    if (filterCat === 'ALL') return true;
+    const cat = (execCat || origin || (isExt ? 'CHART' : 'MANUAL')).toUpperCase();
+    if (filterCat === 'CHART') return isExt || cat === 'CHART' || cat === 'EXTERNAL';
+    return cat === filterCat;
+  };
+
+  const historyRows = useMemo(() => {
+    return logs
+      .filter(l => {
+        const msg = l.message.toUpperCase();
+        const isTradeEvent =
+          l.brokerConfirmed ||
+          Boolean(l.dealId) ||
+          Boolean(l.dealReference) ||
+          msg.includes('LEG1') ||
+          msg.includes('LEG2') ||
+          msg.includes('BUY 1') ||
+          msg.includes('SELL 1') ||
+          msg.includes('BUY 2') ||
+          msg.includes('SELL 2') ||
+          msg.includes('CLOSED') ||
+          msg.includes('LIMIT') ||
+          msg.includes('MARKET');
+        if (!isTradeEvent) return false;
+        if (query && !l.epic.toLowerCase().includes(query) && !l.message.toLowerCase().includes(query)) {
+          return false;
+        }
+        if (filterCat !== 'ALL') {
+          if (filterCat === 'AUTO' && !msg.includes('AUTO')) return false;
+          if (filterCat === 'MANUAL' && !msg.includes('MANUAL')) return false;
+          if (filterCat === 'CHART' && !msg.includes('CHART') && !msg.includes('EXT')) return false;
+        }
+        return true;
+      })
+      .slice(0, 80);
+  }, [logs, query, filterCat]);
+
+  const primaryPortfolio = portfolios[0];
+  const accountDisplayName = currentUser?.fullName || primaryPortfolio?.name || 'Admin Account';
+  const brokerStatusText = primaryPortfolio?.connected ? 'Capital.com LIVE' : 'Capital.com Offline';
+
+  const triggerRefresh = async () => {
+    setRefreshing(true);
+    try {
+      await onRefresh();
+    } finally {
+      setTimeout(() => setRefreshing(false), 350);
+    }
+  };
+
+  const handleModeSwitch = async (sym: SymbolMarket, nextMode: 'AUTO' | 'MANUAL') => {
+    const currentlyAuto = Boolean(sym.config?.autoMode);
+    if ((nextMode === 'AUTO' && currentlyAuto) || (nextMode === 'MANUAL' && !currentlyAuto)) return;
+    setSwitchingEpic(sym.epic);
+    setFeedbackBanner(null);
+    try {
+      const res = await onSwitchExecutionMode(sym.epic, nextMode);
+      if (!res.ok) {
+        setFeedbackBanner({ ok: false, text: res.error || `Could not switch ${sym.epic} to ${nextMode}.` });
+      }
+    } finally {
+      setSwitchingEpic(null);
+    }
+  };
+
+  const handleQuickDeploy = async (sym: SymbolMarket, dir: 'BUY' | 'SELL') => {
+    setDeployingEpic(sym.epic);
+    setFeedbackBanner(null);
+    try {
+      const res = await onDeployPackage(
+        sym.epic,
+        dir,
+        sym.config.lot1MarginPct,
+        sym.config.lot2MarginPct,
+        'MANUAL'
+      );
+      const first = Array.isArray(res) ? res[0] : null;
+      const st = first?.lot1?.lifecycleState || first?.lot1?.status;
+      if (st === 'FILLED_CONFIRMED' || st === 'WORKING_CONFIRMED' || st === 'WORKING' || st === 'ACCEPTED') {
+        setFeedbackBanner({ ok: true, text: `${sym.epic} ${dir} signal deployed to Capital.com.` });
+      } else {
+        setFeedbackBanner({
+          ok: false,
+          text: first?.lot1?.reason || `${sym.epic} ${dir} order could not be placed.`,
+        });
+      }
+    } finally {
+      setDeployingEpic(null);
+    }
+  };
+
+  const handleCloseDeal = async (id: string) => {
+    setClosingId(id);
+    try {
+      await onClosePosition(id);
+    } finally {
+      setClosingId(null);
+    }
+  };
+
+  const openSupertrendSettings = (sym: SymbolMarket) => {
+    setStModalEpic(sym.epic);
+    setStLenDraft(String(sym.config.stAtrLen ?? 1));
+    setStFactorDraft(String(sym.config.stFactor ?? 2.1));
+  };
+
+  const saveSupertrendSettings = async () => {
+    if (!stModalEpic) return;
+    const len = Math.max(1, Math.min(50, Math.round(Number(stLenDraft) || 1)));
+    const factor = Math.max(0.2, Math.min(10, Number(stFactorDraft) || 2.1));
+    await onUpdateSymbolConfig(stModalEpic, { stAtrLen: len, stFactor: factor });
+    setStModalEpic(null);
+  };
+
+  const filterButtons: Array<{ id: CategoryFilter; label: string }> = [
+    { id: 'ALL', label: 'All' },
+    { id: 'AUTO', label: 'AUTO' },
+    { id: 'MANUAL', label: 'MANUAL' },
+    { id: 'CHART', label: 'CHART / EXT' },
+  ];
+
+  return (
+    <div className="w-full min-h-full flex flex-col">
+      {/* Horizontal Sub-Tab Bar matching screenshots */}
+      <div className="sticky top-0 z-20 bg-white/95 dark:bg-[#090c12]/95 backdrop-blur-md border-b border-slate-200 dark:border-[#1f2937]">
+        <div className="max-w-5xl mx-auto grid grid-cols-4 text-[13px] font-medium">
+          {(
+            [
+              { id: 'watchlists', label: 'Watchlists' },
+              { id: 'positions', label: `Positions (${filledPositions.total})` },
+              { id: 'orders', label: `Orders (${workingOrders.total})` },
+              { id: 'history', label: 'History' },
+            ] as Array<{ id: TradeSubTab; label: string }>
+          ).map(t => {
+            const active = subTab === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setSubTab(t.id)}
+                className={`h-[44px] px-1 flex items-center justify-center relative whitespace-nowrap transition-colors cursor-pointer ${
+                  active
+                    ? 'text-slate-950 dark:text-white font-semibold'
+                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                }`}
+              >
+                <span className="truncate">{t.label}</span>
+                {active && (
+                  <span className="absolute bottom-0 left-3 right-3 h-[2.5px] rounded-full bg-slate-950 dark:bg-emerald-400" />
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Main Content Container */}
+      <div className="max-w-5xl w-full mx-auto px-3 sm:px-4 py-3.5 space-y-3.5 pb-6">
+        {feedbackBanner && (
+          <div
+            className={`rounded-xl px-3.5 py-2.5 text-xs font-medium flex items-center justify-between gap-2 border ${
+              feedbackBanner.ok
+                ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-500/35 text-emerald-800 dark:text-emerald-300'
+                : 'bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-500/35 text-rose-700 dark:text-rose-300'
+            }`}
+          >
+            <span>{feedbackBanner.text}</span>
+            <button
+              type="button"
+              onClick={() => setFeedbackBanner(null)}
+              className="p-0.5 cursor-pointer"
+              aria-label="Dismiss message"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {/* ==================== WATCHLISTS TAB ==================== */}
+        {subTab === 'watchlists' && (
+          <>
+            {/* Account & Broker Strip */}
+            <div className="flex items-center justify-between pb-2 border-b border-slate-200/80 dark:border-[#1f2937]">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="text-[15px] font-bold text-slate-900 dark:text-white truncate">
+                  {accountDisplayName}
+                </span>
+                <span className="text-slate-300 dark:text-slate-600">·</span>
+                <span className="text-[12.5px] font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                  {brokerStatusText}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={triggerRefresh}
+                aria-label="Refresh quotes"
+                className="w-9 h-9 rounded-full flex items-center justify-center text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#141b26] transition-colors cursor-pointer"
+              >
+                <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`} />
+              </button>
+            </div>
+
+            {/* Responsive 1-col mobile / 2-col tablet+ Watchlist Grid */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+              {symbolList.map(sym => {
+                const names = displayShortName(sym);
+                const spread = Math.max(sym.tick, (sym.ask || sym.cmp) - (sym.bid || sym.cmp));
+                const leverage = Math.round(sym.brokerSpecs?.effectiveLeverage || 100);
+                const isAuto = Boolean(sym.config?.autoMode);
+                const allocMode = sym.config?.allocationMode === 'margin' ? 'margin' : 'lot';
+                const minLot = Math.max(0.0001, sym.brokerSpecs?.minDealSize ?? sym.minDealSize ?? 0.01);
+                const stepLot = Math.max(0.0001, sym.brokerSpecs?.minSizeIncrement ?? sym.dealSizeIncrement ?? minLot);
+                const lot1 = sym.config?.lot1Size ?? minLot;
+                const lot2 = sym.config?.lot2Size ?? minLot;
+                const stEnabled = Boolean(sym.config?.useSupertrend);
+                const stDir = sym.diagnostics?.supertrendDirection ?? sym.trend;
+                const stBull = stDir !== -1;
+                const greenRun = sym.greenRun || 0;
+                const redRun = sym.redRun || 0;
+                const qualifiedBuy = sym.trend === 1 && greenRun >= (sym.config?.greenBuy || 2);
+                const qualifiedSell = sym.trend === -1 && redRun >= (sym.config?.redSell || 2);
+                const qualifiedDir: 'BUY' | 'SELL' | null = qualifiedBuy ? 'BUY' : qualifiedSell ? 'SELL' : null;
+                const pctSign = sym.change24h >= 0 ? '+' : '';
+                const deltaApprox = Number(((sym.cmp * sym.change24h) / 100).toFixed(2));
+                const deltaSign = deltaApprox >= 0 ? '+' : '';
+
+                const snapLot = (v: number) => {
+                  const steps = Math.max(0, Math.round((v - minLot) / stepLot));
+                  return Number((minLot + steps * stepLot).toFixed(4));
+                };
+
+                return (
+                  <div
+                    key={sym.epic}
+                    className="rounded-2xl bg-white dark:bg-[#0e131b] border border-slate-200/90 dark:border-[#1f2937] p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)] space-y-3.5"
+                  >
+                    {/* Top Row: Symbol + H/S/L + Sparkline + SELL/BUY Boxes */}
+                    <div className="flex items-start justify-between gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => onSelectInstrumentForChart(sym.epic)}
+                        className="flex-1 min-w-0 text-left space-y-1.5 cursor-pointer group"
+                      >
+                        <div className="flex items-baseline gap-1.5 min-w-0">
+                          <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0 self-center" strokeWidth={2.6} />
+                          <span className="text-[15px] font-extrabold tracking-tight text-slate-950 dark:text-white group-hover:text-emerald-600 dark:group-hover:text-emerald-400 transition-colors truncate">
+                            {names.primary}
+                          </span>
+                          <span className="text-[11.5px] font-medium text-slate-400 dark:text-slate-500 truncate">
+                            {names.secondary}
+                          </span>
+                        </div>
+                        <div
+                          className={`text-[12px] font-semibold tabular-nums ${
+                            sym.change24h >= 0
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : 'text-rose-600 dark:text-rose-400'
+                          }`}
+                        >
+                          {deltaSign}
+                          {deltaApprox.toFixed(2)} ({pctSign}
+                          {sym.change24h.toFixed(2)}%)
+                        </div>
+                        <div className="pt-1">
+                          <MiniRenkoSparkline bricks={sym.bricksHistory || []} />
+                        </div>
+                      </button>
+
+                      {/* Right Price & Bid/Ask Column */}
+                      <div className="shrink-0 flex flex-col items-end gap-1.5">
+                        <div className="text-[10.5px] font-medium text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
+                          H: {fmtPrice(sym.high23h, sym.tick)} &nbsp;S: {fmtPrice(spread, sym.tick)} &nbsp;L: {fmtPrice(sym.low23h, sym.tick)}
+                        </div>
+                        <div className="grid grid-cols-2 gap-1.5 w-[156px]">
+                          <button
+                            type="button"
+                            onClick={() => onSelectInstrumentForChart(sym.epic)}
+                            className="rounded-xl border border-emerald-500/50 dark:border-emerald-500/40 bg-white dark:bg-[#090d14] hover:bg-emerald-50/60 dark:hover:bg-emerald-950/30 px-2 py-1.5 text-center transition-colors cursor-pointer"
+                          >
+                            <div className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400 leading-none">
+                              SELL
+                            </div>
+                            <div className="text-[13px] font-bold tabular-nums text-emerald-700 dark:text-emerald-300 mt-1 leading-none">
+                              {fmtPrice(sym.bid || sym.cmp, sym.tick)}
+                            </div>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onSelectInstrumentForChart(sym.epic)}
+                            className="rounded-xl border border-emerald-500/50 dark:border-emerald-500/40 bg-white dark:bg-[#090d14] hover:bg-emerald-50/60 dark:hover:bg-emerald-950/30 px-2 py-1.5 text-center transition-colors cursor-pointer"
+                          >
+                            <div className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400 leading-none">
+                              BUY
+                            </div>
+                            <div className="text-[13px] font-bold tabular-nums text-emerald-700 dark:text-emerald-300 mt-1 leading-none">
+                              {fmtPrice(sym.ask || sym.cmp, sym.tick)}
+                            </div>
+                          </button>
+                        </div>
+                        <div className="w-full flex items-center justify-between text-[11px] font-medium text-slate-500 dark:text-slate-400 tabular-nums">
+                          <span>Brick (23h): {fmtPrice(sym.brickSize, sym.tick)}</span>
+                          <span>{leverage}x Real</span>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Mode & Sizing Controls */}
+                    <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-[#1c2432]">
+                      <div className="flex items-center gap-2">
+                        <span className="text-[12px] font-medium text-slate-500 dark:text-slate-400">Mode</span>
+                        <div className="inline-flex p-0.5 rounded-lg bg-slate-100 dark:bg-[#090d14] border border-slate-200/80 dark:border-[#1f2937]">
+                          <button
+                            type="button"
+                            disabled={switchingEpic === sym.epic}
+                            onClick={() => handleModeSwitch(sym, 'MANUAL')}
+                            className={`px-2.5 h-7 rounded-md text-[11.5px] font-bold transition-colors cursor-pointer ${
+                              !isAuto
+                                ? 'bg-white dark:bg-[#1a2232] text-slate-900 dark:text-white shadow-2xs'
+                                : 'text-slate-500 dark:text-slate-400'
+                            }`}
+                          >
+                            MANUAL
+                          </button>
+                          <button
+                            type="button"
+                            disabled={switchingEpic === sym.epic}
+                            onClick={() => handleModeSwitch(sym, 'AUTO')}
+                            className={`px-2.5 h-7 rounded-md text-[11.5px] font-bold transition-colors cursor-pointer ${
+                              isAuto
+                                ? 'bg-emerald-600 text-white shadow-2xs'
+                                : 'text-slate-500 dark:text-slate-400'
+                            }`}
+                          >
+                            AUTO
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <span className="text-[12px] font-medium text-slate-500 dark:text-slate-400">Sizing</span>
+                        <div className="inline-flex p-0.5 rounded-lg bg-slate-100 dark:bg-[#090d14] border border-slate-200/80 dark:border-[#1f2937]">
+                          <button
+                            type="button"
+                            onClick={() => onUpdateSymbolConfig(sym.epic, { allocationMode: 'margin' })}
+                            className={`px-2.5 h-7 rounded-md text-[11.5px] font-semibold transition-colors cursor-pointer ${
+                              allocMode === 'margin'
+                                ? 'bg-white dark:bg-[#1a2232] text-slate-900 dark:text-white shadow-2xs'
+                                : 'text-slate-500 dark:text-slate-400'
+                            }`}
+                          >
+                            Margin
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onUpdateSymbolConfig(sym.epic, { allocationMode: 'lot' })}
+                            className={`px-2.5 h-7 rounded-md text-[11.5px] font-semibold transition-colors cursor-pointer ${
+                              allocMode === 'lot'
+                                ? 'bg-white dark:bg-[#1a2232] text-slate-900 dark:text-white shadow-2xs'
+                                : 'text-slate-500 dark:text-slate-400'
+                            }`}
+                          >
+                            Lot Size
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Order Lot 1 & Order Lot 2 Aligned Row */}
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <label className="h-10 px-3 rounded-xl border border-slate-200 dark:border-[#243043] bg-slate-50/70 dark:bg-[#090d14] flex items-center justify-between gap-2">
+                        <span className="text-[11.5px] font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                          {allocMode === 'lot' ? 'Order Lot 1' : 'Margin 1 %'}
+                        </span>
+                        <input
+                          type="number"
+                          step={allocMode === 'lot' ? stepLot : 1}
+                          min={allocMode === 'lot' ? minLot : 1}
+                          value={allocMode === 'lot' ? lot1 : sym.config.lot1MarginPct}
+                          onChange={e => {
+                            const val = parseFloat(e.target.value);
+                            if (!Number.isFinite(val) || val <= 0) return;
+                            if (allocMode === 'lot') {
+                              onUpdateSymbolConfig(sym.epic, { allocationMode: 'lot', lot1Size: snapLot(val) });
+                            } else {
+                              onUpdateSymbolConfig(sym.epic, { allocationMode: 'margin', lot1MarginPct: val });
+                            }
+                          }}
+                          className="w-16 text-right bg-transparent text-[13px] font-bold tabular-nums text-slate-900 dark:text-white focus:outline-none"
+                        />
+                      </label>
+
+                      <label className="h-10 px-3 rounded-xl border border-slate-200 dark:border-[#243043] bg-slate-50/70 dark:bg-[#090d14] flex items-center justify-between gap-2">
+                        <span className="text-[11.5px] font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                          {allocMode === 'lot' ? 'Order Lot 2' : 'Margin 2 %'}
+                        </span>
+                        <input
+                          type="number"
+                          step={allocMode === 'lot' ? stepLot : 1}
+                          min={allocMode === 'lot' ? minLot : 1}
+                          value={allocMode === 'lot' ? lot2 : sym.config.lot2MarginPct}
+                          onChange={e => {
+                            const val = parseFloat(e.target.value);
+                            if (!Number.isFinite(val) || val <= 0) return;
+                            if (allocMode === 'lot') {
+                              onUpdateSymbolConfig(sym.epic, { allocationMode: 'lot', lot2Size: snapLot(val) });
+                            } else {
+                              onUpdateSymbolConfig(sym.epic, { allocationMode: 'margin', lot2MarginPct: val });
+                            }
+                          }}
+                          className="w-16 text-right bg-transparent text-[13px] font-bold tabular-nums text-slate-900 dark:text-white focus:outline-none"
+                        />
+                      </label>
+                    </div>
+
+                    {/* Supertrend (AUTO) Row */}
+                    <div className="h-10 px-3 rounded-xl bg-slate-50 dark:bg-[#090d14] border border-slate-200/80 dark:border-[#1f2937] flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <span className="text-[12px] font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap">
+                          Supertrend (AUTO)
+                        </span>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={stEnabled}
+                          onClick={() => onUpdateSymbolConfig(sym.epic, { useSupertrend: !stEnabled })}
+                          className={`relative inline-flex h-5 w-9 shrink-0 rounded-full transition-colors cursor-pointer ${
+                            stEnabled ? 'bg-emerald-600' : 'bg-slate-300 dark:bg-slate-700'
+                          }`}
+                        >
+                          <span
+                            className={`inline-block h-4 w-4 mt-0.5 rounded-full bg-white shadow transition-transform ${
+                              stEnabled ? 'translate-x-[18px]' : 'translate-x-0.5'
+                            }`}
+                          />
+                        </button>
+                        <span
+                          className={`text-[11px] font-bold tracking-wide ${
+                            stBull ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
+                          }`}
+                        >
+                          {stBull ? 'BULLISH' : 'BEARISH'}
+                        </span>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => openSupertrendSettings(sym)}
+                        className="h-7 px-2 rounded-lg border border-slate-200 dark:border-[#243043] bg-white dark:bg-[#111722] text-[11px] font-semibold text-slate-600 dark:text-slate-300 inline-flex items-center gap-1 tabular-nums cursor-pointer"
+                      >
+                        <SlidersHorizontal className="w-3 h-3" />
+                        ({sym.config.stAtrLen ?? 1}, {sym.config.stFactor ?? 2.1})
+                      </button>
+                    </div>
+
+                    {/* Bottom Signal Summary + Deploy / Locked CTA */}
+                    <div className="flex items-center justify-between gap-2.5 pt-0.5">
+                      <div className="min-w-0 flex-1">
+                        <div
+                          className={`text-[11.5px] font-semibold flex items-center gap-1 truncate ${
+                            sym.trend === 1
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : 'text-rose-600 dark:text-rose-400'
+                          }`}
+                        >
+                          {sym.trend === 1 ? (
+                            <TrendingUp className="w-3.5 h-3.5 shrink-0" />
+                          ) : (
+                            <TrendingDown className="w-3.5 h-3.5 shrink-0" />
+                          )}
+                          <span className="truncate">
+                            {sym.trend === 1
+                              ? `${greenRun} green Renko · ${qualifiedBuy ? 'BUY qualified' : 'Watching'}`
+                              : `${redRun} red Renko · ${qualifiedSell ? 'SELL qualified' : 'Watching'}`}
+                          </span>
+                        </div>
+                        <div className="text-[10.5px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                          {isAuto
+                            ? 'AUTO: L1 LIMIT/MKT (5-brick TP, No SL) · L2 Mid'
+                            : 'MANUAL: L1 @ close & L2 @ mid · 5-brick TP'}
+                        </div>
+                      </div>
+
+                      {isAuto ? (
+                        <div className="h-9 px-3 rounded-xl bg-slate-100 dark:bg-[#131924] border border-slate-200 dark:border-[#243043] text-slate-500 dark:text-slate-400 text-[11.5px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0">
+                          <Lock className="w-3.5 h-3.5" />
+                          AUTO Active · Manual Locked
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={!qualifiedDir || deployingEpic === sym.epic || Boolean(sym.activeSide)}
+                          onClick={() => qualifiedDir && handleQuickDeploy(sym, qualifiedDir)}
+                          className={`h-9 px-3.5 rounded-xl text-[11.5px] font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                            qualifiedDir === 'SELL'
+                              ? 'bg-rose-600 hover:bg-rose-700 text-white'
+                              : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                          }`}
+                        >
+                          {deployingEpic === sym.epic
+                            ? 'Placing…'
+                            : sym.activeSide
+                            ? `${sym.activeSide} Active`
+                            : qualifiedDir
+                            ? `Deploy Qualified Signal (${qualifiedDir})`
+                            : 'Waiting Signal'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </>
+        )}
+
+        {/* ==================== POSITIONS TAB ==================== */}
+        {subTab === 'positions' && (
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-[15px] font-bold text-slate-900 dark:text-white">
+                Open Capital.com Positions ({filledPositions.total})
+              </h2>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {filterButtons.map(b => (
+                  <button
+                    key={b.id}
+                    type="button"
+                    onClick={() => setFilterCat(b.id)}
+                    className={`h-8 px-3 rounded-lg text-[11.5px] font-semibold transition-colors cursor-pointer ${
+                      filterCat === b.id
+                        ? 'bg-slate-950 dark:bg-emerald-600 text-white'
+                        : 'bg-slate-100 dark:bg-[#131924] text-slate-600 dark:text-slate-300 hover:bg-slate-200/80 dark:hover:bg-[#1b2433]'
+                    }`}
+                  >
+                    {b.label}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={triggerRefresh}
+                  className="h-8 px-3 rounded-lg bg-slate-100 dark:bg-[#131924] text-slate-600 dark:text-slate-300 text-[11.5px] font-semibold cursor-pointer"
+                >
+                  Refresh
+                </button>
+              </div>
+            </div>
+
+            <div className="rounded-2xl bg-white dark:bg-[#0e131b] border border-slate-200/90 dark:border-[#1f2937] divide-y divide-slate-100 dark:divide-[#1c2432] overflow-hidden">
+              {[
+                ...filledPositions.internal
+                  .filter(p => matchesCategory(p.origin, p.executionCategory, false))
+                  .filter(p => !query || p.epic.toLowerCase().includes(query))
+                  .map(p => ({
+                    id: p.id,
+                    epic: p.epic,
+                    displayName: symbols[p.epic] ? displayShortName(symbols[p.epic]).primary : p.epic,
+                    direction: p.direction,
+                    tag: p.executionCategory || p.origin || 'MANUAL',
+                    size: p.size,
+                    entry: p.entryPrice,
+                    now: symbols[p.epic]?.cmp || p.currentPrice,
+                    tp: p.tp,
+                    openTime: p.openTime,
+                    pnl: p.unrealizedPnl || 0,
+                    tick: symbols[p.epic]?.tick || 0.01,
+                  })),
+                ...filledPositions.external
+                  .filter(e => matchesCategory(e.origin, e.executionCategory, true))
+                  .filter(e => !query || e.brokerEpic.toLowerCase().includes(query) || e.instrumentName.toLowerCase().includes(query))
+                  .map(e => ({
+                    id: e.id,
+                    epic: e.brokerEpic,
+                    displayName: e.instrumentName || e.brokerEpic,
+                    direction: e.direction,
+                    tag: 'CHART / EXTERNAL',
+                    size: e.size,
+                    entry: e.entryPrice,
+                    now: e.currentPrice,
+                    tp: e.tp,
+                    openTime: e.openTime,
+                    pnl: e.unrealizedPnl || 0,
+                    tick: 0.01,
+                  })),
+              ].map(row => {
+                const pnlPos = row.pnl >= 0;
+                return (
+                  <div
+                    key={row.id}
+                    className="p-4 flex items-center justify-between gap-3 hover:bg-slate-50/70 dark:hover:bg-[#121824] transition-colors"
+                  >
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex items-center flex-wrap gap-1.5 text-[13.5px]">
+                        <span className="font-bold text-slate-950 dark:text-white">{row.displayName}</span>
+                        <span
+                          className={`text-[11.5px] font-bold ${
+                            row.direction === 'BUY'
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : 'text-rose-600 dark:text-rose-400'
+                          }`}
+                        >
+                          {row.direction}
+                        </span>
+                        <span className="text-slate-300 dark:text-slate-600">·</span>
+                        <span className="text-[11.5px] font-semibold text-slate-600 dark:text-slate-300">
+                          {row.tag}
+                        </span>
+                        <span className="text-slate-300 dark:text-slate-600">·</span>
+                        <span className="text-[12px] text-slate-500 dark:text-slate-400 tabular-nums">
+                          Size {row.size}
+                        </span>
+                      </div>
+                      <div className="text-[11.5px] text-slate-500 dark:text-slate-400 tabular-nums flex flex-wrap gap-x-2.5 gap-y-0.5">
+                        <span>Entry: {fmtPrice(row.entry, row.tick)}</span>
+                        <span>Now: {fmtPrice(row.now, row.tick)}</span>
+                        {row.tp ? <span>TP: {fmtPrice(row.tp, row.tick)}</span> : null}
+                        <span>{formatDubaiDateTime(row.openTime)}</span>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-3 shrink-0">
+                      <div
+                        className={`text-[14px] font-bold tabular-nums whitespace-nowrap ${
+                          pnlPos ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
+                        }`}
+                      >
+                        {pnlPos ? '+' : '-'}
+                        {Math.abs(row.pnl).toFixed(2)} USD
+                      </div>
+                      <button
+                        type="button"
+                        disabled={closingId === row.id}
+                        onClick={() => handleCloseDeal(row.id)}
+                        className="h-9 px-3.5 rounded-xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 dark:hover:bg-rose-950/70 border border-rose-200 dark:border-rose-500/35 text-rose-600 dark:text-rose-300 text-xs font-bold transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        {closingId === row.id ? 'Closing…' : 'Close'}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+
+              {filledPositions.total === 0 && (
+                <div className="p-10 text-center text-xs text-slate-500 dark:text-slate-400">
+                  No open Capital.com positions right now.
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* ==================== ORDERS TAB ==================== */}
+        {subTab === 'orders' && (
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-[15px] font-bold text-slate-900 dark:text-white">
+                Working LIMIT Orders ({workingOrders.total})
+              </h2>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {filterButtons.map(b => (
+                  <button
+                    key={b.id}
+                    type="button"
+                    onClick={() => setFilterCat(b.id)}
+                    className={`h-8 px-3 rounded-lg text-[11.5px] font-semibold transition-colors cursor-pointer ${
+                      filterCat === b.id
+                        ? 'bg-slate-950 dark:bg-emerald-600 text-white'
+                        : 'bg-slate-100 dark:bg-[#131924] text-slate-600 dark:text-slate-300 hover:bg-slate-200/80 dark:hover:bg-[#1b2433]'
+                    }`}
+                  >
+                    {b.label}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={triggerRefresh}
+                  className="h-8 px-3 rounded-lg bg-slate-100 dark:bg-[#131924] text-slate-600 dark:text-slate-300 text-[11.5px] font-semibold cursor-pointer"
+                >
+                  Refresh
+                </button>
+              </div>
+            </div>
+
+            <div className="rounded-2xl bg-white dark:bg-[#0e131b] border border-slate-200/90 dark:border-[#1f2937] divide-y divide-slate-100 dark:divide-[#1c2432] overflow-hidden">
+              {[
+                ...workingOrders.internal
+                  .filter(o => matchesCategory(o.origin, o.executionCategory, false))
+                  .filter(o => !query || o.epic.toLowerCase().includes(query))
+                  .map(o => ({
+                    id: o.id,
+                    displayName: symbols[o.epic] ? displayShortName(symbols[o.epic]).primary : o.epic,
+                    direction: o.direction,
+                    tag: o.executionCategory || o.origin || 'AUTO',
+                    level: o.entryPrice,
+                    size: o.size,
+                    tp: o.tp,
+                    openTime: o.openTime,
+                    tick: symbols[o.epic]?.tick || 0.01,
+                  })),
+                ...workingOrders.external
+                  .filter(e => matchesCategory(e.origin, e.executionCategory, true))
+                  .filter(e => !query || e.brokerEpic.toLowerCase().includes(query))
+                  .map(e => ({
+                    id: e.id,
+                    displayName: e.instrumentName || e.brokerEpic,
+                    direction: e.direction,
+                    tag: 'CHART / EXTERNAL',
+                    level: e.entryPrice,
+                    size: e.size,
+                    tp: e.tp,
+                    openTime: e.openTime,
+                    tick: 0.01,
+                  })),
+              ].map(row => (
+                <div
+                  key={row.id}
+                  className="p-4 flex items-center justify-between gap-3 hover:bg-slate-50/70 dark:hover:bg-[#121824] transition-colors"
+                >
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex items-center flex-wrap gap-1.5 text-[13.5px]">
+                      <span className="font-bold text-slate-950 dark:text-white">{row.displayName}</span>
+                      <span
+                        className={`text-[11.5px] font-bold ${
+                          row.direction === 'BUY'
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-rose-600 dark:text-rose-400'
+                        }`}
+                      >
+                        {row.direction} LIMIT
+                      </span>
+                      <span className="text-slate-300 dark:text-slate-600">·</span>
+                      <span className="text-[11.5px] font-semibold text-slate-600 dark:text-slate-300">
+                        {row.tag}
+                      </span>
+                    </div>
+                    <div className="text-[11.5px] text-slate-500 dark:text-slate-400 tabular-nums flex flex-wrap gap-x-2.5 gap-y-0.5">
+                      <span>Level: {fmtPrice(row.level, row.tick)}</span>
+                      <span>Size: {row.size}</span>
+                      {row.tp ? <span>TP: {fmtPrice(row.tp, row.tick)}</span> : null}
+                      <span>{formatDubaiDateTime(row.openTime)}</span>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={closingId === row.id}
+                    onClick={() => handleCloseDeal(row.id)}
+                    className="h-9 px-3.5 rounded-xl bg-white hover:bg-slate-50 dark:bg-[#121824] dark:hover:bg-[#1a2233] border border-slate-200 dark:border-[#2a364b] text-slate-800 dark:text-slate-200 text-xs font-semibold shrink-0 cursor-pointer disabled:opacity-50"
+                  >
+                    {closingId === row.id ? 'Cancelling…' : 'Cancel Order'}
+                  </button>
+                </div>
+              ))}
+
+              {workingOrders.total === 0 && (
+                <div className="p-10 text-center text-xs text-slate-500 dark:text-slate-400">
+                  No working LIMIT orders right now.
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* ==================== HISTORY TAB ==================== */}
+        {subTab === 'history' && (
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-[15px] font-bold text-slate-900 dark:text-white">
+                Trade Execution History ({historyRows.length})
+              </h2>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {filterButtons.map(b => (
+                  <button
+                    key={b.id}
+                    type="button"
+                    onClick={() => setFilterCat(b.id)}
+                    className={`h-8 px-3 rounded-lg text-[11.5px] font-semibold transition-colors cursor-pointer ${
+                      filterCat === b.id
+                        ? 'bg-slate-950 dark:bg-emerald-600 text-white'
+                        : 'bg-slate-100 dark:bg-[#131924] text-slate-600 dark:text-slate-300 hover:bg-slate-200/80 dark:hover:bg-[#1b2433]'
+                    }`}
+                  >
+                    {b.label}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={triggerRefresh}
+                  className="h-8 px-3 rounded-lg bg-slate-100 dark:bg-[#131924] text-slate-600 dark:text-slate-300 text-[11.5px] font-semibold cursor-pointer"
+                >
+                  Refresh
+                </button>
+              </div>
+            </div>
+
+            <div className="rounded-2xl bg-white dark:bg-[#0e131b] border border-slate-200/90 dark:border-[#1f2937] divide-y divide-slate-100 dark:divide-[#1c2432] overflow-hidden">
+              {historyRows.map(item => {
+                const upper = item.message.toUpperCase();
+                const isBuy = upper.includes('BUY');
+                const isSell = upper.includes('SELL');
+                const statusWord =
+                  upper.includes('CLOSED') || upper.includes('CANCEL')
+                    ? 'CLOSED'
+                    : upper.includes('WORKING') || upper.includes('LEG2') || upper.includes('LIMIT')
+                    ? 'WORKING'
+                    : upper.includes('FILLED') || upper.includes('MARKET') || upper.includes('OPEN')
+                    ? 'OPEN'
+                    : item.level;
+                const symMeta = symbols[item.epic];
+                const title = symMeta ? displayShortName(symMeta).primary : item.epic;
+                const modeLabel = upper.includes('AUTO')
+                  ? 'AUTO'
+                  : upper.includes('MANUAL')
+                  ? 'MANUAL'
+                  : item.account;
+
+                return (
+                  <div
+                    key={item.id}
+                    className="p-4 flex items-start justify-between gap-3 hover:bg-slate-50/70 dark:hover:bg-[#121824] transition-colors"
+                  >
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex items-center flex-wrap gap-1.5 text-[13.5px]">
+                        <span className="font-bold text-slate-950 dark:text-white">{title}</span>
+                        {(isBuy || isSell) && (
+                          <span
+                            className={`text-[11.5px] font-bold ${
+                              isBuy ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
+                            }`}
+                          >
+                            {isBuy ? 'BUY' : 'SELL'}
+                          </span>
+                        )}
+                        <span className="text-slate-300 dark:text-slate-600">·</span>
+                        <span className="text-[11.5px] font-semibold text-slate-700 dark:text-slate-300">
+                          {modeLabel}
+                        </span>
+                        {item.lifecycleState && (
+                          <>
+                            <span className="text-slate-300 dark:text-slate-600">·</span>
+                            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                              {item.lifecycleState}
+                            </span>
+                          </>
+                        )}
+                      </div>
+                      <div className="text-[11.5px] text-slate-500 dark:text-slate-400 tabular-nums">
+                        {item.timestamp}
+                      </div>
+                      <div className="text-[12px] text-slate-600 dark:text-slate-300 leading-snug break-words">
+                        {item.message}
+                      </div>
+                    </div>
+
+                    <span className="text-[11px] font-bold tracking-wide text-slate-700 dark:text-slate-200 uppercase shrink-0 pt-0.5">
+                      {statusWord}
+                    </span>
+                  </div>
+                );
+              })}
+
+              {historyRows.length === 0 && (
+                <div className="p-10 text-center text-xs text-slate-500 dark:text-slate-400">
+                  No trade execution events recorded yet.
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Supertrend Settings Modal */}
+      {stModalEpic && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-xs rounded-2xl bg-white dark:bg-[#0e131b] border border-slate-200 dark:border-[#1f2937] p-5 space-y-4 shadow-xl">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                Supertrend Settings ({stModalEpic})
+              </h3>
+              <button
+                type="button"
+                onClick={() => setStModalEpic(null)}
+                className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs text-slate-500 dark:text-slate-400 mb-1">ATR Length</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={50}
+                  value={stLenDraft}
+                  onChange={e => setStLenDraft(e.target.value)}
+                  className="w-full h-10 px-3 rounded-xl bg-slate-50 dark:bg-[#090d14] border border-slate-200 dark:border-[#243043] text-sm font-bold tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-500 dark:text-slate-400 mb-1">Factor</label>
+                <input
+                  type="number"
+                  step={0.1}
+                  min={0.2}
+                  max={10}
+                  value={stFactorDraft}
+                  onChange={e => setStFactorDraft(e.target.value)}
+                  className="w-full h-10 px-3 rounded-xl bg-slate-50 dark:bg-[#090d14] border border-slate-200 dark:border-[#243043] text-sm font-bold tabular-nums"
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setStModalEpic(null)}
+                className="h-9 px-3.5 rounded-xl bg-slate-100 dark:bg-[#141b26] text-xs font-semibold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={saveSupertrendSettings}
+                className="h-9 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+              >
+                Save
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
