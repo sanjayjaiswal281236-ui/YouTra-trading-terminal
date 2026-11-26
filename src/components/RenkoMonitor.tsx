@@ -285,7 +285,19 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
     value: string;
   } | null>(null);
 
-  // Per-instrument Zoom, Horizontal Pan, Vertical Price Pan & explicit Follow Latest state (NO auto-sliding by default)
+  // Dynamic connected broker label for all user-facing chart messages
+  const hasExnConnected = portfolios.some(p => p.brokerType === 'EXNESS' && p.connected);
+  const hasCapConnected = portfolios.some(p => p.brokerType !== 'EXNESS' && p.connected);
+  const activeBrokerLabel =
+    hasExnConnected && !hasCapConnected
+      ? 'Exness LIVE'
+      : hasCapConnected && !hasExnConnected
+      ? 'Capital.com LIVE'
+      : hasExnConnected && hasCapConnected
+      ? 'Broker LIVE'
+      : 'Broker';
+
+  // Per-instrument Zoom, Horizontal Pan, Vertical Price Pan & Follow Latest state (ON by default for all charts)
   const DEFAULT_VISIBLE_BRICKS = 50;
   const [viewportByEpic, setViewportByEpic] = useState<Record<string, ChartViewportState>>({});
   const getDefaultViewportForEpic = (epic: SymbolEpic): ChartViewportState => {
@@ -293,7 +305,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
     return {
       visibleBrickCount: Math.min(DEFAULT_VISIBLE_BRICKS, Math.max(10, epicTotal || DEFAULT_VISIBLE_BRICKS)),
       panOffsetFromRight: 0,
-      followLatest: false,
+      followLatest: true,
       pricePanOffset: 0,
       priceScaleFactor: 1.0,
     };
@@ -722,7 +734,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
           nextMap[epic] = {
             visibleBrickCount: Math.min(DEFAULT_VISIBLE_BRICKS, Math.max(10, total || DEFAULT_VISIBLE_BRICKS)),
             panOffsetFromRight: 0,
-            followLatest: false,
+            followLatest: true,
             pricePanOffset: 0,
             priceScaleFactor: 1.0,
           };
@@ -1207,7 +1219,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
     });
     setChartToast({
       ok: true,
-      message: `MODIFICATION PENDING (${changeSummary}) — Confirm Live Modification to send to Capital.com or Revert`,
+      message: `MODIFICATION PENDING (${changeSummary}) — Confirm Live Modification to send to ${activeBrokerLabel} or Revert`,
     });
   };
 
@@ -2110,13 +2122,13 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
         if (l1Confirmed || l2Confirmed) {
           setChartToast({
             ok: true,
-            message: `BROKER CONFIRMED: ${sym.epic} 2-Leg ${dir} placed on Capital.com [ID: ${first?.lot1?.dealId || 'OK'}]`,
+            message: `BROKER CONFIRMED: ${sym.epic} 2-Leg ${dir} placed on ${activeBrokerLabel} [ID: ${first?.lot1?.dealId || 'OK'}]`,
           });
           if (onExecutionConfirmed) {
             onExecutionConfirmed(sym.epic, confirms);
           }
         } else {
-          const rejMsg = first?.lot1?.reason || `2-Leg ${dir} rejected by Capital.com / risk validator`;
+          const rejMsg = first?.lot1?.reason || `2-Leg ${dir} rejected by ${activeBrokerLabel} / risk validator`;
           setChartToast({ ok: false, message: rejMsg });
           setManualOrderFeedback({ ok: false, message: rejMsg });
         }
@@ -2189,11 +2201,12 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
     }
   };
 
-  // Direct Market/Limit Order execution on Capital.com from chart trading controls (no confirmation popup, no predefined SL/TP)
+  // Direct Market/Limit Order execution on active broker from chart trading controls (no confirmation popup, no predefined SL/TP)
   const submitChartLimitOrderDirect = async (
     directionOverride?: 'BUY' | 'SELL',
     limitPriceOverride?: number,
-    orderTypeOverride?: 'MARKET' | 'LIMIT'
+    orderTypeOverride?: 'MARKET' | 'LIMIT',
+    qtyOverride?: number
   ) => {
     if (submittingManualOrder) return;
     const dir = directionOverride || manualOrderDir;
@@ -2201,7 +2214,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
     setManualOrderDir(dir);
     setManualOrderType(effOrderType);
 
-    const qty = parseFloat(manualQuantity);
+    const qty = qtyOverride && qtyOverride > 0 ? qtyOverride : parseFloat(manualQuantity);
     if (!qty || qty <= 0) {
       setManualOrderFeedback({ ok: false, message: 'Enter a valid quantity > 0' });
       setChartToast({ ok: false, message: 'Enter a valid quantity > 0' });
@@ -2298,7 +2311,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
         setManualTakeProfit('');
         setManualOrderFeedback({
           ok: true,
-          message: `LIVE ${dir} ${effOrderType} (${qty} Lots @ $${fmtPrice(execPrice, activeSymbol.tick)}) placed on Capital.com [ID: ${createdId}]`,
+          message: `LIVE ${dir} ${effOrderType} (${qty} Lots @ $${fmtPrice(execPrice, activeSymbol.tick)}) placed on ${activeBrokerLabel} [ID: ${createdId}]`,
         });
         setChartToast({
           ok: true,
@@ -2417,6 +2430,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
       ...cur,
       visibleBrickCount: Math.min(DEFAULT_VISIBLE_BRICKS, Math.max(10, totalBricksCount || DEFAULT_VISIBLE_BRICKS)),
       panOffsetFromRight: 0,
+      followLatest: true,
       pricePanOffset: 0,
       priceScaleFactor: 1.0,
     }));
@@ -2428,6 +2442,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
       ...cur,
       visibleBrickCount: Math.max(10, totalBricksCount),
       panOffsetFromRight: 0,
+      followLatest: true,
       pricePanOffset: 0,
       priceScaleFactor: 1.0,
     }));
@@ -2446,17 +2461,25 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
 
   const panStep = Math.max(3, Math.round(clampedVisible * 0.15));
   const handlePanLeft = () => {
-    updateActiveViewport(cur => ({
-      ...cur,
-      panOffsetFromRight: Math.min(maxPan, cur.panOffsetFromRight + panStep),
-    }));
+    updateActiveViewport(cur => {
+      const nextPan = Math.min(maxPan, cur.panOffsetFromRight + panStep);
+      return {
+        ...cur,
+        panOffsetFromRight: nextPan,
+        followLatest: nextPan === 0 ? cur.followLatest : false,
+      };
+    });
   };
 
   const handlePanRight = () => {
-    updateActiveViewport(cur => ({
-      ...cur,
-      panOffsetFromRight: Math.max(0, cur.panOffsetFromRight - panStep),
-    }));
+    updateActiveViewport(cur => {
+      const nextPan = Math.max(0, cur.panOffsetFromRight - panStep);
+      return {
+        ...cur,
+        panOffsetFromRight: nextPan,
+        followLatest: nextPan === 0 ? true : cur.followLatest,
+      };
+    });
   };
 
   const openContextMenuAtCoord = (clientX: number, clientY: number) => {
@@ -2667,6 +2690,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
         updateActiveViewport(cur => ({
           ...cur,
           panOffsetFromRight: nextPan,
+          followLatest: nextPan > 0 ? false : cur.followLatest,
           pricePanOffset: nextPricePan,
         }));
       }
@@ -2888,7 +2912,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
     // Validate client-side rules matching backend rules
     let validationError: string | null = null;
     if (!marginAvailable) {
-      validationError = `Authoritative Capital.com margin specification unavailable for ${activeSymbol.epic} — order blocked.`;
+      validationError = `Authoritative ${activeBrokerLabel} margin specification unavailable for ${activeSymbol.epic} — order blocked.`;
     } else if (!qty || qty <= 0) {
       validationError = `Enter a valid quantity between ${minLot} and ${maxLot}`;
     } else if (qty < minLot - 1e-7) {
@@ -3032,7 +3056,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
             <button
               type="button"
               onClick={() => setShowAddInstrumentModal(true)}
-              title="Search and add Capital.com instruments (e.g. US30, SILVER, EURUSD)"
+              title={`Search and add ${activeBrokerLabel} instruments (e.g. XAUUSD, BTCUSD, EURUSD)`}
               className="h-7 px-2 rounded-md font-mono text-[11px] font-bold transition flex items-center gap-1 shrink-0 border border-dashed border-gray-300 dark:border-slate-700 bg-white dark:bg-[#0b0d11] text-emerald-700 dark:text-emerald-400 hover:text-emerald-800 dark:hover:text-emerald-300 hover:border-emerald-500 hover:bg-emerald-50 dark:hover:bg-emerald-500/10 whitespace-nowrap"
             >
               <Plus className="w-3 h-3" />
@@ -3040,8 +3064,44 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
             </button>
           </div>
 
-          {/* Right: Indicators, Go to Latest, Scripts, Panel Toggle & Fullscreen */}
+          {/* Right: Direct SELL/BUY Market Order Controls, Indicators, Go to Latest, Scripts, Panel Toggle & Fullscreen */}
           <div className="flex flex-wrap items-center gap-1 ml-auto">
+            {/* Always-Visible Direct SELL MARKET / BUY MARKET Buttons on Chart */}
+            {(() => {
+              const quickQty =
+                activeSymbol.config.lot1Size > 0
+                  ? activeSymbol.config.lot1Size
+                  : activeSymbol.brokerSpecs?.minDealSize || activeSymbol.minDealSize || 0.01;
+              return (
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    disabled={submittingManualOrder || emergencyStop}
+                    onClick={() => void submitChartLimitOrderDirect('SELL', undefined, 'MARKET', quickQty)}
+                    title={`Instant SELL MARKET ${quickQty} Lots @ $${fmtPrice(activeSymbol.bid || activeSymbol.cmp, activeSymbol.tick)} on ${activeBrokerLabel}`}
+                    className="h-7 px-2 rounded-md font-mono text-[10.5px] font-extrabold flex items-center gap-1 bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white shadow-xs transition whitespace-nowrap shrink-0 cursor-pointer tabular-nums"
+                  >
+                    <span>SELL MKT</span>
+                    <span className="opacity-90 hidden sm:inline">
+                      {fmtPrice(activeSymbol.bid || activeSymbol.cmp, activeSymbol.tick)}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={submittingManualOrder || emergencyStop}
+                    onClick={() => void submitChartLimitOrderDirect('BUY', undefined, 'MARKET', quickQty)}
+                    title={`Instant BUY MARKET ${quickQty} Lots @ $${fmtPrice(activeSymbol.ask || activeSymbol.cmp, activeSymbol.tick)} on ${activeBrokerLabel}`}
+                    className="h-7 px-2 rounded-md font-mono text-[10.5px] font-extrabold flex items-center gap-1 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white shadow-xs transition whitespace-nowrap shrink-0 cursor-pointer tabular-nums"
+                  >
+                    <span>BUY MKT</span>
+                    <span className="opacity-90 hidden sm:inline">
+                      {fmtPrice(activeSymbol.ask || activeSymbol.cmp, activeSymbol.tick)}
+                    </span>
+                  </button>
+                </div>
+              );
+            })()}
+
             <button
               type="button"
               onClick={() => setShowIndicatorsMenu(prev => !prev)}
@@ -3058,8 +3118,8 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
 
             <button
               type="button"
-              onClick={() => updateActiveViewport(cur => ({ ...cur, panOffsetFromRight: 0 }))}
-              title="Recenter Chart to Latest Confirmed Brick"
+              onClick={() => updateActiveViewport(cur => ({ ...cur, panOffsetFromRight: 0, followLatest: true }))}
+              title="Recenter Chart to Latest Confirmed Brick & Follow Latest"
               className={`h-7 px-2 rounded-md font-mono text-[10px] font-extrabold flex items-center gap-1 border transition whitespace-nowrap shrink-0 ${
                 activePan > 0
                   ? 'bg-amber-50 hover:bg-amber-100 dark:bg-amber-500/20 dark:hover:bg-amber-500/30 text-amber-800 dark:text-amber-300 border-amber-300 dark:border-amber-400/70'
@@ -3271,7 +3331,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                 </div>
                 <div className="text-[11px]">
                   {symPositions.find(p => p.protectionAlert)?.protectionAlert ||
-                    'A pending order filled but contingent Stop-Loss / Take-Profit could not be verified on Capital.com.'}
+                    `A pending order filled but contingent Stop-Loss / Take-Profit could not be verified on ${activeBrokerLabel}.`}
                 </div>
               </div>
             </div>
@@ -3796,7 +3856,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                       }`}
                     >
                       {modifyingDealKey
-                        ? 'MODIFICATION PENDING: Syncing level with Capital.com...'
+                        ? `MODIFICATION PENDING: Syncing level with ${activeBrokerLabel}...`
                         : chartToast?.message}
                     </div>
                   </div>
@@ -4725,7 +4785,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
               onToggleFollowLatest={handleToggleFollowLatest}
               onPanOlder={handlePanLeft}
               onPanNewer={handlePanRight}
-              onJumpToLatest={() => updateActiveViewport(cur => ({ ...cur, panOffsetFromRight: 0 }))}
+              onJumpToLatest={() => updateActiveViewport(cur => ({ ...cur, panOffsetFromRight: 0, followLatest: true }))}
             />
 
             {/* COMPACT MOBILE / IPAD QUICK STATUS BAR (< lg) — Keeps Chart 100% Width While Exposing Key Strategy Levels & Drawer Trigger */}
@@ -5147,6 +5207,36 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                             </strong>
                           </div>
                         </div>
+
+                        {/* Direct Chart Market Execution Row (SELL MARKET / BUY MARKET using active Lot 1 size) */}
+                        <div className="grid grid-cols-2 gap-2 pt-0.5">
+                          <button
+                            type="button"
+                            disabled={submittingManualOrder || emergencyStop}
+                            onClick={() => void submitChartLimitOrderDirect('SELL', undefined, 'MARKET', currentLot1)}
+                            className="py-2 px-2 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white transition shadow-xs cursor-pointer flex flex-col items-center justify-center leading-tight"
+                          >
+                            <span className="text-[11px] font-extrabold tracking-wide">
+                              {submittingManualOrder && manualOrderDir === 'SELL' ? 'PLACING...' : `SELL MARKET (${currentLot1})`}
+                            </span>
+                            <span className="text-[10px] opacity-90 tabular-nums mt-0.5">
+                              Bid ${fmtPrice(activeSymbol.bid || activeSymbol.cmp, activeSymbol.tick)}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={submittingManualOrder || emergencyStop}
+                            onClick={() => void submitChartLimitOrderDirect('BUY', undefined, 'MARKET', currentLot1)}
+                            className="py-2 px-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white transition shadow-xs cursor-pointer flex flex-col items-center justify-center leading-tight"
+                          >
+                            <span className="text-[11px] font-extrabold tracking-wide">
+                              {submittingManualOrder && manualOrderDir === 'BUY' ? 'PLACING...' : `BUY MARKET (${currentLot1})`}
+                            </span>
+                            <span className="text-[10px] opacity-90 tabular-nums mt-0.5">
+                              Ask ${fmtPrice(activeSymbol.ask || activeSymbol.cmp, activeSymbol.tick)}
+                            </span>
+                          </button>
+                        </div>
                       </div>
                     );
                   })()}
@@ -5551,7 +5641,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
               </p>
               {activeSymbol.brokerSpecs && activeSymbol.brokerSpecs.marginFactorPct > 0 && (
                 <div className="p-2.5 rounded-lg bg-gray-50 dark:bg-[#12161f] border border-gray-200 dark:border-[#1f242d] text-[11px] tabular-nums">
-                  Capital.com Margin Requirement:{' '}
+                  {activeBrokerLabel} Margin Requirement:{' '}
                   <strong className="text-gray-900 dark:text-white">
                     {activeSymbol.brokerSpecs.marginFactorPct}% ({activeSymbol.brokerSpecs.effectiveLeverage}x)
                   </strong>{' '}
@@ -5591,6 +5681,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
         onClose={() => setShowAddInstrumentModal(false)}
         symbols={symbols}
         positions={positions}
+        portfolios={portfolios}
         onSelectEpic={onSelectEpic}
         onInstrumentAdded={newEpic => {
           onRefresh();

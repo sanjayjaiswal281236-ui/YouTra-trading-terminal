@@ -11,6 +11,7 @@ import {
   Loader2,
   AlertCircle,
   Building2,
+  ChevronDown,
 } from 'lucide-react';
 import { PortfolioAccount, SymbolMarket, SymbolEpic } from '../types/trading';
 import { useTheme, NavTabId } from '../context/ThemeContext';
@@ -33,6 +34,8 @@ interface BrokerSearchMarket {
   isCore: boolean;
 }
 
+type BrokerSearchFilter = 'EXNESS' | 'CAPITAL_COM' | 'ALL';
+
 interface YouTraProHeaderProps {
   portfolios: PortfolioAccount[];
   symbols: SymbolMarket[];
@@ -44,6 +47,7 @@ interface YouTraProHeaderProps {
   onOpenChartForEpic: (epic: SymbolEpic) => void;
   onOpenWatchlistForEpic: (epic: SymbolEpic) => void;
   onOpenBrokerTab: () => void;
+  onSwitchExecutionMode?: (epic: SymbolEpic, targetAuto: boolean) => Promise<void>;
 }
 
 export const YouTraProHeader: React.FC<YouTraProHeaderProps> = ({
@@ -56,6 +60,7 @@ export const YouTraProHeader: React.FC<YouTraProHeaderProps> = ({
   onOpenChartForEpic,
   onOpenWatchlistForEpic,
   onOpenBrokerTab,
+  onSwitchExecutionMode,
 }) => {
   const { theme, toggleTheme, isLight } = useTheme();
 
@@ -72,16 +77,68 @@ export const YouTraProHeader: React.FC<YouTraProHeaderProps> = ({
       ? 'Capital.com LIVE'
       : 'Connected Broker';
 
+  const [selectedBroker, setSelectedBroker] = useState<BrokerSearchFilter>(() => {
+    try {
+      const saved = window.localStorage.getItem('youtra_search_broker') as BrokerSearchFilter | null;
+      if (saved === 'EXNESS' || saved === 'CAPITAL_COM' || saved === 'ALL') return saved;
+    } catch {
+      // Ignore storage access errors
+    }
+    return 'ALL';
+  });
+  const userPickedBrokerRef = useRef<boolean>(false);
+
+  // Auto-select connected broker on initial portfolio load unless user explicitly changed it
+  useEffect(() => {
+    if (userPickedBrokerRef.current) return;
+    if (hasExnConnected && !hasCapConnected && selectedBroker !== 'EXNESS') {
+      setSelectedBroker('EXNESS');
+    } else if (hasCapConnected && !hasExnConnected && selectedBroker !== 'CAPITAL_COM') {
+      setSelectedBroker('CAPITAL_COM');
+    }
+  }, [hasExnConnected, hasCapConnected, selectedBroker]);
+
+  const handleSelectBroker = (next: BrokerSearchFilter) => {
+    userPickedBrokerRef.current = true;
+    setSelectedBroker(next);
+    setActionNotice(null);
+    try {
+      window.localStorage.setItem('youtra_search_broker', next);
+    } catch {
+      // Ignore storage errors
+    }
+  };
+
+  const activeSearchBrokerLabel =
+    selectedBroker === 'EXNESS'
+      ? 'Exness LIVE'
+      : selectedBroker === 'CAPITAL_COM'
+      ? 'Capital.com LIVE'
+      : connectedBrokerLabel;
+  const selectedBrokerConnected =
+    selectedBroker === 'EXNESS'
+      ? hasExnConnected
+      : selectedBroker === 'CAPITAL_COM'
+      ? hasCapConnected
+      : hasExnConnected || hasCapConnected;
+
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [searching, setSearching] = useState(false);
   const [brokerMarkets, setBrokerMarkets] = useState<BrokerSearchMarket[]>([]);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [brokerDisconnected, setBrokerDisconnected] = useState(false);
   const [addingKey, setAddingKey] = useState<string | null>(null);
+  const [switchingModeEpic, setSwitchingModeEpic] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<{ ok: boolean; text: string } | null>(null);
 
   const searchContainerRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+
+  const symbolsByEpic = useMemo(() => {
+    const map: Record<string, SymbolMarket> = {};
+    for (const s of symbols) map[s.epic] = s;
+    return map;
+  }, [symbols]);
 
   // Local matches already in Watchlist & Chart
   const localMatches = useMemo(() => {
@@ -117,7 +174,7 @@ export const YouTraProHeader: React.FC<YouTraProHeaderProps> = ({
     };
   }, [dropdownOpen]);
 
-  // Debounced search against connected Capital.com broker (/api/markets/search)
+  // Debounced search against selected connected broker (/api/markets/search?q=...&broker=...)
   useEffect(() => {
     const trimmed = searchQuery.trim();
     if (!dropdownOpen || trimmed.length < 1) {
@@ -135,7 +192,8 @@ export const YouTraProHeader: React.FC<YouTraProHeaderProps> = ({
 
     const timer = setTimeout(async () => {
       try {
-        const res = await apiFetch(`/api/markets/search?q=${encodeURIComponent(trimmed)}`, {
+        const brokerParam = selectedBroker === 'ALL' ? '' : `&broker=${encodeURIComponent(selectedBroker)}`;
+        const res = await apiFetch(`/api/markets/search?q=${encodeURIComponent(trimmed)}${brokerParam}`, {
           headers: { Accept: 'application/json' },
         });
         const data = await res.json().catch(() => ({}));
@@ -143,7 +201,7 @@ export const YouTraProHeader: React.FC<YouTraProHeaderProps> = ({
         if (!res.ok || !data.ok) {
           setBrokerMarkets([]);
           setBrokerDisconnected(Boolean(data.brokerDisconnected));
-          setSearchError(data.error || 'Could not search connected broker scripts.');
+          setSearchError(data.error || `Could not search ${activeSearchBrokerLabel} scripts.`);
           return;
         }
         setBrokerMarkets(Array.isArray(data.markets) ? data.markets : []);
@@ -152,7 +210,7 @@ export const YouTraProHeader: React.FC<YouTraProHeaderProps> = ({
       } catch {
         if (!cancelled) {
           setBrokerMarkets([]);
-          setSearchError('Network error searching connected broker.');
+          setSearchError(`Network error searching ${activeSearchBrokerLabel}.`);
         }
       } finally {
         if (!cancelled) setSearching(false);
@@ -163,7 +221,27 @@ export const YouTraProHeader: React.FC<YouTraProHeaderProps> = ({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [searchQuery, dropdownOpen]);
+  }, [searchQuery, dropdownOpen, selectedBroker, activeSearchBrokerLabel]);
+
+  const handleToggleModeInline = async (epic: SymbolEpic, targetAuto: boolean) => {
+    if (!onSwitchExecutionMode || switchingModeEpic) return;
+    setSwitchingModeEpic(epic);
+    setActionNotice(null);
+    try {
+      await onSwitchExecutionMode(epic, targetAuto);
+      setActionNotice({
+        ok: true,
+        text: `${epic} set to ${targetAuto ? 'AUTO' : 'MANUAL'} mode (saved).`,
+      });
+    } catch {
+      setActionNotice({
+        ok: false,
+        text: `Could not switch ${epic} to ${targetAuto ? 'AUTO' : 'MANUAL'} mode.`,
+      });
+    } finally {
+      setSwitchingModeEpic(null);
+    }
+  };
 
   const handleAddBrokerScript = async (market: BrokerSearchMarket, openInChart: boolean) => {
     const busyId = `${market.brokerEpic}:${openInChart ? 'chart' : 'watchlist'}`;
@@ -252,16 +330,41 @@ export const YouTraProHeader: React.FC<YouTraProHeaderProps> = ({
           </span>
         </button>
 
-        {/* Center: Connected Broker Script Search Input + Live Dropdown */}
-        <div ref={searchContainerRef} className="relative flex-1 max-w-[340px] min-w-[96px]">
+        {/* Center: Broker Selector + Connected Broker Script Search Input + Live Dropdown */}
+        <div ref={searchContainerRef} className="relative flex-1 max-w-[430px] min-w-[110px]">
           <div
-            className={`relative flex items-center h-9 rounded-full px-3 transition-colors ${
+            className={`relative flex items-center h-9 rounded-full pl-1.5 pr-2.5 transition-colors ${
               isLight
-                ? 'bg-slate-100/95 border border-slate-200/70 focus-within:border-emerald-500/70 focus-within:bg-white'
+                ? 'bg-slate-100/95 border border-slate-200/80 focus-within:border-emerald-500/70 focus-within:bg-white'
                 : 'bg-[#121824] border border-[#243043] focus-within:border-emerald-500/70'
             }`}
           >
-            <Search className="w-3.5 h-3.5 text-slate-400 shrink-0 mr-1.5" />
+            {/* Compact Broker Dropdown inside Search Control */}
+            <div className="relative flex items-center shrink-0">
+              <select
+                value={selectedBroker}
+                onChange={e => {
+                  handleSelectBroker(e.target.value as BrokerSearchFilter);
+                  setDropdownOpen(true);
+                }}
+                aria-label="Select broker for script search"
+                title="Select broker to search live scripts"
+                className={`appearance-none h-7 pl-2 pr-5 rounded-full text-[11px] font-bold tracking-tight cursor-pointer focus:outline-none transition-colors ${
+                  isLight
+                    ? 'bg-white border border-slate-200/90 text-slate-800 hover:border-slate-300'
+                    : 'bg-[#1a2333] border border-[#2d3a50] text-slate-100 hover:border-slate-500'
+                }`}
+              >
+                <option value="EXNESS">Exness</option>
+                <option value="CAPITAL_COM">Capital</option>
+                <option value="ALL">All</option>
+              </select>
+              <ChevronDown className="w-3 h-3 text-slate-400 pointer-events-none absolute right-1.5" />
+            </div>
+
+            <span className="h-4 w-px bg-slate-200 dark:bg-[#243043] mx-1.5 shrink-0" />
+
+            <Search className="w-3.5 h-3.5 text-slate-400 shrink-0 mr-1.5 hidden xs:block sm:block" />
             <input
               ref={inputRef}
               type="text"
@@ -275,9 +378,15 @@ export const YouTraProHeader: React.FC<YouTraProHeaderProps> = ({
                 setDropdownOpen(true);
                 setActionNotice(null);
               }}
-              placeholder="Search broker scripts..."
+              placeholder={
+                selectedBroker === 'EXNESS'
+                  ? 'Search Exness scripts...'
+                  : selectedBroker === 'CAPITAL_COM'
+                  ? 'Search Capital.com scripts...'
+                  : 'Search broker scripts...'
+              }
               aria-label="Search connected broker scripts to add to Watchlist or Chart"
-              className="w-full bg-transparent text-[13px] text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none"
+              className="w-full min-w-0 bg-transparent text-[13px] text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none"
             />
             {searching ? (
               <Loader2 className="w-3.5 h-3.5 text-emerald-500 animate-spin shrink-0 ml-1" />
@@ -302,7 +411,7 @@ export const YouTraProHeader: React.FC<YouTraProHeaderProps> = ({
           {/* Mobile-First Connected Broker Search Dropdown */}
           {dropdownOpen && (
             <div
-              className={`fixed inset-x-3 top-[calc(58px+env(safe-area-inset-top))] sm:absolute sm:inset-x-auto sm:left-1/2 sm:-translate-x-1/2 sm:top-[44px] sm:w-[460px] max-h-[72vh] overflow-y-auto rounded-2xl border shadow-2xl z-50 ${
+              className={`fixed inset-x-3 top-[calc(58px+env(safe-area-inset-top))] sm:absolute sm:inset-x-auto sm:left-1/2 sm:-translate-x-1/2 sm:top-[44px] sm:w-[490px] max-h-[74vh] overflow-y-auto rounded-2xl border shadow-2xl z-50 ${
                 isLight
                   ? 'bg-white border-slate-200/95 text-slate-900'
                   : 'bg-[#0e131b] border-[#243043] text-white'
@@ -310,10 +419,26 @@ export const YouTraProHeader: React.FC<YouTraProHeaderProps> = ({
             >
               {/* Header Bar inside Search Panel */}
               <div className="sticky top-0 z-10 px-3.5 py-2.5 flex items-center justify-between gap-2 border-b border-slate-100 dark:border-[#1c2432] bg-white/95 dark:bg-[#0e131b]/95 backdrop-blur-sm">
-                <div className="text-[11.5px] font-semibold text-slate-600 dark:text-slate-300">
-                  {searchQuery.trim()
-                    ? `Broker Scripts matching "${searchQuery.trim()}"`
-                    : `Search ${connectedBrokerLabel} scripts to add to Watchlist & Chart`}
+                <div className="flex items-center gap-2 min-w-0">
+                  <span
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
+                      selectedBrokerConnected
+                        ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/35'
+                        : 'bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-500/35'
+                    }`}
+                  >
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full ${
+                        selectedBrokerConnected ? 'bg-emerald-500' : 'bg-amber-500'
+                      }`}
+                    />
+                    {selectedBrokerConnected ? `${activeSearchBrokerLabel}` : `${activeSearchBrokerLabel} Offline`}
+                  </span>
+                  <span className="text-[11.5px] font-semibold text-slate-600 dark:text-slate-300 truncate">
+                    {searchQuery.trim()
+                      ? `Scripts matching "${searchQuery.trim()}"`
+                      : 'Add scripts to Watchlist & Chart'}
+                  </span>
                 </div>
                 <button
                   type="button"
@@ -324,6 +449,24 @@ export const YouTraProHeader: React.FC<YouTraProHeaderProps> = ({
                   <X className="w-3.5 h-3.5" />
                 </button>
               </div>
+
+              {/* Prompt to connect selected broker if not yet connected */}
+              {!selectedBrokerConnected && !searchQuery.trim() && (
+                <div className="mx-3 mt-2.5 rounded-xl bg-amber-50/80 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-500/30 px-3 py-2.5 text-[11.5px] text-amber-800 dark:text-amber-200 flex items-center justify-between gap-2">
+                  <span>Connect {activeSearchBrokerLabel} first to search its live scripts.</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDropdownOpen(false);
+                      onOpenBrokerTab();
+                    }}
+                    className="h-7 px-2.5 rounded-lg bg-slate-900 dark:bg-emerald-600 text-white text-[11px] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                  >
+                    <Building2 className="w-3 h-3" />
+                    Connect
+                  </button>
+                </div>
+              )}
 
               {/* Action Notice Banner */}
               {actionNotice && (
@@ -345,12 +488,12 @@ export const YouTraProHeader: React.FC<YouTraProHeaderProps> = ({
                 </div>
               )}
 
-              {/* Section 1: Connected Capital.com Live Search Results */}
+              {/* Section 1: Selected Broker Live Search Results */}
               {searchQuery.trim().length >= 1 && (
                 <div className="p-2.5 border-b border-slate-100 dark:border-[#1c2432]">
                   <div className="px-1.5 pb-1.5 flex items-center justify-between">
                     <span className="text-[10.5px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
-                      Connected Broker ({connectedBrokerLabel})
+                      Live Broker Catalog ({activeSearchBrokerLabel})
                     </span>
                     {searching && (
                       <span className="text-[10.5px] text-emerald-600 dark:text-emerald-400 font-medium">
@@ -383,7 +526,7 @@ export const YouTraProHeader: React.FC<YouTraProHeaderProps> = ({
 
                   {!searching && !searchError && brokerMarkets.length === 0 && (
                     <div className="px-2 py-3 text-xs text-slate-500 dark:text-slate-400">
-                      No Capital.com scripts found for &ldquo;{searchQuery.trim()}&rdquo;. Try tickers like AAPL, TSLA, SILVER, EURUSD, US30, SOL.
+                      No {activeSearchBrokerLabel} scripts found for &ldquo;{searchQuery.trim()}&rdquo;. Try tickers like XAUUSD, BTCUSD, EURUSD, US30, USOIL.
                     </div>
                   )}
 
@@ -394,10 +537,12 @@ export const YouTraProHeader: React.FC<YouTraProHeaderProps> = ({
                         const isAddingChart = addingKey === `${market.brokerEpic}:chart`;
                         const anyAdding = addingKey !== null;
                         const appEpic = (market.existingAppEpic || market.brokerEpic) as SymbolEpic;
+                        const existingSym = market.alreadyAdded ? symbolsByEpic[appEpic] : undefined;
+                        const isAuto = Boolean(existingSym?.config?.autoMode);
 
                         return (
                           <div
-                            key={market.brokerEpic}
+                            key={`${market.broker || 'BRK'}-${market.brokerEpic}`}
                             className="py-2.5 px-1.5 flex items-center justify-between gap-2.5"
                           >
                             <div className="min-w-0 flex-1">
@@ -405,6 +550,11 @@ export const YouTraProHeader: React.FC<YouTraProHeaderProps> = ({
                                 <span className="text-[13px] font-bold text-slate-900 dark:text-white">
                                   {market.brokerEpic}
                                 </span>
+                                {market.broker && (
+                                  <span className="text-[9.5px] font-bold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-[#1a2333] text-slate-600 dark:text-slate-300 border border-slate-200/80 dark:border-[#2a364a]">
+                                    {market.broker === 'EXNESS' ? 'EXNESS' : 'CAPITAL'}
+                                  </span>
+                                )}
                                 <span className="text-[10.5px] font-medium text-slate-400 dark:text-slate-500">
                                   {market.category} · {market.currency}
                                 </span>
@@ -434,13 +584,28 @@ export const YouTraProHeader: React.FC<YouTraProHeaderProps> = ({
 
                             {market.alreadyAdded ? (
                               <div className="flex items-center gap-1.5 shrink-0">
+                                {onSwitchExecutionMode && existingSym && (
+                                  <button
+                                    type="button"
+                                    disabled={switchingModeEpic === appEpic}
+                                    onClick={() => void handleToggleModeInline(appEpic, !isAuto)}
+                                    title={`Click to switch ${appEpic} to ${isAuto ? 'MANUAL' : 'AUTO'}`}
+                                    className={`h-8 px-2 rounded-lg text-[10.5px] font-bold border transition cursor-pointer disabled:opacity-60 ${
+                                      isAuto
+                                        ? 'bg-emerald-600 text-white border-emerald-600'
+                                        : 'bg-slate-100 dark:bg-[#161f2e] text-slate-700 dark:text-slate-200 border-slate-200 dark:border-[#2a364a]'
+                                    }`}
+                                  >
+                                    {switchingModeEpic === appEpic ? '...' : isAuto ? 'AUTO' : 'MANUAL'}
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   onClick={() => {
                                     onOpenWatchlistForEpic(appEpic);
                                     setDropdownOpen(false);
                                   }}
-                                  className="h-8 px-2.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/35 border border-emerald-200 dark:border-emerald-500/35 text-emerald-700 dark:text-emerald-300 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                                  className="h-8 px-2 rounded-lg bg-emerald-50 dark:bg-emerald-950/35 border border-emerald-200 dark:border-emerald-500/35 text-emerald-700 dark:text-emerald-300 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
                                 >
                                   <Check className="w-3 h-3" />
                                   Watchlist
@@ -504,56 +669,87 @@ export const YouTraProHeader: React.FC<YouTraProHeaderProps> = ({
 
                 {localMatches.length === 0 ? (
                   <div className="px-2 py-2 text-xs text-slate-500 dark:text-slate-400">
-                    Type any Capital.com symbol above (e.g. AAPL, TSLA, SILVER, EURUSD, US30) to search &amp; add it.
+                    Type any {activeSearchBrokerLabel} symbol above (e.g. XAUUSD, BTCUSD, EURUSD, US30) to search &amp; add it.
                   </div>
                 ) : (
                   <div className="divide-y divide-slate-100 dark:divide-[#1a2230]">
-                    {localMatches.map(sym => (
-                      <div
-                        key={sym.epic}
-                        className="py-2 px-1.5 flex items-center justify-between gap-2.5"
-                      >
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2">
-                            <span className="text-[13px] font-bold text-slate-900 dark:text-white">
-                              {sym.epic}
-                            </span>
-                            <span className="text-[11.5px] font-semibold tabular-nums text-slate-600 dark:text-slate-300">
-                              {sym.cmp > 0 ? sym.cmp.toFixed(sym.tick < 0.01 ? 4 : 2) : '--'}
-                            </span>
+                    {localMatches.map(sym => {
+                      const symAuto = Boolean(sym.config?.autoMode);
+                      return (
+                        <div
+                          key={sym.epic}
+                          className="py-2 px-1.5 flex items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span className="text-[13px] font-bold text-slate-900 dark:text-white">
+                                {sym.epic}
+                              </span>
+                              <span className="text-[11.5px] font-semibold tabular-nums text-slate-600 dark:text-slate-300">
+                                {sym.cmp > 0 ? sym.cmp.toFixed(sym.tick < 0.01 ? 4 : 2) : '--'}
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                              {sym.name}
+                            </div>
                           </div>
-                          <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                            {sym.name}
-                          </div>
-                        </div>
 
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onOpenWatchlistForEpic(sym.epic);
-                              setDropdownOpen(false);
-                            }}
-                            className="h-8 px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-[#161f2e] dark:hover:bg-[#1f2b3f] text-slate-700 dark:text-slate-200 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
-                          >
-                            <ListChecks className="w-3 h-3" />
-                            Watchlist
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onOpenChartForEpic(sym.epic);
-                              setDropdownOpen(false);
-                              onSearchChange('');
-                            }}
-                            className="h-8 px-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
-                          >
-                            <BarChart2 className="w-3 h-3" />
-                            Chart
-                          </button>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {onSwitchExecutionMode && (
+                              <div className="inline-flex p-0.5 rounded-lg bg-slate-100 dark:bg-[#090d14] border border-slate-200/80 dark:border-[#1f2937]">
+                                <button
+                                  type="button"
+                                  disabled={switchingModeEpic === sym.epic}
+                                  onClick={() => symAuto && void handleToggleModeInline(sym.epic, false)}
+                                  className={`px-2 h-7 rounded-md text-[10px] font-bold transition-colors cursor-pointer ${
+                                    !symAuto
+                                      ? 'bg-white dark:bg-[#1a2232] text-slate-900 dark:text-white shadow-2xs'
+                                      : 'text-slate-500 dark:text-slate-400'
+                                  }`}
+                                >
+                                  MANUAL
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={switchingModeEpic === sym.epic}
+                                  onClick={() => !symAuto && void handleToggleModeInline(sym.epic, true)}
+                                  className={`px-2 h-7 rounded-md text-[10px] font-bold transition-colors cursor-pointer ${
+                                    symAuto
+                                      ? 'bg-emerald-600 text-white shadow-2xs'
+                                      : 'text-slate-500 dark:text-slate-400'
+                                  }`}
+                                >
+                                  AUTO
+                                </button>
+                              </div>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onOpenWatchlistForEpic(sym.epic);
+                                setDropdownOpen(false);
+                              }}
+                              className="h-8 px-2 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-[#161f2e] dark:hover:bg-[#1f2b3f] text-slate-700 dark:text-slate-200 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <ListChecks className="w-3 h-3" />
+                              <span className="hidden sm:inline">Watchlist</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onOpenChartForEpic(sym.epic);
+                                setDropdownOpen(false);
+                                onSearchChange('');
+                              }}
+                              className="h-8 px-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <BarChart2 className="w-3 h-3" />
+                              Chart
+                            </button>
+                          </div>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>

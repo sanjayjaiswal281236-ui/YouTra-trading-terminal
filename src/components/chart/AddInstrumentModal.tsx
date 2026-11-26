@@ -10,10 +10,11 @@ import {
   AlertTriangle,
   ExternalLink,
 } from 'lucide-react';
-import { CORE_EPICS, Position, SymbolEpic, SymbolMarket } from '../../types/trading';
+import { CORE_EPICS, PortfolioAccount, Position, SymbolEpic, SymbolMarket } from '../../types/trading';
 import { apiFetch } from '../../utils/nativeBridge';
 
-interface CapitalMarketSearchItem {
+interface BrokerMarketSearchItem {
+  broker?: string;
   brokerEpic: string;
   name: string;
   instrumentType: string;
@@ -28,11 +29,14 @@ interface CapitalMarketSearchItem {
   isCore: boolean;
 }
 
+type BrokerFilterValue = 'EXNESS' | 'CAPITAL_COM' | 'ALL';
+
 interface AddInstrumentModalProps {
   open: boolean;
   onClose: () => void;
   symbols: Record<string, SymbolMarket>;
   positions: Position[];
+  portfolios?: PortfolioAccount[];
   onInstrumentAdded: (epic: SymbolEpic) => void;
   onInstrumentRemoved: (epic: SymbolEpic, nextSelectedEpic?: SymbolEpic) => void;
   onSelectEpic: (epic: SymbolEpic) => void;
@@ -63,20 +67,48 @@ export const AddInstrumentModal: React.FC<AddInstrumentModalProps> = ({
   onClose,
   symbols,
   positions,
+  portfolios = [],
   onInstrumentAdded,
   onInstrumentRemoved,
   onSelectEpic,
 }) => {
+  const hasExnConnected = portfolios.some(p => p.brokerType === 'EXNESS' && p.connected);
+  const hasCapConnected = portfolios.some(p => p.brokerType !== 'EXNESS' && p.connected);
+  const defaultBrokerFilter: BrokerFilterValue =
+    hasExnConnected && !hasCapConnected
+      ? 'EXNESS'
+      : hasCapConnected && !hasExnConnected
+      ? 'CAPITAL_COM'
+      : 'ALL';
+
+  const [selectedBroker, setSelectedBroker] = useState<BrokerFilterValue>(defaultBrokerFilter);
   const [query, setQuery] = useState('');
   const [searching, setSearching] = useState(false);
   const [hasSearched, setHasSearched] = useState(false);
-  const [results, setResults] = useState<CapitalMarketSearchItem[]>([]);
+  const [results, setResults] = useState<BrokerMarketSearchItem[]>([]);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
   const [brokerDisconnected, setBrokerDisconnected] = useState(false);
   const [addingEpic, setAddingEpic] = useState<string | null>(null);
   const [removingEpic, setRemovingEpic] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+
+  const selectedBrokerLabel =
+    selectedBroker === 'EXNESS'
+      ? 'Exness LIVE'
+      : selectedBroker === 'CAPITAL_COM'
+      ? 'Capital.com LIVE'
+      : hasExnConnected && !hasCapConnected
+      ? 'Exness LIVE'
+      : hasCapConnected && !hasExnConnected
+      ? 'Capital.com LIVE'
+      : 'Connected Broker';
+
+  useEffect(() => {
+    if (open) {
+      setSelectedBroker(defaultBrokerFilter);
+    }
+  }, [open, defaultBrokerFilter]);
 
   const activeCount = Object.keys(symbols).length;
   const maxInstruments = 15;
@@ -103,8 +135,9 @@ export const AddInstrumentModal: React.FC<AddInstrumentModalProps> = ({
 
   if (!open) return null;
 
-  const runSearch = async (termOverride?: string) => {
+  const runSearch = async (termOverride?: string, brokerOverride?: BrokerFilterValue) => {
     const q = (termOverride ?? query).trim();
+    const effBroker = brokerOverride ?? selectedBroker;
     if (termOverride !== undefined) setQuery(termOverride);
     if (!q) {
       setErrorMsg('Type a symbol or market name (for example US30, SILVER, or EURUSD).');
@@ -115,26 +148,28 @@ export const AddInstrumentModal: React.FC<AddInstrumentModalProps> = ({
     setInfoMsg(null);
     setBrokerDisconnected(false);
     try {
-      const res = await apiFetch(`/api/markets/search?q=${encodeURIComponent(q)}`);
+      const brokerParam = effBroker === 'ALL' ? '' : `&broker=${encodeURIComponent(effBroker)}`;
+      const res = await apiFetch(`/api/markets/search?q=${encodeURIComponent(q)}${brokerParam}`);
       const data = await res.json();
       setHasSearched(true);
       if (!res.ok || !data.ok) {
         setResults([]);
         setBrokerDisconnected(Boolean(data.brokerDisconnected));
-        setErrorMsg(data.error || 'Could not search Capital.com markets.');
+        setErrorMsg(data.error || `Could not search ${selectedBrokerLabel} markets.`);
         return;
       }
       setResults(Array.isArray(data.markets) ? data.markets : []);
     } catch (err: any) {
       setHasSearched(true);
       setResults([]);
-      setErrorMsg(err?.message || 'Network error while searching Capital.com.');
+      setErrorMsg(err?.message || `Network error while searching ${selectedBrokerLabel}.`);
     } finally {
       setSearching(false);
     }
   };
 
-  const handleAdd = async (brokerEpic: string) => {
+  const handleAdd = async (item: BrokerMarketSearchItem) => {
+    const brokerEpic = item.brokerEpic;
     setAddingEpic(brokerEpic);
     setErrorMsg(null);
     setInfoMsg(null);
@@ -142,7 +177,7 @@ export const AddInstrumentModal: React.FC<AddInstrumentModalProps> = ({
       const res = await apiFetch('/api/instruments/add', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ brokerEpic }),
+        body: JSON.stringify({ brokerEpic, broker: item.broker }),
       });
       const data = await res.json();
       if (!res.ok || !data.ok) {
@@ -150,13 +185,14 @@ export const AddInstrumentModal: React.FC<AddInstrumentModalProps> = ({
         return;
       }
       setResults(prev =>
-        prev.map(item =>
-          item.brokerEpic === brokerEpic
-            ? { ...item, alreadyAdded: true, existingAppEpic: data.epic }
-            : item
+        prev.map(entry =>
+          entry.brokerEpic === brokerEpic
+            ? { ...entry, alreadyAdded: true, existingAppEpic: data.epic }
+            : entry
         )
       );
-      setInfoMsg(`${data.epic} added in MANUAL mode with live Capital.com specifications.`);
+      const addedBrokerText = item.broker === 'EXNESS' ? 'Exness LIVE' : item.broker === 'CAPITAL_COM' ? 'Capital.com LIVE' : selectedBrokerLabel;
+      setInfoMsg(`${data.epic} added in MANUAL mode with live ${addedBrokerText} specifications.`);
       onInstrumentAdded(data.epic);
     } catch (err: any) {
       setErrorMsg(err?.message || `Failed to add ${brokerEpic}.`);
@@ -209,14 +245,14 @@ export const AddInstrumentModal: React.FC<AddInstrumentModalProps> = ({
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <h2 className="text-sm font-extrabold text-gray-900 dark:text-white tracking-tight">
-                Add Capital.com Instrument
+                Add Broker Instrument
               </h2>
               <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-gray-200 dark:bg-[#161b26] border border-gray-300 dark:border-[#2a3140] text-gray-700 dark:text-slate-300 tabular-nums">
                 {activeCount}/{maxInstruments}
               </span>
             </div>
             <p className="text-[11px] text-gray-500 dark:text-slate-400 mt-0.5">
-              Search live Capital.com markets to add a Renko chart tab with verified broker lot rules.
+              Select your connected broker and search live markets to add a Renko chart tab with verified broker lot rules.
             </p>
           </div>
           <button
@@ -236,16 +272,32 @@ export const AddInstrumentModal: React.FC<AddInstrumentModalProps> = ({
               e.preventDefault();
               void runSearch();
             }}
-            className="flex items-center gap-2"
+            className="flex items-center gap-2 flex-wrap sm:flex-nowrap"
           >
-            <div className="relative flex-1">
+            <select
+              value={selectedBroker}
+              onChange={e => {
+                const next = e.target.value as BrokerFilterValue;
+                setSelectedBroker(next);
+                if (query.trim()) {
+                  void runSearch(query, next);
+                }
+              }}
+              aria-label="Select Broker"
+              className="h-9 px-2.5 rounded-lg bg-gray-50 dark:bg-[#050608] border border-gray-300 dark:border-[#2a3140] text-xs font-bold text-gray-900 dark:text-white focus:outline-none focus:border-emerald-500 shrink-0 cursor-pointer"
+            >
+              <option value="EXNESS">Exness {hasExnConnected ? '(Live)' : ''}</option>
+              <option value="CAPITAL_COM">Capital.com {hasCapConnected ? '(Live)' : ''}</option>
+              <option value="ALL">All Brokers</option>
+            </select>
+            <div className="relative flex-1 min-w-[160px]">
               <Search className="w-4 h-4 text-gray-400 dark:text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 ref={inputRef}
                 type="text"
                 value={query}
                 onChange={e => setQuery(e.target.value)}
-                placeholder="Search symbol or name (e.g. US30, SILVER, US500, EURUSD)..."
+                placeholder={`Search ${selectedBrokerLabel} symbol (e.g. XAUUSD, BTCUSD, EURUSD)...`}
                 maxLength={40}
                 className="w-full h-9 pl-9 pr-8 rounded-lg bg-white dark:bg-[#050608] border border-gray-300 dark:border-[#2a3140] text-xs text-gray-900 dark:text-white placeholder:text-gray-400 dark:placeholder:text-slate-500 font-mono focus:outline-none focus:border-emerald-500"
               />
@@ -292,7 +344,7 @@ export const AddInstrumentModal: React.FC<AddInstrumentModalProps> = ({
           <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-500/25 text-[11px] text-emerald-800 dark:text-emerald-200/90">
             <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
             <span>
-              New instruments always start safely in <strong className="text-emerald-700 dark:text-emerald-300">MANUAL</strong> mode with ATR 5 / Div 5 and real Capital.com tick &amp; lot limits.
+              New instruments always start safely in <strong className="text-emerald-700 dark:text-emerald-300">MANUAL</strong> mode with ATR 5 / Div 5 and real {selectedBrokerLabel} tick &amp; lot limits.
             </span>
           </div>
 
@@ -303,7 +355,7 @@ export const AddInstrumentModal: React.FC<AddInstrumentModalProps> = ({
                 <div>{errorMsg}</div>
                 {brokerDisconnected && (
                   <div className="text-[11px] text-rose-700/80 dark:text-rose-300/80 mt-0.5">
-                    Live Capital.com search works automatically on your connected Cloud Run production terminal.
+                    Connect {selectedBrokerLabel} on the Broker tab to search its live catalog.
                   </div>
                 )}
               </div>
@@ -324,7 +376,7 @@ export const AddInstrumentModal: React.FC<AddInstrumentModalProps> = ({
           <div className="p-4">
             <div className="flex items-center justify-between mb-2">
               <h3 className="text-[11px] font-bold uppercase tracking-wider text-gray-500 dark:text-slate-400">
-                Capital.com Market Results
+                {selectedBrokerLabel} Market Results
               </h3>
               {hasSearched && !searching && (
                 <span className="text-[11px] font-mono text-gray-500 dark:text-slate-500 tabular-nums">
@@ -336,17 +388,17 @@ export const AddInstrumentModal: React.FC<AddInstrumentModalProps> = ({
             {searching ? (
               <div className="py-8 flex items-center justify-center gap-2 text-xs text-gray-500 dark:text-slate-400 font-mono">
                 <Loader2 className="w-4 h-4 animate-spin text-emerald-600 dark:text-emerald-400" />
-                <span>Searching Capital.com LIVE catalog...</span>
+                <span>Searching {selectedBrokerLabel} catalog...</span>
               </div>
             ) : !hasSearched ? (
               <div className="py-6 text-center text-xs text-gray-500 dark:text-slate-500">
-                Search any Capital.com instrument above or click a quick-search shortcut like{' '}
+                Search any {selectedBrokerLabel} instrument above or click a quick-search shortcut like{' '}
                 <span className="font-mono text-gray-800 dark:text-slate-300">US30</span> or{' '}
-                <span className="font-mono text-gray-800 dark:text-slate-300">SILVER</span>.
+                <span className="font-mono text-gray-800 dark:text-slate-300">EURUSD</span>.
               </div>
             ) : results.length === 0 ? (
               <div className="py-6 text-center text-xs text-gray-500 dark:text-slate-500">
-                No matching Capital.com markets found for <span className="font-mono text-gray-800 dark:text-slate-300">"{query}"</span>.
+                No matching {selectedBrokerLabel} markets found for <span className="font-mono text-gray-800 dark:text-slate-300">"{query}"</span>.
               </div>
             ) : (
               <div className="border border-gray-200 dark:border-[#1f242d] rounded-lg overflow-hidden divide-y divide-gray-200 dark:divide-[#1f242d]">
@@ -414,7 +466,7 @@ export const AddInstrumentModal: React.FC<AddInstrumentModalProps> = ({
                           <button
                             type="button"
                             disabled={Boolean(addingEpic) || activeCount >= maxInstruments}
-                            onClick={() => void handleAdd(item.brokerEpic)}
+                            onClick={() => void handleAdd(item)}
                             className="h-7 px-3 rounded-md bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-[11px] font-extrabold flex items-center gap-1 transition"
                           >
                             {isAdding ? (

@@ -227,6 +227,14 @@ export const TradeHub: React.FC<TradeHubProps> = ({
       : hasCapLive
       ? 'Capital.com LIVE'
       : 'No Broker Connected';
+  const activeBrokerName =
+    hasCapLive && hasExnLive
+      ? 'Broker'
+      : hasExnLive
+      ? 'Exness LIVE'
+      : hasCapLive
+      ? 'Capital.com'
+      : 'Broker';
 
   const triggerRefresh = async () => {
     setRefreshing(true);
@@ -266,7 +274,7 @@ export const TradeHub: React.FC<TradeHubProps> = ({
       const first = Array.isArray(res) ? res[0] : null;
       const st = first?.lot1?.lifecycleState || first?.lot1?.status;
       if (st === 'FILLED_CONFIRMED' || st === 'WORKING_CONFIRMED' || st === 'WORKING' || st === 'ACCEPTED') {
-        setFeedbackBanner({ ok: true, text: `${sym.epic} ${dir} signal deployed to Capital.com.` });
+        setFeedbackBanner({ ok: true, text: `${sym.epic} ${dir} signal deployed to ${activeBrokerName}.` });
       } else {
         setFeedbackBanner({
           ok: false,
@@ -707,7 +715,7 @@ export const TradeHub: React.FC<TradeHubProps> = ({
           <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-[15px] font-bold text-slate-900 dark:text-white">
-                Open Capital.com Positions ({filledPositions.total})
+                Open {activeBrokerName} Positions ({filledPositions.total})
               </h2>
               <div className="flex items-center gap-1.5 flex-wrap">
                 {filterButtons.map(b => (
@@ -830,7 +838,7 @@ export const TradeHub: React.FC<TradeHubProps> = ({
 
               {filledPositions.total === 0 && (
                 <div className="p-10 text-center text-xs text-slate-500 dark:text-slate-400">
-                  No open Capital.com positions right now.
+                  No open {activeBrokerName} positions right now.
                 </div>
               )}
             </div>

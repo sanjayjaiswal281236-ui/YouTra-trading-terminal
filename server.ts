@@ -4617,24 +4617,22 @@ export async function persistSymbolConfigsDurably(
       savedToFirestore = true;
     } else {
       lastReason = patchRes.reason;
-      const existingState = await securityStore.getDurableTradingState().catch(() => ({ ok: false, exists: false } as any));
-      if (existingState?.ok && existingState.exists) {
-        const fallbackRes = await persistDurableTradingState({
-          allowOperatorRecoveryWithoutLease: true,
-          source: 'OPERATOR_RECOVERY',
-        }).catch(err => ({ ok: false as const, reason: err?.message || String(err) }));
-        if (fallbackRes.ok) {
-          savedToFirestore = true;
-        } else {
-          lastReason = fallbackRes.reason;
-        }
+      const fallbackRes = await persistDurableTradingState({
+        allowOperatorRecoveryWithoutLease: true,
+        source: 'OPERATOR_RECOVERY',
+      }).catch(err => ({ ok: false as const, reason: err?.message || String(err) }));
+      if (fallbackRes.ok) {
+        savedToFirestore = true;
+      } else {
+        lastReason = fallbackRes.reason;
       }
     }
     if (!savedToFirestore && lastReason) {
       addLog('WARN', 'Durable-State', epic, `[SYMBOL_CONFIG_PERSIST_WARN] ${context}: ${lastReason}`);
     }
-    savePersistentStateLocalOnly();
   }
+
+  savePersistentStateLocalOnly();
 
   return savedToFirestore ? { ok: true } : { ok: false, reason: lastReason };
 }
@@ -4916,7 +4914,10 @@ export async function restoreDurableTradingStateBeforeExecution(): Promise<{
             savedCfg.entryMode === 'first_crossover' || savedCfg.entryMode === 'while_holds'
               ? savedCfg.entryMode
               : curCfg.entryMode,
-          allocationMode: 'lot',
+          allocationMode:
+            savedCfg.allocationMode === 'margin' || savedCfg.allocationMode === 'lot'
+              ? savedCfg.allocationMode
+              : curCfg.allocationMode || 'lot',
           lot1Size:
             typeof savedCfg.lot1Size === 'number' && savedCfg.lot1Size > 0
               ? savedCfg.lot1Size
@@ -20256,7 +20257,10 @@ app.post('/api/bot/symbol-config', async (req: Request, res: Response) => {
   sym.config = {
     ...sym.config,
     ...config,
-    allocationMode: 'lot',
+    allocationMode:
+      config.allocationMode === 'margin' || config.allocationMode === 'lot'
+        ? config.allocationMode
+        : sym.config.allocationMode || 'lot',
     redExit: config.redExit ?? sym.config.redExit ?? 1,
     greenCover: config.greenCover ?? sym.config.greenCover ?? 1,
     useHighLow: false,
@@ -20405,17 +20409,23 @@ app.get('/api/markets/search', async (req: Request, res: Response) => {
     requestedBrokerFilter === 'EXNESS'
       ? null
       : visiblePortfolios.find(p => (p.brokerType || 'CAPITAL_COM') === 'CAPITAL_COM' && p.apiKey && p.identifier && p.password) ||
-        (requestedBrokerFilter !== 'EXNESS' && portfolios[0]?.apiKey && portfolios[0]?.identifier && portfolios[0]?.password ? portfolios[0] : null);
+        null;
   const exnessAcct =
     requestedBrokerFilter === 'CAPITAL_COM'
       ? null
       : visiblePortfolios.find(p => p.brokerType === 'EXNESS' && p.apiKey && p.exnessSecretKey && p.exnessDiscoveryUrl) || null;
 
   if (!capAcct && !exnessAcct) {
+    const disconnectMsg =
+      requestedBrokerFilter === 'EXNESS'
+        ? 'Exness LIVE is not connected. Connect your Exness account on the Broker page to search Exness scripts.'
+        : requestedBrokerFilter === 'CAPITAL_COM'
+        ? 'Capital.com LIVE is not connected. Connect your Capital.com account on the Broker page to search Capital.com scripts.'
+        : 'No live broker credentials are active. Connect Capital.com or Exness on the Broker page to search scripts.';
     return res.json({
       ok: false,
       brokerDisconnected: true,
-      error: 'No live broker credentials are active. Connect Capital.com or Exness on the Broker page to search scripts.',
+      error: disconnectMsg,
       markets: [],
     });
   }
@@ -20523,7 +20533,7 @@ app.post('/api/instruments/add', async (req: Request, res: Response) => {
   if (!rawBrokerEpic || !CUSTOM_EPIC_REGEX.test(rawBrokerEpic) || rawBrokerEpic.includes('..')) {
     return res.status(400).json({
       ok: false,
-      error: 'Invalid Capital.com symbol code. Use 2–32 letters, numbers, dots, underscores, or hyphens.',
+      error: 'Invalid broker symbol code. Use 2–32 letters, numbers, dots, underscores, or hyphens.',
     });
   }
 

@@ -145,14 +145,14 @@ export const ZoomControlsDock: React.FC<ZoomControlsDockProps> = ({
           <span>Go to Latest &raquo;</span>
         </button>
 
-        {/* Explicit Follow Latest Toggle (Disabled by default — keeps historical view stationary) */}
+        {/* Explicit Follow Latest Toggle (ON by default for all charts) */}
         <button
           type="button"
           onClick={onToggleFollowLatest}
           aria-pressed={followLatest}
           title={
             followLatest
-              ? 'Follow Latest ON: Click to disable automatic following'
+              ? 'Follow Latest ON: Chart tracks latest brick automatically (click to pause)'
               : 'Follow Latest OFF: Viewport stays stationary when new bricks arrive'
           }
           className={`h-8 sm:h-7 px-2.5 rounded-md border flex items-center gap-1 transition touch-manipulation whitespace-nowrap ${

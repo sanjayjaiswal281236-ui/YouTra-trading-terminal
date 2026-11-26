@@ -449,6 +449,7 @@ function TerminalWorkspace({
           setSearchQuery(epic);
         }}
         onOpenBrokerTab={() => setActiveTab('broker')}
+        onSwitchExecutionMode={handleSwitchExecutionMode}
       />
 
       <main
