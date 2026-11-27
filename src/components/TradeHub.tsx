@@ -66,6 +66,20 @@ function estimatePositionPnlUsd(
 
 type TradeSubTab = 'watchlists' | 'positions' | 'orders' | 'history';
 type CategoryFilter = 'ALL' | 'AUTO' | 'MANUAL' | 'CHART';
+type BrokerScopeFilter = 'ALL' | 'CAPITAL_COM' | 'EXNESS';
+
+function isAutoActiveForScope(
+  cfg: SymbolStrategyConfig | undefined,
+  scope: BrokerScopeFilter
+): boolean {
+  if (!cfg) return false;
+  if (scope === 'CAPITAL_COM' || scope === 'EXNESS') {
+    if (cfg.brokerAutoMode && typeof cfg.brokerAutoMode[scope] === 'boolean') {
+      return Boolean(cfg.brokerAutoMode[scope]);
+    }
+  }
+  return Boolean(cfg.autoMode);
+}
 
 interface TradeHubProps {
   currentUser: PublicAppUser | null;
@@ -77,7 +91,11 @@ interface TradeHubProps {
   searchQuery: string;
   onRefresh: () => Promise<void> | void;
   onSelectInstrumentForChart: (epic: SymbolEpic) => void;
-  onSwitchExecutionMode: (epic: SymbolEpic, nextMode: 'AUTO' | 'MANUAL') => Promise<{ ok: boolean; error?: string }>;
+  onSwitchExecutionMode: (
+    epic: SymbolEpic,
+    nextMode: 'AUTO' | 'MANUAL',
+    brokerScope?: BrokerScopeFilter
+  ) => Promise<{ ok: boolean; error?: string }>;
   onUpdateSymbolConfig: (epic: SymbolEpic, updates: Partial<SymbolStrategyConfig>) => Promise<void> | void;
   onDeployPackage: (
     epic: SymbolEpic,
@@ -86,7 +104,7 @@ interface TradeHubProps {
     lot2MarginPct: number,
     source?: 'CHART' | 'MANUAL'
   ) => Promise<any>;
-  onClosePosition: (id: string) => Promise<void>;
+  onClosePosition: (id: string, portfolioId?: string) => Promise<void>;
   protectionSettings?: ProtectionSettings;
 }
 
@@ -180,6 +198,8 @@ export const TradeHub: React.FC<TradeHubProps> = ({
 }) => {
   const [subTab, setSubTab] = useState<TradeSubTab>('watchlists');
   const [filterCat, setFilterCat] = useState<CategoryFilter>('ALL');
+  const [brokerFilter, setBrokerFilter] = useState<BrokerScopeFilter>('ALL');
+  const [accountFilter, setAccountFilter] = useState<string>('ALL');
   const [refreshing, setRefreshing] = useState(false);
   const [switchingEpic, setSwitchingEpic] = useState<string | null>(null);
   const [deployingEpic, setDeployingEpic] = useState<string | null>(null);
@@ -192,6 +212,18 @@ export const TradeHub: React.FC<TradeHubProps> = ({
   const activeProtection = protectionSettings || FALLBACK_PROTECTION_SETTINGS;
   const hardSlBricks = activeProtection.hardSlBricks || 3.5;
   const hardSlEnabled = activeProtection.hardSlEnabled !== false;
+
+  const isAdminUser = currentUser?.role === 'admin';
+  const hasCapAccounts = portfolios.some(p => p.brokerType !== 'EXNESS');
+  const hasExnAccounts = portfolios.some(p => p.brokerType === 'EXNESS');
+  const showBrokerSelector = isAdminUser || (hasCapAccounts && hasExnAccounts);
+  const effectiveBrokerScope: BrokerScopeFilter = showBrokerSelector
+    ? brokerFilter
+    : hasExnAccounts && !hasCapAccounts
+    ? 'EXNESS'
+    : hasCapAccounts && !hasExnAccounts
+    ? 'CAPITAL_COM'
+    : 'ALL';
 
   const availBalanceUsd = useMemo(() => {
     const connected = portfolios.filter(p => p.connected && !p.manuallyDisconnected);
@@ -219,7 +251,16 @@ export const TradeHub: React.FC<TradeHubProps> = ({
   }, [positions, manualExternalPositions]);
 
   const symbolList = useMemo(() => {
-    const list = Object.values(symbols);
+    let list = Object.values(symbols);
+    // When scoped to Exness, hide Capital.com-only index scripts (US100) unless an open position exists on it
+    if (effectiveBrokerScope === 'EXNESS') {
+      list = list.filter(s => {
+        if (s.epic === 'US100') {
+          return positions.some(p => p.epic === 'US100' && p.brokerType === 'EXNESS');
+        }
+        return true;
+      });
+    }
     if (!query) return list;
     return list.filter(s => {
       const names = displayShortName(s);
@@ -230,7 +271,22 @@ export const TradeHub: React.FC<TradeHubProps> = ({
         names.secondary.toLowerCase().includes(query)
       );
     });
-  }, [symbols, query]);
+  }, [symbols, query, effectiveBrokerScope, positions]);
+
+  const accountFilterOptions = useMemo(() => {
+    const map = new Map<string, { id: string; label: string; brokerType: 'CAPITAL_COM' | 'EXNESS' }>();
+    for (const p of portfolios) {
+      const bType: 'CAPITAL_COM' | 'EXNESS' = p.brokerType === 'EXNESS' ? 'EXNESS' : 'CAPITAL_COM';
+      if (effectiveBrokerScope !== 'ALL' && bType !== effectiveBrokerScope) continue;
+      const acctSuffix = p.accountId ? ` (#${p.accountId})` : '';
+      map.set(p.id, {
+        id: p.id,
+        label: `${bType === 'EXNESS' ? 'Exness' : 'Capital.com'} · ${p.name}${acctSuffix}`,
+        brokerType: bType,
+      });
+    }
+    return Array.from(map.values());
+  }, [portfolios, effectiveBrokerScope]);
 
   // Filter helper for Positions / Orders / History
   const matchesCategory = (origin?: string, execCat?: string, isExt?: boolean): boolean => {
@@ -302,12 +358,12 @@ export const TradeHub: React.FC<TradeHubProps> = ({
   };
 
   const handleModeSwitch = async (sym: SymbolMarket, nextMode: 'AUTO' | 'MANUAL') => {
-    const currentlyAuto = Boolean(sym.config?.autoMode);
+    const currentlyAuto = isAutoActiveForScope(sym.config, effectiveBrokerScope);
     if ((nextMode === 'AUTO' && currentlyAuto) || (nextMode === 'MANUAL' && !currentlyAuto)) return;
     setSwitchingEpic(sym.epic);
     setFeedbackBanner(null);
     try {
-      const res = await onSwitchExecutionMode(sym.epic, nextMode);
+      const res = await onSwitchExecutionMode(sym.epic, nextMode, effectiveBrokerScope);
       if (!res.ok) {
         setFeedbackBanner({ ok: false, text: res.error || `Could not switch ${sym.epic} to ${nextMode}.` });
       }
@@ -342,10 +398,10 @@ export const TradeHub: React.FC<TradeHubProps> = ({
     }
   };
 
-  const handleCloseDeal = async (id: string) => {
+  const handleCloseDeal = async (id: string, portfolioId?: string) => {
     setClosingId(id);
     try {
-      await onClosePosition(id);
+      await onClosePosition(id, portfolioId);
     } finally {
       setClosingId(null);
     }
@@ -432,8 +488,8 @@ export const TradeHub: React.FC<TradeHubProps> = ({
         {/* ==================== WATCHLISTS TAB ==================== */}
         {subTab === 'watchlists' && (
           <>
-            {/* Account & Broker Strip */}
-            <div className="flex items-center justify-between pb-2 border-b border-slate-200/80 dark:border-[#1f2937]">
+            {/* Account & Broker Strip + Multi-Broker Roaming Switcher */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200/80 dark:border-[#1f2937]">
               <div className="flex items-center gap-2 min-w-0">
                 <span className="text-[15px] font-bold text-slate-900 dark:text-white truncate">
                   {accountDisplayName}
@@ -443,14 +499,43 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                   {brokerStatusText}
                 </span>
               </div>
-              <button
-                type="button"
-                onClick={triggerRefresh}
-                aria-label="Refresh quotes"
-                className="w-9 h-9 rounded-full flex items-center justify-center text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#141b26] transition-colors cursor-pointer"
-              >
-                <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`} />
-              </button>
+              <div className="flex items-center gap-2">
+                {showBrokerSelector && (
+                  <div className="inline-flex p-0.5 rounded-lg bg-slate-100 dark:bg-[#131924] border border-slate-200/80 dark:border-[#1f2937]">
+                    {(
+                      [
+                        { id: 'ALL', label: 'All Brokers' },
+                        { id: 'CAPITAL_COM', label: 'Capital.com' },
+                        { id: 'EXNESS', label: 'Exness' },
+                      ] as Array<{ id: BrokerScopeFilter; label: string }>
+                    ).map(opt => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          setBrokerFilter(opt.id);
+                          setAccountFilter('ALL');
+                        }}
+                        className={`h-7 px-2.5 rounded-md text-[11.5px] font-semibold transition-colors cursor-pointer ${
+                          effectiveBrokerScope === opt.id
+                            ? 'bg-white dark:bg-[#1e293b] text-slate-950 dark:text-white shadow-2xs'
+                            : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <button
+                  type="button"
+                  onClick={triggerRefresh}
+                  aria-label="Refresh quotes"
+                  className="w-9 h-9 rounded-full flex items-center justify-center text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#141b26] transition-colors cursor-pointer"
+                >
+                  <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`} />
+                </button>
+              </div>
             </div>
 
             {/* Responsive 1-col mobile / 2-col tablet+ Watchlist Grid */}
@@ -459,7 +544,10 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                 const names = displayShortName(sym);
                 const spread = Math.max(sym.tick, (sym.ask || sym.cmp) - (sym.bid || sym.cmp));
                 const leverage = Math.round(sym.brokerSpecs?.effectiveLeverage || 100);
-                const isAuto = Boolean(sym.config?.autoMode);
+                const isAuto = isAutoActiveForScope(sym.config, effectiveBrokerScope);
+                const capAuto = isAutoActiveForScope(sym.config, 'CAPITAL_COM');
+                const exnAuto = isAutoActiveForScope(sym.config, 'EXNESS');
+                const splitBrokerModes = showBrokerSelector && capAuto !== exnAuto;
                 const allocMode = sym.config?.allocationMode === 'margin' ? 'margin' : 'lot';
                 const minLot = Math.max(0.0001, sym.brokerSpecs?.minDealSize ?? sym.minDealSize ?? 0.01);
                 const stepLot = Math.max(0.0001, sym.brokerSpecs?.minSizeIncrement ?? sym.dealSizeIncrement ?? minLot);
@@ -559,8 +647,14 @@ export const TradeHub: React.FC<TradeHubProps> = ({
 
                     {/* Mode & Sizing Controls */}
                     <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-[#1c2432]">
-                      <div className="flex items-center gap-2">
-                        <span className="text-[12px] font-medium text-slate-500 dark:text-slate-400">Mode</span>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-[12px] font-medium text-slate-500 dark:text-slate-400">
+                          {effectiveBrokerScope === 'CAPITAL_COM'
+                            ? 'Cap Mode'
+                            : effectiveBrokerScope === 'EXNESS'
+                            ? 'Exn Mode'
+                            : 'Mode'}
+                        </span>
                         <div className="inline-flex p-0.5 rounded-lg bg-slate-100 dark:bg-[#090d14] border border-slate-200/80 dark:border-[#1f2937]">
                           <button
                             type="button"
@@ -587,6 +681,11 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                             AUTO
                           </button>
                         </div>
+                        {splitBrokerModes && effectiveBrokerScope === 'ALL' && (
+                          <span className="text-[10.5px] font-semibold text-slate-500 dark:text-slate-400">
+                            Cap: {capAuto ? 'AUTO' : 'MAN'} · Exn: {exnAuto ? 'AUTO' : 'MAN'}
+                          </span>
+                        )}
                       </div>
 
                       <div className="flex items-center gap-2">
@@ -844,10 +943,10 @@ export const TradeHub: React.FC<TradeHubProps> = ({
 
         {/* ==================== POSITIONS TAB ==================== */}
         {subTab === 'positions' && (() => {
-          const positionRows = [
+          const allPositionRows = [
             ...filledPositions.internal
               .filter(p => matchesCategory(p.origin, p.executionCategory, false))
-              .filter(p => !query || p.epic.toLowerCase().includes(query))
+              .filter(p => !query || p.epic.toLowerCase().includes(query) || (p.accountName || '').toLowerCase().includes(query))
               .map(p => {
                 const sym = symbols[p.epic];
                 const liveClosePx =
@@ -870,8 +969,16 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                         p.size,
                         sym?.brokerSpecs?.lotSize
                       );
+                const bType: 'CAPITAL_COM' | 'EXNESS' =
+                  p.brokerType === 'EXNESS' ? 'EXNESS' : 'CAPITAL_COM';
+                const pKey = p.portfolioId || `${bType}:${p.accountId || p.accountName || 'primary'}`;
                 return {
                   id: p.id,
+                  portfolioId: p.portfolioId,
+                  accountId: p.accountId,
+                  accountName: p.accountName || (bType === 'EXNESS' ? 'Exness Account' : 'Capital.com Account'),
+                  brokerType: bType,
+                  groupKey: pKey,
                   epic: p.epic,
                   displayName: sym ? displayShortName(sym).primary : p.epic,
                   direction: p.direction,
@@ -900,8 +1007,16 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                         e.currentPrice,
                         e.size
                       );
+                const bType: 'CAPITAL_COM' | 'EXNESS' =
+                  e.brokerType === 'EXNESS' ? 'EXNESS' : 'CAPITAL_COM';
+                const pKey = e.portfolioId || `${bType}:${e.accountId || e.accountName || 'primary'}`;
                 return {
                   id: e.id,
+                  portfolioId: e.portfolioId,
+                  accountId: e.accountId,
+                  accountName: e.accountName || (bType === 'EXNESS' ? 'Exness Account' : 'Capital.com Account'),
+                  brokerType: bType,
+                  groupKey: pKey,
                   epic: e.brokerEpic,
                   displayName: e.instrumentName || e.brokerEpic,
                   direction: e.direction,
@@ -916,6 +1031,41 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                 };
               }),
           ];
+
+          const positionRows = allPositionRows.filter(row => {
+            if (effectiveBrokerScope !== 'ALL' && row.brokerType !== effectiveBrokerScope) return false;
+            if (accountFilter !== 'ALL' && row.portfolioId !== accountFilter && row.groupKey !== accountFilter) return false;
+            return true;
+          });
+
+          // Group positions account-wise (Capital.com accounts vs Exness accounts)
+          const groupedPositions = Array.from(
+            positionRows.reduce((map, row) => {
+              const existing = map.get(row.groupKey);
+              if (existing) {
+                existing.rows.push(row);
+                existing.totalPnl += row.pnl;
+              } else {
+                map.set(row.groupKey, {
+                  groupKey: row.groupKey,
+                  brokerType: row.brokerType,
+                  accountName: row.accountName,
+                  accountId: row.accountId,
+                  rows: [row],
+                  totalPnl: row.pnl,
+                });
+              }
+              return map;
+            }, new Map<string, {
+              groupKey: string;
+              brokerType: 'CAPITAL_COM' | 'EXNESS';
+              accountName: string;
+              accountId?: string;
+              rows: typeof positionRows;
+              totalPnl: number;
+            }>()).values()
+          );
+
           const totalFloatingPnl = positionRows.reduce((s, r) => s + r.pnl, 0);
           const totalPos = totalFloatingPnl >= 0;
 
@@ -924,7 +1074,7 @@ export const TradeHub: React.FC<TradeHubProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2.5 flex-wrap">
                 <h2 className="text-[15px] font-bold text-slate-900 dark:text-white">
-                  Open {activeBrokerName} Positions ({filledPositions.total})
+                  Open Positions ({positionRows.length})
                 </h2>
                 {positionRows.length > 0 && (
                   <span
@@ -964,81 +1114,267 @@ export const TradeHub: React.FC<TradeHubProps> = ({
               </div>
             </div>
 
-            <div className="rounded-2xl bg-white dark:bg-[#0e131b] border border-slate-200/90 dark:border-[#1f2937] divide-y divide-slate-100 dark:divide-[#1c2432] overflow-hidden">
-              {positionRows.map(row => {
-                const pnlPos = row.pnl >= 0;
-                return (
-                  <div
-                    key={row.id}
-                    className="p-4 flex items-center justify-between gap-3 hover:bg-slate-50/70 dark:hover:bg-[#121824] transition-colors"
-                  >
-                    <div className="min-w-0 space-y-1">
-                      <div className="flex items-center flex-wrap gap-1.5 text-[13.5px]">
-                        <span className="font-bold text-slate-950 dark:text-white">{row.displayName}</span>
-                        <span
-                          className={`text-[11.5px] font-bold ${
-                            row.direction === 'BUY'
-                              ? 'text-emerald-600 dark:text-emerald-400'
-                              : 'text-rose-600 dark:text-rose-400'
-                          }`}
-                        >
-                          {row.direction}
-                        </span>
-                        <span className="text-slate-300 dark:text-slate-600">·</span>
-                        <span className="text-[11.5px] font-semibold text-slate-600 dark:text-slate-300">
-                          {row.tag}
-                        </span>
-                        <span className="text-slate-300 dark:text-slate-600">·</span>
-                        <span className="text-[12px] text-slate-500 dark:text-slate-400 tabular-nums">
-                          Size {row.size}
-                        </span>
-                      </div>
-                      <div className="text-[11.5px] text-slate-500 dark:text-slate-400 tabular-nums flex flex-wrap gap-x-2.5 gap-y-0.5">
-                        <span>Entry: {fmtPrice(row.entry, row.tick)}</span>
-                        <span>Now: {fmtPrice(row.now, row.tick)}</span>
-                        {row.tp ? <span>TP: {fmtPrice(row.tp, row.tick)}</span> : null}
-                        <span>{formatDubaiDateTime(row.openTime)}</span>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-3 shrink-0">
-                      <div
-                        className={`text-[14px] font-bold tabular-nums whitespace-nowrap ${
-                          pnlPos ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
+            {/* Broker & Account-Wise Segregation Bar */}
+            {(showBrokerSelector || accountFilterOptions.length > 1) && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50/90 dark:bg-[#0c1118] border border-slate-200/80 dark:border-[#1f2937] px-3 py-2">
+                {showBrokerSelector && (
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 pr-1">Broker:</span>
+                    {(
+                      [
+                        { id: 'ALL', label: `All (${allPositionRows.length})` },
+                        {
+                          id: 'CAPITAL_COM',
+                          label: `Capital.com (${allPositionRows.filter(r => r.brokerType === 'CAPITAL_COM').length})`,
+                        },
+                        {
+                          id: 'EXNESS',
+                          label: `Exness (${allPositionRows.filter(r => r.brokerType === 'EXNESS').length})`,
+                        },
+                      ] as Array<{ id: BrokerScopeFilter; label: string }>
+                    ).map(opt => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          setBrokerFilter(opt.id);
+                          setAccountFilter('ALL');
+                        }}
+                        className={`h-7 px-2.5 rounded-lg text-[11.5px] font-semibold transition-colors cursor-pointer ${
+                          effectiveBrokerScope === opt.id
+                            ? 'bg-slate-900 dark:bg-emerald-600 text-white'
+                            : 'bg-white dark:bg-[#131a26] border border-slate-200 dark:border-[#243043] text-slate-600 dark:text-slate-300'
                         }`}
                       >
-                        {pnlPos ? '+' : '-'}
-                        {Math.abs(row.pnl).toFixed(2)} USD
-                      </div>
-                      <button
-                        type="button"
-                        disabled={closingId === row.id}
-                        onClick={() => handleCloseDeal(row.id)}
-                        className="h-9 px-3.5 rounded-xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 dark:hover:bg-rose-950/70 border border-rose-200 dark:border-rose-500/35 text-rose-600 dark:text-rose-300 text-xs font-bold transition-colors cursor-pointer disabled:opacity-50"
-                      >
-                        {closingId === row.id ? 'Closing…' : 'Close'}
+                        {opt.label}
                       </button>
-                    </div>
+                    ))}
                   </div>
-                );
-              })}
+                )}
 
-              {filledPositions.total === 0 && (
-                <div className="p-10 text-center text-xs text-slate-500 dark:text-slate-400">
-                  No open {activeBrokerName} positions right now.
-                </div>
-              )}
-            </div>
+                {accountFilterOptions.length > 1 && (
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">Account:</span>
+                    <select
+                      value={accountFilter}
+                      onChange={e => setAccountFilter(e.target.value)}
+                      className="h-7 px-2.5 rounded-lg bg-white dark:bg-[#131a26] border border-slate-200 dark:border-[#243043] text-[11.5px] font-semibold text-slate-800 dark:text-slate-100 focus:outline-none focus:border-emerald-500 cursor-pointer"
+                    >
+                      <option value="ALL">All Accounts ({accountFilterOptions.length})</option>
+                      {accountFilterOptions.map(opt => (
+                        <option key={opt.id} value={opt.id}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {groupedPositions.length > 0 ? (
+              <div className="space-y-3">
+                {groupedPositions.map(group => {
+                  const gPos = group.totalPnl >= 0;
+                  return (
+                    <div
+                      key={group.groupKey}
+                      className="rounded-2xl bg-white dark:bg-[#0e131b] border border-slate-200/90 dark:border-[#1f2937] overflow-hidden"
+                    >
+                      {/* Account-Wise Section Header */}
+                      <div className="px-4 py-2.5 bg-slate-50/90 dark:bg-[#111824] border-b border-slate-200/70 dark:border-[#1c2432] flex items-center justify-between gap-2 flex-wrap">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span
+                            className={`text-[10.5px] font-extrabold tracking-wide px-1.5 py-0.5 rounded ${
+                              group.brokerType === 'EXNESS'
+                                ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                                : 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
+                            }`}
+                          >
+                            {group.brokerType === 'EXNESS' ? 'EXNESS' : 'CAPITAL.COM'}
+                          </span>
+                          <span className="text-[12.5px] font-bold text-slate-900 dark:text-white truncate">
+                            {group.accountName}
+                          </span>
+                          {group.accountId && (
+                            <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                              #{group.accountId}
+                            </span>
+                          )}
+                          <span className="text-[11px] text-slate-400 dark:text-slate-500">
+                            · {group.rows.length} open
+                          </span>
+                        </div>
+                        <span
+                          className={`text-[12.5px] font-bold tabular-nums whitespace-nowrap ${
+                            gPos ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
+                          }`}
+                        >
+                          {gPos ? '+' : '-'}
+                          {Math.abs(group.totalPnl).toFixed(2)} USD
+                        </span>
+                      </div>
+
+                      <div className="divide-y divide-slate-100 dark:divide-[#1c2432]">
+                        {group.rows.map(row => {
+                          const pnlPos = row.pnl >= 0;
+                          return (
+                            <div
+                              key={`${group.groupKey}-${row.id}`}
+                              className="p-4 flex items-center justify-between gap-3 hover:bg-slate-50/70 dark:hover:bg-[#121824] transition-colors"
+                            >
+                              <div className="min-w-0 space-y-1">
+                                <div className="flex items-center flex-wrap gap-1.5 text-[13.5px]">
+                                  <span className="font-bold text-slate-950 dark:text-white">{row.displayName}</span>
+                                  <span
+                                    className={`text-[11.5px] font-bold ${
+                                      row.direction === 'BUY'
+                                        ? 'text-emerald-600 dark:text-emerald-400'
+                                        : 'text-rose-600 dark:text-rose-400'
+                                    }`}
+                                  >
+                                    {row.direction}
+                                  </span>
+                                  <span className="text-slate-300 dark:text-slate-600">·</span>
+                                  <span className="text-[11.5px] font-semibold text-slate-600 dark:text-slate-300">
+                                    {row.tag}
+                                  </span>
+                                  <span className="text-slate-300 dark:text-slate-600">·</span>
+                                  <span className="text-[12px] text-slate-500 dark:text-slate-400 tabular-nums">
+                                    Size {row.size}
+                                  </span>
+                                </div>
+                                <div className="text-[11.5px] text-slate-500 dark:text-slate-400 tabular-nums flex flex-wrap gap-x-2.5 gap-y-0.5">
+                                  <span>Entry: {fmtPrice(row.entry, row.tick)}</span>
+                                  <span>Now: {fmtPrice(row.now, row.tick)}</span>
+                                  {row.tp ? <span>TP: {fmtPrice(row.tp, row.tick)}</span> : null}
+                                  <span>{formatDubaiDateTime(row.openTime)}</span>
+                                </div>
+                              </div>
+
+                              <div className="flex items-center gap-3 shrink-0">
+                                <div
+                                  className={`text-[14px] font-bold tabular-nums whitespace-nowrap ${
+                                    pnlPos ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
+                                  }`}
+                                >
+                                  {pnlPos ? '+' : '-'}
+                                  {Math.abs(row.pnl).toFixed(2)} USD
+                                </div>
+                                <button
+                                  type="button"
+                                  disabled={closingId === row.id}
+                                  onClick={() => handleCloseDeal(row.id, row.portfolioId)}
+                                  className="h-9 px-3.5 rounded-xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 dark:hover:bg-rose-950/70 border border-rose-200 dark:border-rose-500/35 text-rose-600 dark:text-rose-300 text-xs font-bold transition-colors cursor-pointer disabled:opacity-50"
+                                >
+                                  {closingId === row.id ? 'Closing…' : 'Close'}
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="rounded-2xl bg-white dark:bg-[#0e131b] border border-slate-200/90 dark:border-[#1f2937] p-10 text-center text-xs text-slate-500 dark:text-slate-400">
+                No open {effectiveBrokerScope === 'EXNESS' ? 'Exness' : effectiveBrokerScope === 'CAPITAL_COM' ? 'Capital.com' : activeBrokerName} positions right now.
+              </div>
+            )}
           </div>
           );
         })()}
 
         {/* ==================== ORDERS TAB ==================== */}
-        {subTab === 'orders' && (
+        {subTab === 'orders' && (() => {
+          const allOrderRows = [
+            ...workingOrders.internal
+              .filter(o => matchesCategory(o.origin, o.executionCategory, false))
+              .filter(o => !query || o.epic.toLowerCase().includes(query) || (o.accountName || '').toLowerCase().includes(query))
+              .map(o => {
+                const bType: 'CAPITAL_COM' | 'EXNESS' =
+                  o.brokerType === 'EXNESS' ? 'EXNESS' : 'CAPITAL_COM';
+                const pKey = o.portfolioId || `${bType}:${o.accountId || o.accountName || 'primary'}`;
+                return {
+                  id: o.id,
+                  portfolioId: o.portfolioId,
+                  accountId: o.accountId,
+                  accountName: o.accountName || (bType === 'EXNESS' ? 'Exness Account' : 'Capital.com Account'),
+                  brokerType: bType,
+                  groupKey: pKey,
+                  displayName: symbols[o.epic] ? displayShortName(symbols[o.epic]).primary : o.epic,
+                  direction: o.direction,
+                  tag: o.executionCategory || o.origin || 'AUTO',
+                  level: o.entryPrice,
+                  size: o.size,
+                  tp: o.tp,
+                  openTime: o.openTime,
+                  tick: symbols[o.epic]?.tick || 0.01,
+                };
+              }),
+            ...workingOrders.external
+              .filter(e => matchesCategory(e.origin, e.executionCategory, true))
+              .filter(e => !query || e.brokerEpic.toLowerCase().includes(query))
+              .map(e => {
+                const bType: 'CAPITAL_COM' | 'EXNESS' =
+                  e.brokerType === 'EXNESS' ? 'EXNESS' : 'CAPITAL_COM';
+                const pKey = e.portfolioId || `${bType}:${e.accountId || e.accountName || 'primary'}`;
+                return {
+                  id: e.id,
+                  portfolioId: e.portfolioId,
+                  accountId: e.accountId,
+                  accountName: e.accountName || (bType === 'EXNESS' ? 'Exness Account' : 'Capital.com Account'),
+                  brokerType: bType,
+                  groupKey: pKey,
+                  displayName: e.instrumentName || e.brokerEpic,
+                  direction: e.direction,
+                  tag: 'CHART / EXTERNAL',
+                  level: e.entryPrice,
+                  size: e.size,
+                  tp: e.tp,
+                  openTime: e.openTime,
+                  tick: 0.01,
+                };
+              }),
+          ];
+
+          const orderRows = allOrderRows.filter(row => {
+            if (effectiveBrokerScope !== 'ALL' && row.brokerType !== effectiveBrokerScope) return false;
+            if (accountFilter !== 'ALL' && row.portfolioId !== accountFilter && row.groupKey !== accountFilter) return false;
+            return true;
+          });
+
+          const groupedOrders = Array.from(
+            orderRows.reduce((map, row) => {
+              const existing = map.get(row.groupKey);
+              if (existing) {
+                existing.rows.push(row);
+              } else {
+                map.set(row.groupKey, {
+                  groupKey: row.groupKey,
+                  brokerType: row.brokerType,
+                  accountName: row.accountName,
+                  accountId: row.accountId,
+                  rows: [row],
+                });
+              }
+              return map;
+            }, new Map<string, {
+              groupKey: string;
+              brokerType: 'CAPITAL_COM' | 'EXNESS';
+              accountName: string;
+              accountId?: string;
+              rows: typeof orderRows;
+            }>()).values()
+          );
+
+          return (
           <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-[15px] font-bold text-slate-900 dark:text-white">
-                Working LIMIT Orders ({workingOrders.total})
+                Working LIMIT Orders ({orderRows.length})
               </h2>
               <div className="flex items-center gap-1.5 flex-wrap">
                 {filterButtons.map(b => (
@@ -1065,85 +1401,146 @@ export const TradeHub: React.FC<TradeHubProps> = ({
               </div>
             </div>
 
-            <div className="rounded-2xl bg-white dark:bg-[#0e131b] border border-slate-200/90 dark:border-[#1f2937] divide-y divide-slate-100 dark:divide-[#1c2432] overflow-hidden">
-              {[
-                ...workingOrders.internal
-                  .filter(o => matchesCategory(o.origin, o.executionCategory, false))
-                  .filter(o => !query || o.epic.toLowerCase().includes(query))
-                  .map(o => ({
-                    id: o.id,
-                    displayName: symbols[o.epic] ? displayShortName(symbols[o.epic]).primary : o.epic,
-                    direction: o.direction,
-                    tag: o.executionCategory || o.origin || 'AUTO',
-                    level: o.entryPrice,
-                    size: o.size,
-                    tp: o.tp,
-                    openTime: o.openTime,
-                    tick: symbols[o.epic]?.tick || 0.01,
-                  })),
-                ...workingOrders.external
-                  .filter(e => matchesCategory(e.origin, e.executionCategory, true))
-                  .filter(e => !query || e.brokerEpic.toLowerCase().includes(query))
-                  .map(e => ({
-                    id: e.id,
-                    displayName: e.instrumentName || e.brokerEpic,
-                    direction: e.direction,
-                    tag: 'CHART / EXTERNAL',
-                    level: e.entryPrice,
-                    size: e.size,
-                    tp: e.tp,
-                    openTime: e.openTime,
-                    tick: 0.01,
-                  })),
-              ].map(row => (
-                <div
-                  key={row.id}
-                  className="p-4 flex items-center justify-between gap-3 hover:bg-slate-50/70 dark:hover:bg-[#121824] transition-colors"
-                >
-                  <div className="min-w-0 space-y-1">
-                    <div className="flex items-center flex-wrap gap-1.5 text-[13.5px]">
-                      <span className="font-bold text-slate-950 dark:text-white">{row.displayName}</span>
-                      <span
-                        className={`text-[11.5px] font-bold ${
-                          row.direction === 'BUY'
-                            ? 'text-emerald-600 dark:text-emerald-400'
-                            : 'text-rose-600 dark:text-rose-400'
+            {(showBrokerSelector || accountFilterOptions.length > 1) && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50/90 dark:bg-[#0c1118] border border-slate-200/80 dark:border-[#1f2937] px-3 py-2">
+                {showBrokerSelector && (
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 pr-1">Broker:</span>
+                    {(
+                      [
+                        { id: 'ALL', label: `All (${allOrderRows.length})` },
+                        {
+                          id: 'CAPITAL_COM',
+                          label: `Capital.com (${allOrderRows.filter(r => r.brokerType === 'CAPITAL_COM').length})`,
+                        },
+                        {
+                          id: 'EXNESS',
+                          label: `Exness (${allOrderRows.filter(r => r.brokerType === 'EXNESS').length})`,
+                        },
+                      ] as Array<{ id: BrokerScopeFilter; label: string }>
+                    ).map(opt => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          setBrokerFilter(opt.id);
+                          setAccountFilter('ALL');
+                        }}
+                        className={`h-7 px-2.5 rounded-lg text-[11.5px] font-semibold transition-colors cursor-pointer ${
+                          effectiveBrokerScope === opt.id
+                            ? 'bg-slate-900 dark:bg-emerald-600 text-white'
+                            : 'bg-white dark:bg-[#131a26] border border-slate-200 dark:border-[#243043] text-slate-600 dark:text-slate-300'
                         }`}
                       >
-                        {row.direction} LIMIT
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {accountFilterOptions.length > 1 && (
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">Account:</span>
+                    <select
+                      value={accountFilter}
+                      onChange={e => setAccountFilter(e.target.value)}
+                      className="h-7 px-2.5 rounded-lg bg-white dark:bg-[#131a26] border border-slate-200 dark:border-[#243043] text-[11.5px] font-semibold text-slate-800 dark:text-slate-100 focus:outline-none focus:border-emerald-500 cursor-pointer"
+                    >
+                      <option value="ALL">All Accounts ({accountFilterOptions.length})</option>
+                      {accountFilterOptions.map(opt => (
+                        <option key={opt.id} value={opt.id}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {groupedOrders.length > 0 ? (
+              <div className="space-y-3">
+                {groupedOrders.map(group => (
+                  <div
+                    key={group.groupKey}
+                    className="rounded-2xl bg-white dark:bg-[#0e131b] border border-slate-200/90 dark:border-[#1f2937] overflow-hidden"
+                  >
+                    <div className="px-4 py-2.5 bg-slate-50/90 dark:bg-[#111824] border-b border-slate-200/70 dark:border-[#1c2432] flex items-center gap-2 flex-wrap">
+                      <span
+                        className={`text-[10.5px] font-extrabold tracking-wide px-1.5 py-0.5 rounded ${
+                          group.brokerType === 'EXNESS'
+                            ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                            : 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
+                        }`}
+                      >
+                        {group.brokerType === 'EXNESS' ? 'EXNESS' : 'CAPITAL.COM'}
                       </span>
-                      <span className="text-slate-300 dark:text-slate-600">·</span>
-                      <span className="text-[11.5px] font-semibold text-slate-600 dark:text-slate-300">
-                        {row.tag}
+                      <span className="text-[12.5px] font-bold text-slate-900 dark:text-white truncate">
+                        {group.accountName}
+                      </span>
+                      {group.accountId && (
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                          #{group.accountId}
+                        </span>
+                      )}
+                      <span className="text-[11px] text-slate-400 dark:text-slate-500">
+                        · {group.rows.length} working
                       </span>
                     </div>
-                    <div className="text-[11.5px] text-slate-500 dark:text-slate-400 tabular-nums flex flex-wrap gap-x-2.5 gap-y-0.5">
-                      <span>Level: {fmtPrice(row.level, row.tick)}</span>
-                      <span>Size: {row.size}</span>
-                      {row.tp ? <span>TP: {fmtPrice(row.tp, row.tick)}</span> : null}
-                      <span>{formatDubaiDateTime(row.openTime)}</span>
+
+                    <div className="divide-y divide-slate-100 dark:divide-[#1c2432]">
+                      {group.rows.map(row => (
+                        <div
+                          key={`${group.groupKey}-${row.id}`}
+                          className="p-4 flex items-center justify-between gap-3 hover:bg-slate-50/70 dark:hover:bg-[#121824] transition-colors"
+                        >
+                          <div className="min-w-0 space-y-1">
+                            <div className="flex items-center flex-wrap gap-1.5 text-[13.5px]">
+                              <span className="font-bold text-slate-950 dark:text-white">{row.displayName}</span>
+                              <span
+                                className={`text-[11.5px] font-bold ${
+                                  row.direction === 'BUY'
+                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                    : 'text-rose-600 dark:text-rose-400'
+                                }`}
+                              >
+                                {row.direction} LIMIT
+                              </span>
+                              <span className="text-slate-300 dark:text-slate-600">·</span>
+                              <span className="text-[11.5px] font-semibold text-slate-600 dark:text-slate-300">
+                                {row.tag}
+                              </span>
+                            </div>
+                            <div className="text-[11.5px] text-slate-500 dark:text-slate-400 tabular-nums flex flex-wrap gap-x-2.5 gap-y-0.5">
+                              <span>Level: {fmtPrice(row.level, row.tick)}</span>
+                              <span>Size: {row.size}</span>
+                              {row.tp ? <span>TP: {fmtPrice(row.tp, row.tick)}</span> : null}
+                              <span>{formatDubaiDateTime(row.openTime)}</span>
+                            </div>
+                          </div>
+
+                          <button
+                            type="button"
+                            disabled={closingId === row.id}
+                            onClick={() => handleCloseDeal(row.id, row.portfolioId)}
+                            className="h-9 px-3.5 rounded-xl bg-white hover:bg-slate-50 dark:bg-[#121824] dark:hover:bg-[#1a2233] border border-slate-200 dark:border-[#2a364b] text-slate-800 dark:text-slate-200 text-xs font-semibold shrink-0 cursor-pointer disabled:opacity-50"
+                          >
+                            {closingId === row.id ? 'Cancelling…' : 'Cancel Order'}
+                          </button>
+                        </div>
+                      ))}
                     </div>
                   </div>
-
-                  <button
-                    type="button"
-                    disabled={closingId === row.id}
-                    onClick={() => handleCloseDeal(row.id)}
-                    className="h-9 px-3.5 rounded-xl bg-white hover:bg-slate-50 dark:bg-[#121824] dark:hover:bg-[#1a2233] border border-slate-200 dark:border-[#2a364b] text-slate-800 dark:text-slate-200 text-xs font-semibold shrink-0 cursor-pointer disabled:opacity-50"
-                  >
-                    {closingId === row.id ? 'Cancelling…' : 'Cancel Order'}
-                  </button>
-                </div>
-              ))}
-
-              {workingOrders.total === 0 && (
-                <div className="p-10 text-center text-xs text-slate-500 dark:text-slate-400">
-                  No working LIMIT orders right now.
-                </div>
-              )}
-            </div>
+                ))}
+              </div>
+            ) : (
+              <div className="rounded-2xl bg-white dark:bg-[#0e131b] border border-slate-200/90 dark:border-[#1f2937] p-10 text-center text-xs text-slate-500 dark:text-slate-400">
+                No working LIMIT orders right now.
+              </div>
+            )}
           </div>
-        )}
+          );
+        })()}
 
         {/* ==================== HISTORY TAB ==================== */}
         {subTab === 'history' && (

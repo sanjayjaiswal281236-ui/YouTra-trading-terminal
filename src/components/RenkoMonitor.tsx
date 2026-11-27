@@ -72,7 +72,11 @@ interface RenkoMonitorProps {
   authStatus?: 'CONNECTED' | 'REFRESHING' | 'EXPIRED' | 'DISCONNECTED';
   onToggleGlobalPause?: (paused: boolean) => Promise<void>;
   onResumeEmergency?: () => Promise<void> | void;
-  onSwitchExecutionMode?: (epic: SymbolEpic, targetAuto: boolean) => Promise<void>;
+  onSwitchExecutionMode?: (
+    epic: SymbolEpic,
+    targetAuto: boolean,
+    brokerScope?: 'ALL' | 'CAPITAL_COM' | 'EXNESS'
+  ) => Promise<void>;
   onAuthorizeRevision?: () => Promise<boolean> | void;
   onSelectEpic: (epic: SymbolEpic) => void;
   onRefresh: () => void;
@@ -84,7 +88,7 @@ interface RenkoMonitorProps {
     lot2MarginPct?: number,
     initiationMode?: 'MANUAL' | 'CHART'
   ) => Promise<any>;
-  onClosePosition: (id: string) => Promise<void>;
+  onClosePosition: (id: string, portfolioId?: string) => Promise<void>;
   embedded?: boolean;
   onExecutionConfirmed?: (epic: SymbolEpic, receipt: any[]) => void;
   protectionSettings?: ProtectionSettings;
@@ -561,8 +565,12 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
     const customPresent = Object.keys(symbols)
       .filter(ep => !coreSet.has(ep))
       .sort((a, b) => a.localeCompare(b));
-    return [...corePresent, ...customPresent];
-  }, [symbols]);
+    const all = [...corePresent, ...customPresent];
+    if (hasExnConnected && !hasCapConnected) {
+      return all.filter(ep => ep !== 'US100' || positions.some(p => p.epic === 'US100' && p.brokerType === 'EXNESS'));
+    }
+    return all;
+  }, [symbols, hasExnConnected, hasCapConnected, positions]);
   const currentIndex = Math.max(0, orderedEpics.indexOf(selectedEpic));
 
   // Persist chart drawings per instrument cleanly in localStorage

@@ -177,6 +177,10 @@ export interface SymbolStrategyConfig {
   useSupertrend: boolean;
   exitOnSupertrendFlip: boolean;
   autoMode: boolean;
+  brokerAutoMode?: {
+    CAPITAL_COM?: boolean;
+    EXNESS?: boolean;
+  };
   lot1MarginPct: number;
   lot2MarginPct: number;
   lot1Size: number;
@@ -332,6 +336,9 @@ export interface SymbolMarket {
 export interface Position {
   id: string;
   dealId?: string;
+  portfolioId?: string;
+  accountId?: string;
+  brokerType?: 'CAPITAL_COM' | 'EXNESS';
   accountName: string;
   epic: SymbolEpic;
   direction: 'BUY' | 'SELL';
@@ -373,6 +380,10 @@ export interface Position {
 export interface ExternalManualPosition {
   id: string;
   dealId: string;
+  portfolioId?: string;
+  accountId?: string;
+  accountName?: string;
+  brokerType?: 'CAPITAL_COM' | 'EXNESS';
   brokerEpic: string;
   instrumentName: string;
   direction: 'BUY' | 'SELL';

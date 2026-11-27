@@ -274,12 +274,16 @@ function TerminalWorkspace({
     }
   };
 
-  const handleUpdateSymbolConfig = async (epic: SymbolEpic, config: Partial<SymbolStrategyConfig>) => {
+  const handleUpdateSymbolConfig = async (
+    epic: SymbolEpic,
+    config: Partial<SymbolStrategyConfig>,
+    brokerScope?: 'ALL' | 'CAPITAL_COM' | 'EXNESS'
+  ) => {
     try {
       const res = await apiFetch('/api/bot/symbol-config', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({ epic, config }),
+        body: JSON.stringify({ epic, config, ...(brokerScope ? { brokerScope } : {}) }),
       });
       const contentType = res.headers.get('content-type') || '';
       if (res.ok && contentType.includes('application/json')) {
@@ -336,7 +340,11 @@ function TerminalWorkspace({
     }
   };
 
-  const handleSwitchExecutionMode = async (epic: SymbolEpic, targetAuto: boolean) => {
+  const handleSwitchExecutionMode = async (
+    epic: SymbolEpic,
+    targetAuto: boolean,
+    brokerScope?: 'ALL' | 'CAPITAL_COM' | 'EXNESS'
+  ) => {
     try {
       if (targetAuto) {
         if (emergencyStop) {
@@ -358,9 +366,9 @@ function TerminalWorkspace({
           });
           if (gpRes.ok) setGlobalPaused(false);
         }
-        await handleUpdateSymbolConfig(epic, { autoMode: true });
+        await handleUpdateSymbolConfig(epic, { autoMode: true }, brokerScope);
       } else {
-        await handleUpdateSymbolConfig(epic, { autoMode: false });
+        await handleUpdateSymbolConfig(epic, { autoMode: false }, brokerScope);
         if (emergencyStop) {
           const res = await apiFetch('/api/bot/resume-emergency', {
             method: 'POST',
@@ -433,13 +441,18 @@ function TerminalWorkspace({
     return [];
   };
 
-  const handleClosePosition = async (id: string) => {
+  const handleClosePosition = async (id: string, portfolioId?: string) => {
     try {
       const idempotencyKey = `close-${id}-${Date.now()}`;
       await apiFetch(`/api/bot/positions/${encodeURIComponent(id)}`, {
         method: 'DELETE',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({ confirmed: true, riskReducing: true, idempotencyKey }),
+        body: JSON.stringify({
+          confirmed: true,
+          riskReducing: true,
+          idempotencyKey,
+          ...(portfolioId ? { portfolioId } : {}),
+        }),
       });
       fetchBotStatus();
     } catch (err) {
@@ -526,8 +539,8 @@ function TerminalWorkspace({
             searchQuery={searchQuery}
             onRefresh={fetchBotStatus}
             onSelectInstrumentForChart={handleSelectInstrumentForChart}
-            onSwitchExecutionMode={async (epic, nextMode) => {
-              await handleSwitchExecutionMode(epic, nextMode === 'AUTO');
+            onSwitchExecutionMode={async (epic, nextMode, brokerScope) => {
+              await handleSwitchExecutionMode(epic, nextMode === 'AUTO', brokerScope);
               return { ok: true };
             }}
             onUpdateSymbolConfig={handleUpdateSymbolConfig}

@@ -135,6 +135,7 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
 
   // Exness Trader API state
   const [showExnessForm, setShowExnessForm] = useState(false);
+  const [editingExnessPortfolioId, setEditingExnessPortfolioId] = useState<string | null>(null);
   const [exnessLabel, setExnessLabel] = useState('');
   const [exnessAccountId, setExnessAccountId] = useState('');
   const [exnessApiKey, setExnessApiKey] = useState('');
@@ -374,6 +375,21 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
 
   const handleAddMemberAccount = async (e: React.FormEvent) => {
     e.preventDefault();
+    const normNewCapId = memberAccountId.trim().toLowerCase();
+    const normNewEmail = memberIdentifier.trim().toLowerCase();
+    const dupCap = capitalPortfolios.find(
+      p =>
+        (normNewCapId && String(p.accountId || '').trim().toLowerCase() === normNewCapId) ||
+        (!normNewCapId && normNewEmail && String(p.emailHint || '').trim().toLowerCase() === normNewEmail)
+    );
+    if (dupCap) {
+      setStatusNotice({
+        ok: false,
+        text: `Capital.com account ${memberAccountId.trim() || dupCap.name} is already connected. Duplicate accounts are not allowed.`,
+      });
+      return;
+    }
+
     setAddingMember(true);
     setStatusNotice(null);
     try {
@@ -422,6 +438,21 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
   // Exness Handlers
   const handleConnectExness = async (e: React.FormEvent) => {
     e.preventDefault();
+    const trimmedAcctId = exnessAccountId.trim();
+    const isEditing = Boolean(editingExnessPortfolioId);
+    const duplicateExisting = exnessPortfolios.find(
+      p =>
+        String(p.accountId || '').trim().toLowerCase() === trimmedAcctId.toLowerCase() &&
+        (!isEditing || p.id !== editingExnessPortfolioId)
+    );
+    if (duplicateExisting && !isEditing) {
+      setStatusNotice({
+        ok: false,
+        text: `Exness account #${trimmedAcctId} (${duplicateExisting.name}) is already connected. Duplicate accounts are not allowed. Use Edit on the existing account to update credentials.`,
+      });
+      return;
+    }
+
     setSavingExness(true);
     setStatusNotice(null);
     try {
@@ -430,12 +461,14 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify({
           name: exnessLabel.trim() || undefined,
-          accountId: exnessAccountId.trim(),
+          accountId: trimmedAcctId,
           apiKey: exnessApiKey.trim(),
           secretKey: exnessSecretKey.trim(),
           discoveryBaseUrl: exnessDiscoveryUrl.trim(),
           lotMultiplier: exnessLotMultiplier,
           copyTradingEnabled: exnessAutoMirror,
+          allowUpdate: isEditing,
+          portfolioId: editingExnessPortfolioId || undefined,
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -449,6 +482,7 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
 
       setExnessApiKey('');
       setExnessSecretKey('');
+      setEditingExnessPortfolioId(null);
       setShowExnessForm(false);
       setStatusNotice({
         ok: true,
@@ -685,310 +719,90 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
             </div>
           )}
 
-          {/* CARD 1: Exness Connection Status & Credentials Form */}
-          <div className="rounded-2xl bg-white dark:bg-[#0e131b] border border-slate-200/90 dark:border-[#1f2937] p-5 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-            <div className="flex items-start justify-between gap-3">
+          {/* UNIFIED EXNESS ACCOUNTS CARD (single clean entry per connected account) */}
+          <div className="rounded-2xl bg-white dark:bg-[#0e131b] border border-slate-200/90 dark:border-[#1f2937] overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+            <div className="px-5 py-4 flex items-start justify-between gap-3">
               <div className="min-w-0">
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-2 flex-wrap">
                   {isExnessConnected ? (
                     <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
                   ) : (
                     <AlertCircle className="w-4 h-4 text-amber-500 shrink-0" />
                   )}
-                  <span className="text-[14.5px] font-bold text-slate-900 dark:text-white">
-                    {isExnessConnected
-                      ? 'Connected (LIVE)'
-                      : primaryExnessPortfolio?.manuallyDisconnected
-                      ? 'Disconnected (Paused)'
-                      : 'Not Connected'}
-                  </span>
-                </div>
-                <p className="text-[12px] text-slate-500 dark:text-slate-400 mt-1.5 leading-relaxed break-words">
-                  {primaryExnessPortfolio ? (
-                    <>
-                      Account: #{primaryExnessPortfolio.accountId} · {primaryExnessPortfolio.name}
-                      {primaryExnessPortfolio.lastSyncAt
-                        ? ` · Synced ${formatDubaiDateTime(primaryExnessPortfolio.lastSyncAt)}`
-                        : ''}
-                    </>
-                  ) : (
-                    'Native Exness Standard / Pro account via official Exness Trader API'
+                  <h2 className="text-[14.5px] font-bold text-slate-900 dark:text-white">
+                    Connected Exness Accounts
+                  </h2>
+                  {exnessPortfolios.length > 0 && (
+                    <span className="text-[11px] font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">
+                      {exnessPortfolios.filter(p => p.connected && !p.manuallyDisconnected).length}/{exnessPortfolios.length} LIVE
+                    </span>
                   )}
+                </div>
+                <p className="text-[12px] text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
+                  Forex, Metals (XAUUSD), Crypto &amp; Energies execute live via Exness Trader API. Duplicate account IDs are blocked automatically.
                 </p>
               </div>
 
-              <div className="text-right shrink-0">
-                <div className="text-[11px] font-medium text-slate-400 dark:text-slate-500">
-                  Balance
-                </div>
-                <div className="text-[18px] sm:text-[19px] font-bold tabular-nums text-slate-900 dark:text-white leading-tight mt-0.5 whitespace-nowrap">
-                  {exnessDisplayCurrency} {fmtAmount(exnessTotalBalance)}
-                </div>
-                <div className="text-[11.5px] font-medium tabular-nums text-emerald-600 dark:text-emerald-400 mt-0.5 whitespace-nowrap">
-                  Avail: {fmtAmount(exnessTotalAvail)}
-                </div>
-              </div>
-            </div>
-
-            <div className="my-4 border-t border-slate-100 dark:border-[#1c2432]" />
-
-            <div className="flex items-center gap-2.5 flex-wrap">
-              {primaryExnessPortfolio && (
-                <button
-                  type="button"
-                  disabled={togglingConnectionId === primaryExnessPortfolio.id}
-                  onClick={() =>
-                    void handleToggleBrokerConnection(
-                      primaryExnessPortfolio,
-                      primaryExnessPortfolio.connected && !primaryExnessPortfolio.manuallyDisconnected
-                        ? 'disconnect'
-                        : 'connect'
-                    )
-                  }
-                  className={`h-10 px-4 rounded-xl text-[12.5px] font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60 ${
-                    primaryExnessPortfolio.connected && !primaryExnessPortfolio.manuallyDisconnected
-                      ? 'bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/35 dark:hover:bg-amber-950/55 border border-amber-200 dark:border-amber-500/40 text-amber-800 dark:text-amber-300'
-                      : 'bg-emerald-600 hover:bg-emerald-700 text-white'
-                  }`}
-                >
-                  {togglingConnectionId === primaryExnessPortfolio.id ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <Power className="w-3.5 h-3.5" />
-                  )}
-                  <span>
-                    {primaryExnessPortfolio.connected && !primaryExnessPortfolio.manuallyDisconnected
-                      ? 'Disconnect'
-                      : 'Connect'}
-                  </span>
-                </button>
-              )}
-
-              <button
-                type="button"
-                disabled={regularUserHasCapital}
-                onClick={() => {
-                  if (!showExnessForm && primaryExnessPortfolio && !isAdmin) {
-                    setExnessLabel(primaryExnessPortfolio.name || '');
-                    setExnessAccountId(primaryExnessPortfolio.accountId || '');
-                    setExnessDiscoveryUrl(primaryExnessPortfolio.exnessDiscoveryUrl || '');
-                    setExnessLotMultiplier(primaryExnessPortfolio.lotMultiplier ?? 1);
-                    setExnessAutoMirror(primaryExnessPortfolio.copyTradingEnabled !== false);
-                  }
-                  setShowExnessForm(prev => !prev);
-                }}
-                className="h-10 px-4 rounded-xl bg-white hover:bg-slate-50 dark:bg-[#131a26] dark:hover:bg-[#1a2333] border border-slate-200 dark:border-[#2a364a] text-slate-900 dark:text-white text-[12.5px] font-semibold transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                {showExnessForm
-                  ? 'Close Form'
-                  : primaryExnessPortfolio
-                  ? isAdmin
-                    ? 'Add / Update Exness Account'
-                    : 'Update Credentials'
-                  : 'Connect Exness'}
-              </button>
-            </div>
-
-            {/* Inline Exness Trader API Credentials Form */}
-            {(showExnessForm || (exnessPortfolios.length === 0 && !regularUserHasCapital)) && (
-              <form
-                onSubmit={handleConnectExness}
-                className="mt-4 pt-4 border-t border-slate-100 dark:border-[#1c2432] space-y-3"
-              >
-                <div className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                  Exness Trader API Credentials (Full Access)
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-[11.5px] font-medium text-slate-500 dark:text-slate-400 mb-1">
-                      Account Label
-                    </label>
-                    <input
-                      type="text"
-                      value={exnessLabel}
-                      onChange={e => setExnessLabel(e.target.value)}
-                      placeholder="e.g. Sanjay Exness"
-                      className="w-full h-10 px-3 rounded-xl bg-slate-50 dark:bg-[#090d14] border border-slate-200 dark:border-[#243043] text-[13px] text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-[11.5px] font-medium text-slate-500 dark:text-slate-400 mb-1">
-                      Exness Account ID
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      inputMode="numeric"
-                      value={exnessAccountId}
-                      onChange={e => setExnessAccountId(e.target.value)}
-                      placeholder="e.g. 16000769807"
-                      className="w-full h-10 px-3 rounded-xl bg-slate-50 dark:bg-[#090d14] border border-slate-200 dark:border-[#243043] text-[13px] tabular-nums text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-[11.5px] font-medium text-slate-500 dark:text-slate-400 mb-1">
-                    API Gateway Host (from Exness Key Management DNS Widget)
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={exnessDiscoveryUrl}
-                    onChange={e => setExnessDiscoveryUrl(e.target.value)}
-                    placeholder="https://api.exness-api.com (paste exact host from Exness portal)"
-                    className="w-full h-10 px-3 rounded-xl bg-slate-50 dark:bg-[#090d14] border border-slate-200 dark:border-[#243043] text-[13px] text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
-                  />
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-[11.5px] font-medium text-slate-500 dark:text-slate-400 mb-1">
-                      API Key
-                    </label>
-                    <div className="relative">
-                      <input
-                        type={showExnessApiKey ? 'text' : 'password'}
-                        required
-                        value={exnessApiKey}
-                        onChange={e => setExnessApiKey(e.target.value)}
-                        placeholder="Exness API Key"
-                        className="w-full h-10 pl-3 pr-9 rounded-xl bg-slate-50 dark:bg-[#090d14] border border-slate-200 dark:border-[#243043] text-[13px] text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowExnessApiKey(p => !p)}
-                        aria-label="Toggle Exness API key visibility"
-                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
-                      >
-                        {showExnessApiKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                      </button>
+              <div className="flex items-center gap-2 shrink-0">
+                {exnessPortfolios.length > 1 && (
+                  <div className="text-right hidden sm:block pr-1">
+                    <div className="text-[10.5px] font-medium text-slate-400 dark:text-slate-500">Total Balance</div>
+                    <div className="text-[13px] font-bold tabular-nums text-slate-900 dark:text-white whitespace-nowrap">
+                      {exnessDisplayCurrency} {fmtAmount(exnessTotalBalance)}
                     </div>
                   </div>
-
-                  <div>
-                    <label className="block text-[11.5px] font-medium text-slate-500 dark:text-slate-400 mb-1">
-                      Secret Key (Ed25519 Private Key)
-                    </label>
-                    <div className="relative">
-                      <input
-                        type={showExnessSecret ? 'text' : 'password'}
-                        required
-                        value={exnessSecretKey}
-                        onChange={e => setExnessSecretKey(e.target.value)}
-                        placeholder="Hex or PEM private key"
-                        className="w-full h-10 pl-3 pr-9 rounded-xl bg-slate-50 dark:bg-[#090d14] border border-slate-200 dark:border-[#243043] text-[13px] text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowExnessSecret(p => !p)}
-                        aria-label="Toggle Exness secret key visibility"
-                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
-                      >
-                        {showExnessSecret ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
-                  <div>
-                    <label className="block text-[11.5px] font-medium text-slate-500 dark:text-slate-400 mb-1">
-                      Lot Multiplier (0.05 – 20)
-                    </label>
-                    <input
-                      type="number"
-                      step="0.05"
-                      min="0.05"
-                      max="20"
-                      value={exnessLotMultiplier}
-                      onChange={e => setExnessLotMultiplier(Number(e.target.value) || 1)}
-                      className="w-full h-10 px-3 rounded-xl bg-slate-50 dark:bg-[#090d14] border border-slate-200 dark:border-[#243043] text-[13px] tabular-nums text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
-                    />
-                  </div>
-
-                  <label className="flex items-center gap-2.5 pt-4 sm:pt-5 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer select-none">
-                    <input
-                      type="checkbox"
-                      checked={exnessAutoMirror}
-                      onChange={e => setExnessAutoMirror(e.target.checked)}
-                      className="w-4 h-4 rounded accent-emerald-600 cursor-pointer"
-                    />
-                    <span>Enable Live Auto-Mirror Execution</span>
-                  </label>
-                </div>
-
-                <div className="flex items-center gap-2 pt-1">
+                )}
+                {(canAddMultipleAccounts || exnessPortfolios.length === 0) && !regularUserHasCapital && (
                   <button
-                    type="submit"
-                    disabled={savingExness || regularUserHasCapital}
-                    className="h-10 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                    type="button"
+                    onClick={() => {
+                      if (showExnessForm && !editingExnessPortfolioId) {
+                        setShowExnessForm(false);
+                      } else {
+                        setEditingExnessPortfolioId(null);
+                        setExnessLabel('');
+                        setExnessAccountId('');
+                        setExnessApiKey('');
+                        setExnessSecretKey('');
+                        setExnessDiscoveryUrl('');
+                        setExnessLotMultiplier(1);
+                        setExnessAutoMirror(true);
+                        setShowExnessForm(true);
+                      }
+                    }}
+                    title="Add a new Exness account"
+                    className="h-9 px-3 rounded-xl border border-slate-200 dark:border-[#243043] bg-slate-50 hover:bg-slate-100 dark:bg-[#131a26] dark:hover:bg-[#1a2333] text-slate-800 dark:text-slate-100 text-[12px] font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
                   >
-                    {savingExness && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                    {savingExness ? 'Verifying Exness LIVE...' : 'Verify & Connect Exness'}
+                    {showExnessForm && !editingExnessPortfolioId ? (
+                      <>
+                        <X className="w-3.5 h-3.5" />
+                        <span>Close</span>
+                      </>
+                    ) : (
+                      <>
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>{exnessPortfolios.length === 0 ? 'Connect' : 'Add Account'}</span>
+                      </>
+                    )}
                   </button>
-                  {isExnessConnected && (
-                    <button
-                      type="button"
-                      onClick={() => setShowExnessForm(false)}
-                      className="h-10 px-3.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-[#141b26] text-slate-700 dark:text-slate-300 text-xs font-semibold cursor-pointer"
-                    >
-                      Cancel
-                    </button>
-                  )}
-                </div>
-              </form>
-            )}
-          </div>
-
-          {/* CARD 2: Connected Exness Accounts */}
-          <div className="rounded-2xl bg-white dark:bg-[#0e131b] border border-slate-200/90 dark:border-[#1f2937] overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-            <div className="px-5 py-4 flex items-start justify-between gap-3">
-              <div>
-                <h2 className="text-[14.5px] font-bold text-slate-900 dark:text-white">
-                  Connected Exness Accounts
-                </h2>
-                <p className="text-[12px] text-slate-500 dark:text-slate-400 mt-0.5">
-                  Forex, Metals (XAUUSD), Crypto &amp; Energies mirror live via Exness Trader API. Indices (US100) execute on Capital.com.
-                </p>
+                )}
               </div>
-              {canAddMultipleAccounts && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setExnessLabel('');
-                    setExnessAccountId('');
-                    setExnessApiKey('');
-                    setExnessSecretKey('');
-                    setShowExnessForm(true);
-                  }}
-                  title="Add another Exness account"
-                  className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-[#243043] bg-slate-50 hover:bg-slate-100 dark:bg-[#131a26] dark:hover:bg-[#1a2333] text-slate-700 dark:text-slate-200 text-[11.5px] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Add</span>
-                </button>
-              )}
             </div>
 
-            {exnessPortfolios.length === 0 ? (
-              <div className="px-5 py-5 border-t border-slate-100 dark:border-[#1c2432] text-xs text-slate-500 dark:text-slate-400">
-                No Exness accounts connected yet. Enter your Exness Account ID, Gateway Host, API Key, and Secret Key above to connect.
-              </div>
-            ) : (
+            {/* Connected Exness Accounts List (each unique account shown ONCE) */}
+            {exnessPortfolios.length > 0 && (
               <div className="border-t border-slate-100 dark:border-[#1c2432] divide-y divide-slate-100 dark:divide-[#1c2432]">
                 {exnessPortfolios.map(acct => {
                   const isBusy = busyExnessId === acct.id || togglingConnectionId === acct.id;
                   const mirrorOn = acct.copyTradingEnabled !== false;
                   const isLiveConnected = Boolean(acct.connected && !acct.manuallyDisconnected);
+                  const isBeingEdited = showExnessForm && editingExnessPortfolioId === acct.id;
                   return (
                     <div key={acct.id} className="px-5 py-4 space-y-3">
                       <div className="flex items-start justify-between gap-3">
                         <div className="min-w-0">
                           <div className="flex items-center gap-2 flex-wrap">
-                            <span className="text-[14px] font-bold text-slate-900 dark:text-white truncate">
+                            <span className="text-[14.5px] font-bold text-slate-900 dark:text-white truncate">
                               {acct.name}
                             </span>
                             <span
@@ -1004,6 +818,7 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
                           <div className="text-[11.5px] text-slate-500 dark:text-slate-400 tabular-nums mt-1">
                             ID: #{acct.accountId} · {acct.currency} · {acct.lotMultiplier ?? 1}x Lot ·{' '}
                             {acct.openPositionsCount ?? 0} pos / {acct.workingOrdersCount ?? 0} ord
+                            {acct.lastSyncAt ? ` · Synced ${formatDubaiDateTime(acct.lastSyncAt)}` : ''}
                           </div>
                           {acct.lastError && (
                             <div className="text-[11px] text-rose-600 dark:text-rose-400 mt-1">
@@ -1013,10 +828,10 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
                         </div>
 
                         <div className="text-right shrink-0">
-                          <div className="text-[14px] font-bold tabular-nums text-slate-900 dark:text-white whitespace-nowrap">
+                          <div className="text-[16px] font-bold tabular-nums text-slate-900 dark:text-white whitespace-nowrap">
                             {acct.currency} {fmtAmount(acct.balance ?? acct.equity ?? 0)}
                           </div>
-                          <div className="text-[11.5px] text-slate-500 dark:text-slate-400 tabular-nums mt-0.5 whitespace-nowrap">
+                          <div className="text-[11.5px] font-medium text-emerald-600 dark:text-emerald-400 tabular-nums mt-0.5 whitespace-nowrap">
                             Avail {fmtAmount(acct.availableMargin ?? 0)}
                           </div>
                         </div>
@@ -1036,7 +851,11 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
                                 : 'bg-emerald-600 hover:bg-emerald-700 border-emerald-600 text-white'
                             }`}
                           >
-                            <Power className="w-3 h-3" />
+                            {togglingConnectionId === acct.id ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <Power className="w-3 h-3" />
+                            )}
                             <span>{isLiveConnected ? 'Disconnect' : 'Connect'}</span>
                           </button>
 
@@ -1061,6 +880,34 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
                           >
                             <RefreshCw className={`w-3 h-3 ${busyExnessId === acct.id ? 'animate-spin' : ''}`} />
                             <span>Sync</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => {
+                              if (isBeingEdited) {
+                                setEditingExnessPortfolioId(null);
+                                setShowExnessForm(false);
+                              } else {
+                                setEditingExnessPortfolioId(acct.id);
+                                setExnessLabel(acct.name || '');
+                                setExnessAccountId(acct.accountId || '');
+                                setExnessDiscoveryUrl(acct.exnessDiscoveryUrl || '');
+                                setExnessLotMultiplier(acct.lotMultiplier ?? 1);
+                                setExnessAutoMirror(acct.copyTradingEnabled !== false);
+                                setExnessApiKey('');
+                                setExnessSecretKey('');
+                                setShowExnessForm(true);
+                              }
+                            }}
+                            className={`h-8 px-2.5 rounded-lg border text-[11.5px] font-semibold transition-colors cursor-pointer disabled:opacity-50 ${
+                              isBeingEdited
+                                ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 border-slate-900 dark:border-slate-100'
+                                : 'bg-slate-50 hover:bg-slate-100 dark:bg-[#131a26] dark:hover:bg-[#1a2333] border-slate-200 dark:border-[#243043] text-slate-700 dark:text-slate-200'
+                            }`}
+                          >
+                            {isBeingEdited ? 'Close Edit' : 'Edit'}
                           </button>
                         </div>
 
@@ -1098,6 +945,186 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
                   );
                 })}
               </div>
+            )}
+
+            {/* Inline Exness Trader API Credentials Form (Add New OR Edit Existing) */}
+            {(showExnessForm || (exnessPortfolios.length === 0 && !regularUserHasCapital)) && (
+              <form
+                onSubmit={handleConnectExness}
+                className="px-5 py-4 border-t border-slate-100 dark:border-[#1c2432] bg-slate-50/50 dark:bg-[#090d14]/60 space-y-3"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                    {editingExnessPortfolioId
+                      ? `Update Exness Credentials (#${exnessAccountId})`
+                      : 'Add New Exness LIVE Account'}
+                  </div>
+                  {exnessPortfolios.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowExnessForm(false);
+                        setEditingExnessPortfolioId(null);
+                      }}
+                      className="text-slate-400 hover:text-slate-600 cursor-pointer"
+                      aria-label="Close Exness form"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11.5px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                      Account Label
+                    </label>
+                    <input
+                      type="text"
+                      value={exnessLabel}
+                      onChange={e => setExnessLabel(e.target.value)}
+                      placeholder="e.g. Sanjay Exness"
+                      className="w-full h-10 px-3 rounded-xl bg-white dark:bg-[#0e131b] border border-slate-200 dark:border-[#243043] text-[13px] text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11.5px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                      Exness Account ID
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      readOnly={Boolean(editingExnessPortfolioId)}
+                      inputMode="numeric"
+                      value={exnessAccountId}
+                      onChange={e => setExnessAccountId(e.target.value)}
+                      placeholder="e.g. 16000769807"
+                      className={`w-full h-10 px-3 rounded-xl bg-white dark:bg-[#0e131b] border border-slate-200 dark:border-[#243043] text-[13px] tabular-nums text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500 ${
+                        editingExnessPortfolioId ? 'opacity-70 cursor-not-allowed' : ''
+                      }`}
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[11.5px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                    API Gateway Host (from Exness Key Management DNS Widget)
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={exnessDiscoveryUrl}
+                    onChange={e => setExnessDiscoveryUrl(e.target.value)}
+                    placeholder="https://api.exness-api.com (paste exact host from Exness portal)"
+                    className="w-full h-10 px-3 rounded-xl bg-white dark:bg-[#0e131b] border border-slate-200 dark:border-[#243043] text-[13px] text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11.5px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                      API Key
+                    </label>
+                    <div className="relative">
+                      <input
+                        type={showExnessApiKey ? 'text' : 'password'}
+                        required
+                        value={exnessApiKey}
+                        onChange={e => setExnessApiKey(e.target.value)}
+                        placeholder="Exness API Key"
+                        className="w-full h-10 pl-3 pr-9 rounded-xl bg-white dark:bg-[#0e131b] border border-slate-200 dark:border-[#243043] text-[13px] text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowExnessApiKey(p => !p)}
+                        aria-label="Toggle Exness API key visibility"
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                      >
+                        {showExnessApiKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11.5px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                      Secret Key (Ed25519 Private Key)
+                    </label>
+                    <div className="relative">
+                      <input
+                        type={showExnessSecret ? 'text' : 'password'}
+                        required
+                        value={exnessSecretKey}
+                        onChange={e => setExnessSecretKey(e.target.value)}
+                        placeholder="Hex or PEM private key"
+                        className="w-full h-10 pl-3 pr-9 rounded-xl bg-white dark:bg-[#0e131b] border border-slate-200 dark:border-[#243043] text-[13px] text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowExnessSecret(p => !p)}
+                        aria-label="Toggle Exness secret key visibility"
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                      >
+                        {showExnessSecret ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
+                  <div>
+                    <label className="block text-[11.5px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                      Lot Multiplier (0.05 – 20)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.05"
+                      min="0.05"
+                      max="20"
+                      value={exnessLotMultiplier}
+                      onChange={e => setExnessLotMultiplier(Number(e.target.value) || 1)}
+                      className="w-full h-10 px-3 rounded-xl bg-white dark:bg-[#0e131b] border border-slate-200 dark:border-[#243043] text-[13px] tabular-nums text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+
+                  <label className="flex items-center gap-2.5 pt-4 sm:pt-5 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={exnessAutoMirror}
+                      onChange={e => setExnessAutoMirror(e.target.checked)}
+                      className="w-4 h-4 rounded accent-emerald-600 cursor-pointer"
+                    />
+                    <span>Enable Live Auto-Mirror Execution</span>
+                  </label>
+                </div>
+
+                <div className="flex items-center gap-2 pt-1">
+                  <button
+                    type="submit"
+                    disabled={savingExness || regularUserHasCapital}
+                    className="h-10 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  >
+                    {savingExness && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    {savingExness
+                      ? 'Verifying Exness LIVE...'
+                      : editingExnessPortfolioId
+                      ? 'Update Exness Credentials'
+                      : 'Verify & Connect Exness'}
+                  </button>
+                  {exnessPortfolios.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowExnessForm(false);
+                        setEditingExnessPortfolioId(null);
+                      }}
+                      className="h-10 px-3.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-[#141b26] text-slate-700 dark:text-slate-300 text-xs font-semibold cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  )}
+                </div>
+              </form>
             )}
           </div>
         </>

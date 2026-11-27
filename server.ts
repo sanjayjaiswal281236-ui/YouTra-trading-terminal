@@ -1724,11 +1724,27 @@ interface SymbolStrategyConfig {
   useSupertrend: boolean;
   exitOnSupertrendFlip: boolean;
   autoMode: boolean;
+  brokerAutoMode?: {
+    CAPITAL_COM?: boolean;
+    EXNESS?: boolean;
+  };
   lot1MarginPct: number;
   lot2MarginPct: number;
   lot1Size: number;
   lot2Size: number;
   allocationMode?: 'margin' | 'lot';
+}
+
+function isAutoEnabledForBroker(
+  cfg: SymbolStrategyConfig | undefined,
+  brokerType?: 'CAPITAL_COM' | 'EXNESS'
+): boolean {
+  if (!cfg) return false;
+  const b: 'CAPITAL_COM' | 'EXNESS' = brokerType === 'EXNESS' ? 'EXNESS' : 'CAPITAL_COM';
+  if (cfg.brokerAutoMode && typeof cfg.brokerAutoMode[b] === 'boolean') {
+    return Boolean(cfg.brokerAutoMode[b]);
+  }
+  return Boolean(cfg.autoMode);
 }
 
 export type RejectionCategory =
@@ -1926,6 +1942,9 @@ interface LivePortfolio {
 interface ActivePosition {
   id: string;
   dealId?: string;
+  portfolioId?: string;
+  accountId?: string;
+  brokerType?: 'CAPITAL_COM' | 'EXNESS';
   accountName: string;
   epic: SymbolEpic;
   direction: 'BUY' | 'SELL';
@@ -1967,6 +1986,10 @@ interface ActivePosition {
 export interface ExternalManualPosition {
   id: string;
   dealId: string;
+  portfolioId?: string;
+  accountId?: string;
+  accountName?: string;
+  brokerType?: 'CAPITAL_COM' | 'EXNESS';
   brokerEpic: string;
   instrumentName: string;
   direction: 'BUY' | 'SELL';
@@ -2457,10 +2480,77 @@ async function hydrateBrokerAccountsFromFirestore(): Promise<number> {
   }
 
   if (hydratedCount > 0) {
+    deduplicatePortfolios(true);
     console.log(`[BrokerPersistence] Hydrated ${hydratedCount} encrypted multi-broker account(s) from Firestore.`);
     void syncSecondaryMemberAccounts(true).catch(() => {});
+  } else {
+    deduplicatePortfolios(false);
   }
   return hydratedCount;
+}
+
+function getPortfolioDedupKey(p: LivePortfolio): string {
+  const broker = p.brokerType === 'EXNESS' ? 'EXNESS' : 'CAPITAL_COM';
+  const normAccountId = String(p.accountId || '').trim().toLowerCase();
+  const normIdentifier = String(p.identifier || '').trim().toLowerCase();
+  if (broker === 'EXNESS') {
+    const idKey = normAccountId || normIdentifier.replace(/^exness:/, '');
+    return idKey ? `EXNESS:${idKey}` : `EXNESS:id:${p.id}`;
+  }
+  if (normAccountId) {
+    return `CAPITAL_COM:acct:${normAccountId}`;
+  }
+  if (normIdentifier) {
+    return `CAPITAL_COM:ident:${normIdentifier}`;
+  }
+  return `CAPITAL_COM:id:${p.id}`;
+}
+
+function deduplicatePortfolios(removeStaleFirestoreDocs = false): number {
+  if (portfolios.length <= 1) return 0;
+  const seen = new Map<string, number>();
+  const kept: LivePortfolio[] = [];
+  const droppedIds: string[] = [];
+
+  const scorePortfolio = (p: LivePortfolio): number => {
+    let score = 0;
+    if (p.connected && !p.manuallyDisconnected) score += 100;
+    if (p.role === 'ADMIN') score += 40;
+    if (p.apiKey) score += 20;
+    if (p.lastSyncAt) score += 10;
+    if (p.balance > 0 || p.equity > 0) score += 5;
+    return score;
+  };
+
+  for (const p of portfolios) {
+    const key = getPortfolioDedupKey(p);
+    const existingIdx = seen.get(key);
+    if (existingIdx === undefined) {
+      seen.set(key, kept.length);
+      kept.push(p);
+    } else {
+      const existing = kept[existingIdx];
+      if (scorePortfolio(p) > scorePortfolio(existing)) {
+        droppedIds.push(existing.id);
+        kept[existingIdx] = p;
+      } else {
+        droppedIds.push(p.id);
+      }
+    }
+  }
+
+  if (droppedIds.length > 0) {
+    portfolios.length = 0;
+    portfolios.push(...kept);
+    for (const staleId of droppedIds) {
+      delete memberPositionsByPortfolioId[staleId];
+      if (removeStaleFirestoreDocs) {
+        deleteBrokerAccountFromFirestoreAsync(staleId);
+      }
+    }
+    console.warn(`[PortfolioDedup] Removed ${droppedIds.length} duplicate broker account record(s): ${droppedIds.join(', ')}`);
+  }
+  return droppedIds.length;
 }
 
 function computeMembersSummary(list: LivePortfolio[]) {
@@ -5587,6 +5677,7 @@ function loadPersistentState() {
       if (!hasEnvCreds) {
         authStatus = 'DISCONNECTED';
       }
+      deduplicatePortfolios(false);
     } else if (typeof raw.maxMarginAllocationUsd === 'number' && raw.maxMarginAllocationUsd > 0 && portfolios[0]) {
       portfolios[0].maxMarginAllocationUsd = Number(raw.maxMarginAllocationUsd);
     }
@@ -6350,6 +6441,7 @@ export interface MirroredMemberDeal {
 }
 
 export const memberDealMap: Record<string, MirroredMemberDeal[]> = {};
+export const memberPositionsByPortfolioId: Record<string, ActivePosition[]> = {};
 
 export type SecondaryMemberTransportFn = (req: {
   portfolio: LivePortfolio;
@@ -6609,6 +6701,129 @@ async function syncSingleMemberAccount(acct: LivePortfolio): Promise<{ ok: boole
     acct.connected = true;
     acct.lastError = null;
     acct.lastSyncAt = new Date().toISOString();
+
+    // Populate live per-account Exness positions & working orders for account-wise UI display
+    const syncedMemberExPositions: ActivePosition[] = [];
+    const nowIso = acct.lastSyncAt;
+    for (const p of exSync.snapshot.positions) {
+      const appEpic = resolveAppEpicFromExnessInstrument(p.instrument) || p.instrument;
+      const sym = symbolsState[appEpic];
+      const dir: 'BUY' | 'SELL' = p.side === 'sell' ? 'SELL' : 'BUY';
+      const liveClosePx = sym
+        ? dir === 'BUY'
+          ? sym.bid > 0
+            ? sym.bid
+            : sym.cmp
+          : sym.ask > 0
+          ? sym.ask
+          : sym.cmp
+        : p.currentPrice;
+      const markPx =
+        p.hasBrokerCurrentPrice && p.currentPrice > 0
+          ? p.currentPrice
+          : liveClosePx > 0
+          ? liveClosePx
+          : p.openPrice;
+      const useBrokerProfit = Boolean(p.hasBrokerProfit) && (p.profit !== 0 || Math.abs(markPx - p.openPrice) === 0);
+      const computedPnl = useBrokerProfit
+        ? Number((p.profit + p.swap + p.commission).toFixed(2))
+        : Number(
+            (
+              computePositionMarkToMarketPnlUsd(
+                appEpic,
+                dir,
+                p.openPrice,
+                markPx,
+                p.volume,
+                sym?.brokerSpecs?.lotSize
+              ) +
+              p.swap +
+              p.commission
+            ).toFixed(2)
+          );
+      const brokerStop = p.stopLoss && p.stopLoss > 0 ? p.stopLoss : null;
+      const brokerTp = p.takeProfit && p.takeProfit > 0 ? p.takeProfit : null;
+      const isAutoOwned = isExplicitlyBotOwnedDeal(p.positionId, appEpic, 'AUTO');
+      const isManualStratOwned = !isAutoOwned && isExplicitlyBotOwnedDeal(p.positionId, appEpic, 'MANUAL');
+      syncedMemberExPositions.push({
+        id: p.positionId,
+        dealId: p.positionId,
+        portfolioId: acct.id,
+        accountId: acct.accountId,
+        brokerType: 'EXNESS',
+        accountName: acct.name,
+        epic: appEpic,
+        direction: dir,
+        lotIndex: 0,
+        lotType: isAutoOwned || isManualStratOwned ? 'EDGE_STOP' : 'MANUAL_POSITION',
+        origin: isAutoOwned ? 'AUTO' : isManualStratOwned ? 'MANUAL' : 'CHART',
+        executionCategory: isAutoOwned ? 'AUTO' : isManualStratOwned ? 'MANUAL' : 'CHART',
+        ownershipCategory: isAutoOwned ? 'YOUTRA_AUTO' : isManualStratOwned ? 'YOUTRA_MANUAL' : 'YOUTRA_CHART',
+        provenance: 'LIVE_CAPITAL_API',
+        lifecycleState: 'FILLED_CONFIRMED',
+        leg: isAutoOwned || isManualStratOwned ? 'LEG1' : 'MANUAL',
+        waveId: null,
+        orderStatus: 'FILLED',
+        entryPrice: p.openPrice,
+        currentPrice: markPx,
+        size: p.volume,
+        marginPct: sym?.config?.lot1MarginPct ?? 0,
+        sl: brokerStop || 0,
+        tp: brokerTp,
+        brokerStopLevel: brokerStop,
+        brokerStopVerified: Boolean(brokerStop),
+        brokerTpLevel: brokerTp,
+        brokerTpVerified: Boolean(brokerTp),
+        protectionStatus: brokerStop ? 'PROTECTED' : 'UNPROTECTED',
+        protectionAlert: null,
+        openTime: p.openTime || nowIso,
+        unrealizedPnl: computedPnl,
+      });
+    }
+    for (const o of exSync.snapshot.orders) {
+      const appEpic = resolveAppEpicFromExnessInstrument(o.instrument) || o.instrument;
+      const sym = symbolsState[appEpic];
+      const dir: 'BUY' | 'SELL' = o.side === 'sell' ? 'SELL' : 'BUY';
+      const brokerStop = o.stopLoss && o.stopLoss > 0 ? o.stopLoss : null;
+      const brokerTp = o.takeProfit && o.takeProfit > 0 ? o.takeProfit : null;
+      const isAutoOwned = isExplicitlyBotOwnedDeal(o.orderId, appEpic, 'AUTO');
+      const isManualStratOwned = !isAutoOwned && isExplicitlyBotOwnedDeal(o.orderId, appEpic, 'MANUAL');
+      syncedMemberExPositions.push({
+        id: o.orderId,
+        dealId: o.orderId,
+        portfolioId: acct.id,
+        accountId: acct.accountId,
+        brokerType: 'EXNESS',
+        accountName: acct.name,
+        epic: appEpic,
+        direction: dir,
+        lotIndex: 1,
+        lotType: isAutoOwned || isManualStratOwned ? 'PULLBACK_50' : 'MANUAL_LIMIT',
+        origin: isAutoOwned ? 'AUTO' : isManualStratOwned ? 'MANUAL' : 'CHART',
+        executionCategory: isAutoOwned ? 'AUTO' : isManualStratOwned ? 'MANUAL' : 'CHART',
+        ownershipCategory: isAutoOwned ? 'YOUTRA_AUTO' : isManualStratOwned ? 'YOUTRA_MANUAL' : 'YOUTRA_CHART',
+        provenance: 'LIVE_CAPITAL_API',
+        lifecycleState: 'WORKING_CONFIRMED',
+        leg: isAutoOwned || isManualStratOwned ? 'LEG2' : 'MANUAL',
+        waveId: null,
+        orderStatus: 'WORKING',
+        entryPrice: o.price,
+        currentPrice: sym?.cmp || o.price,
+        size: o.volume,
+        marginPct: sym?.config?.lot2MarginPct ?? 0,
+        sl: brokerStop || 0,
+        tp: brokerTp,
+        brokerStopLevel: brokerStop,
+        brokerStopVerified: Boolean(brokerStop),
+        brokerTpLevel: brokerTp,
+        brokerTpVerified: Boolean(brokerTp),
+        protectionStatus: brokerStop ? 'PROTECTED' : 'UNPROTECTED',
+        protectionAlert: null,
+        openTime: o.createdAt || nowIso,
+        unrealizedPnl: 0,
+      });
+    }
+    memberPositionsByPortfolioId[acct.id] = syncedMemberExPositions;
     return { ok: true };
   }
 
@@ -6652,15 +6867,111 @@ async function syncSingleMemberAccount(acct: LivePortfolio): Promise<{ ok: boole
     }
   }
 
+  const syncedMemberCapPositions: ActivePosition[] = [];
+  const nowCapIso = new Date().toISOString();
   if (posRes.ok && Array.isArray(posRes.data?.positions)) {
     const openPositions = posRes.data.positions;
     const upl = openPositions.reduce((sum: number, item: any) => sum + Number(item?.position?.upl || 0), 0);
     acct.openPositionsCount = openPositions.length;
     acct.unrealizedPnl = Number(upl.toFixed(2));
+    for (const item of openPositions) {
+      const p = item?.position;
+      const m = item?.market;
+      if (!p?.dealId) continue;
+      const bEpic = String(m?.epic || p.epic || '');
+      const appEpic = REVERSE_BROKER_EPIC_MAP[bEpic] || bEpic || 'XAUUSD';
+      const sym = symbolsState[appEpic];
+      const dir: 'BUY' | 'SELL' = p.direction === 'SELL' ? 'SELL' : 'BUY';
+      const brokerStop = p.stopLevel ? Number(p.stopLevel) : null;
+      const brokerTp = p.profitLevel ? Number(p.profitLevel) : null;
+      syncedMemberCapPositions.push({
+        id: String(p.dealId),
+        dealId: String(p.dealId),
+        portfolioId: acct.id,
+        accountId: acct.accountId,
+        brokerType: 'CAPITAL_COM',
+        accountName: acct.name,
+        epic: appEpic,
+        direction: dir,
+        lotIndex: 0,
+        lotType: 'MANUAL_POSITION',
+        origin: 'MANUAL',
+        executionCategory: 'MANUAL',
+        ownershipCategory: 'CAPITAL_DIRECT_MANUAL',
+        provenance: 'LIVE_CAPITAL_API',
+        lifecycleState: 'FILLED_CONFIRMED',
+        leg: 'MANUAL',
+        waveId: null,
+        orderStatus: 'FILLED',
+        entryPrice: Number(p.level || 0),
+        currentPrice: dir === 'BUY' ? Number(m?.bid || sym?.bid || p.level || 0) : Number(m?.offer || sym?.ask || p.level || 0),
+        size: Number(p.size || 0),
+        marginPct: 0,
+        sl: brokerStop || 0,
+        tp: brokerTp,
+        brokerStopLevel: brokerStop,
+        brokerStopVerified: Boolean(brokerStop),
+        brokerTpLevel: brokerTp,
+        brokerTpVerified: Boolean(brokerTp),
+        protectionStatus: brokerStop ? 'PROTECTED' : 'UNPROTECTED',
+        protectionAlert: null,
+        openTime: p.createdDateUTC || nowCapIso,
+        unrealizedPnl: Number(Number(p.upl || 0).toFixed(2)),
+      });
+    }
   }
 
   if (woRes.ok && Array.isArray(woRes.data?.workingOrders)) {
     acct.workingOrdersCount = woRes.data.workingOrders.length;
+    for (const item of woRes.data.workingOrders) {
+      const w = item?.workingOrderData;
+      const m = item?.marketData;
+      if (!w?.dealId) continue;
+      const bEpic = String(w.epic || m?.epic || '');
+      const appEpic = REVERSE_BROKER_EPIC_MAP[bEpic] || bEpic || 'XAUUSD';
+      const sym = symbolsState[appEpic];
+      const dir: 'BUY' | 'SELL' = w.direction === 'SELL' ? 'SELL' : 'BUY';
+      const brokerStop = w.stopLevel ? Number(w.stopLevel) : null;
+      const brokerTp = w.profitLevel ? Number(w.profitLevel) : null;
+      syncedMemberCapPositions.push({
+        id: String(w.dealId),
+        dealId: String(w.dealId),
+        portfolioId: acct.id,
+        accountId: acct.accountId,
+        brokerType: 'CAPITAL_COM',
+        accountName: acct.name,
+        epic: appEpic,
+        direction: dir,
+        lotIndex: 1,
+        lotType: 'MANUAL_LIMIT',
+        origin: 'MANUAL',
+        executionCategory: 'MANUAL',
+        ownershipCategory: 'CAPITAL_DIRECT_MANUAL',
+        provenance: 'LIVE_CAPITAL_API',
+        lifecycleState: 'WORKING_CONFIRMED',
+        leg: 'MANUAL',
+        waveId: null,
+        orderStatus: 'WORKING',
+        entryPrice: Number(w.orderLevel || 0),
+        currentPrice: dir === 'BUY' ? Number(m?.bid || sym?.bid || w.orderLevel || 0) : Number(m?.offer || sym?.ask || w.orderLevel || 0),
+        size: Number(w.orderSize || 0),
+        marginPct: 0,
+        sl: brokerStop || 0,
+        tp: brokerTp,
+        brokerStopLevel: brokerStop,
+        brokerStopVerified: Boolean(brokerStop),
+        brokerTpLevel: brokerTp,
+        brokerTpVerified: Boolean(brokerTp),
+        protectionStatus: brokerStop ? 'PROTECTED' : 'UNPROTECTED',
+        protectionAlert: null,
+        openTime: w.createdDateUTC || nowCapIso,
+        unrealizedPnl: 0,
+      });
+    }
+  }
+
+  if (posRes.ok || woRes.ok) {
+    memberPositionsByPortfolioId[acct.id] = syncedMemberCapPositions;
   }
 
   if (prefRes.ok && prefRes.data && typeof prefRes.data.hedgingMode === 'boolean') {
@@ -6717,12 +7028,14 @@ async function mirrorLimitOrderToSecondaryAccounts(
   excludePortfolioId?: string
 ): Promise<void> {
   const primaryId = excludePortfolioId || getActivePrimaryPortfolio()?.id || portfolios[0]?.id;
+  const symCfg = symbolsState[params.epic]?.config;
   const targets = portfolios.filter(
     p =>
       p.id !== primaryId &&
       p.connected &&
       p.copyTradingEnabled !== false &&
-      (!p.symbols?.length || p.symbols.includes(params.epic))
+      (!p.symbols?.length || p.symbols.includes(params.epic)) &&
+      (!symCfg?.brokerAutoMode || isAutoEnabledForBroker(symCfg, p.brokerType))
   );
   if (targets.length === 0 || !primaryDealId) return;
 
@@ -6890,12 +7203,14 @@ async function mirrorMarketOrderToSecondaryAccounts(
   excludePortfolioId?: string
 ): Promise<void> {
   const primaryId = excludePortfolioId || getActivePrimaryPortfolio()?.id || portfolios[0]?.id;
+  const symCfg = symbolsState[params.epic]?.config;
   const targets = portfolios.filter(
     p =>
       p.id !== primaryId &&
       p.connected &&
       p.copyTradingEnabled !== false &&
-      (!p.symbols?.length || p.symbols.includes(params.epic))
+      (!p.symbols?.length || p.symbols.includes(params.epic)) &&
+      (!symCfg?.brokerAutoMode || isAutoEnabledForBroker(symCfg, p.brokerType))
   );
   if (targets.length === 0 || !primaryDealId) return;
 
@@ -17234,6 +17549,9 @@ export async function syncCapitalBrokerState(): Promise<boolean> {
         syncedPositions.push({
           id: p.dealId,
           dealId: p.dealId,
+          portfolioId: acct.id,
+          accountId: acct.accountId,
+          brokerType: 'CAPITAL_COM',
           accountName: acct.name,
           epic: appEpic,
           direction: p.direction,
@@ -17296,6 +17614,10 @@ export async function syncCapitalBrokerState(): Promise<boolean> {
           syncedExternalManual.push({
             id: w.dealId,
             dealId: w.dealId,
+            portfolioId: acct.id,
+            accountId: acct.accountId,
+            accountName: acct.name,
+            brokerType: 'CAPITAL_COM',
             brokerEpic: bEpic,
             instrumentName: extSpec?.instrumentName || String(m?.instrumentName || bEpic),
             direction: w.direction,
@@ -17400,6 +17722,9 @@ export async function syncCapitalBrokerState(): Promise<boolean> {
         syncedPositions.push({
           id: w.dealId,
           dealId: w.dealId,
+          portfolioId: acct.id,
+          accountId: acct.accountId,
+          brokerType: 'CAPITAL_COM',
           accountName: acct.name,
           epic: appEpic,
           direction: w.direction,
@@ -17876,6 +18201,9 @@ export async function syncPrimaryExnessBrokerState(forceCandles = false): Promis
         syncedPositions.push({
           id: dealId,
           dealId,
+          portfolioId: exAcct.id,
+          accountId: exAcct.accountId,
+          brokerType: 'EXNESS',
           accountName: exAcct.name,
           epic: appEpic,
           direction: dir,
@@ -17924,6 +18252,9 @@ export async function syncPrimaryExnessBrokerState(forceCandles = false): Promis
         syncedPositions.push({
           id: dealId,
           dealId,
+          portfolioId: exAcct.id,
+          accountId: exAcct.accountId,
+          brokerType: 'EXNESS',
           accountName: exAcct.name,
           epic: appEpic,
           direction: dir,
@@ -20374,6 +20705,9 @@ export class ManualCapitalExecutionService {
           syncedPositions.push({
             id: p.dealId,
             dealId: p.dealId,
+            portfolioId: acct.id,
+            accountId: acct.accountId,
+            brokerType: 'CAPITAL_COM',
             accountName: acct.name,
             epic: appEpic,
             direction: p.direction,
@@ -20429,6 +20763,10 @@ export class ManualCapitalExecutionService {
             syncedExternalManual.push({
               id: w.dealId,
               dealId: w.dealId,
+              portfolioId: acct.id,
+              accountId: acct.accountId,
+              accountName: acct.name,
+              brokerType: 'CAPITAL_COM',
               brokerEpic: bEpic,
               instrumentName: extSpec?.instrumentName || String(m?.instrumentName || bEpic),
               direction: w.direction,
@@ -20505,6 +20843,9 @@ export class ManualCapitalExecutionService {
           syncedPositions.push({
             id: w.dealId,
             dealId: w.dealId,
+            portfolioId: acct.id,
+            accountId: acct.accountId,
+            brokerType: 'CAPITAL_COM',
             accountName: acct.name,
             epic: appEpic,
             direction: w.direction,
@@ -20587,6 +20928,9 @@ app.get('/api/bot/status', (req: Request, res: Response) => {
         void syncPrimaryExnessBrokerState(false);
       }
     }
+    if (!activeTestBrokerAdapter && !isShuttingDown && portfolios.length > 0) {
+      void syncSecondaryMemberAccounts(false).catch(() => {});
+    }
     const nowMs = Date.now();
     for (const ep of Object.keys(symbolsState) as SymbolEpic[]) {
       const src = candleCacheSource[ep];
@@ -20629,6 +20973,63 @@ app.get('/api/bot/status', (req: Request, res: Response) => {
             : 'CACHED SEED DATA'
           : 'Syncing Market Feed...';
     }
+    const visiblePortfolios = filterPortfoliosForRequest(req, portfolios);
+    const visiblePortfolioIds = new Set(visiblePortfolios.map(p => p.id));
+    const primaryActive = getActivePrimaryPortfolio();
+    const visiblePositions: ActivePosition[] = [];
+    const seenPosKeys = new Set<string>();
+    for (const pos of positions) {
+      const pid = pos.portfolioId || primaryActive?.id;
+      if (pid && !visiblePortfolioIds.has(pid)) continue;
+      if (!pid && visiblePortfolios.length === 0) continue;
+      const acctMatch = pid ? portfolios.find(p => p.id === pid) : primaryActive;
+      const enriched: ActivePosition = {
+        ...pos,
+        portfolioId: pos.portfolioId || acctMatch?.id,
+        accountId: pos.accountId || acctMatch?.accountId,
+        brokerType: pos.brokerType || (acctMatch?.brokerType === 'EXNESS' ? 'EXNESS' : 'CAPITAL_COM'),
+        accountName: pos.accountName || acctMatch?.name || 'Primary Account',
+      };
+      const key = `${enriched.portfolioId || ''}:${enriched.dealId || enriched.id}`;
+      if (!seenPosKeys.has(key)) {
+        seenPosKeys.add(key);
+        visiblePositions.push(enriched);
+      }
+    }
+    for (const vp of visiblePortfolios) {
+      const memberPosList = memberPositionsByPortfolioId[vp.id] || [];
+      for (const mPos of memberPosList) {
+        const key = `${vp.id}:${mPos.dealId || mPos.id}`;
+        if (!seenPosKeys.has(key)) {
+          seenPosKeys.add(key);
+          visiblePositions.push({
+            ...mPos,
+            portfolioId: vp.id,
+            accountId: mPos.accountId || vp.accountId,
+            brokerType: mPos.brokerType || (vp.brokerType === 'EXNESS' ? 'EXNESS' : 'CAPITAL_COM'),
+            accountName: mPos.accountName || vp.name,
+          });
+        }
+      }
+    }
+    const visibleExternalPositions = manualExternalPositions
+      .filter(ext => {
+        const pid = ext.portfolioId || primaryActive?.id;
+        if (pid && !visiblePortfolioIds.has(pid)) return false;
+        return visiblePortfolios.length > 0;
+      })
+      .map(ext => {
+        const pid = ext.portfolioId || primaryActive?.id;
+        const acctMatch = pid ? portfolios.find(p => p.id === pid) : primaryActive;
+        return {
+          ...ext,
+          portfolioId: ext.portfolioId || acctMatch?.id,
+          accountId: ext.accountId || acctMatch?.accountId,
+          accountName: ext.accountName || acctMatch?.name || 'Primary Account',
+          brokerType: ext.brokerType || (acctMatch?.brokerType === 'EXNESS' ? 'EXNESS' : 'CAPITAL_COM'),
+        };
+      });
+
     res.setHeader('Content-Type', 'application/json');
     res.json({
       running: !emergencyStop && !globalPaused,
@@ -20647,10 +21048,10 @@ app.get('/api/bot/status', (req: Request, res: Response) => {
       manualExecutionService: manualCapitalExecutionService.getStatus(),
       activeTab: activeTabState,
       selectedEpic: selectedEpicState,
-      portfolios: sanitizePortfoliosForClient(filterPortfoliosForRequest(req, portfolios)),
+      portfolios: sanitizePortfoliosForClient(visiblePortfolios),
       symbols: symbolsState,
-      positions,
-      manualExternalPositions,
+      positions: visiblePositions,
+      manualExternalPositions: visibleExternalPositions,
       stagedChartTickets,
       portfolioRiskSummary: computePortfolioRiskSummary(),
       protectionSettings,
@@ -20722,7 +21123,11 @@ app.post('/api/bot/ui-state', (req: Request, res: Response) => {
 
 // API: Update Strategy Config & Authoritative AUTO/MANUAL Mode for a Symbol (Requirement 1, 6, 7)
 app.post('/api/bot/symbol-config', async (req: Request, res: Response) => {
-  const { epic, config } = req.body as { epic: SymbolEpic; config: Partial<SymbolStrategyConfig> };
+  const { epic, config, brokerScope } = req.body as {
+    epic: SymbolEpic;
+    config: Partial<SymbolStrategyConfig>;
+    brokerScope?: 'ALL' | 'CAPITAL_COM' | 'EXNESS';
+  };
   // Hydrate durable state BEFORE applying operator changes so hydration can never overwrite the user's new toggle/lot sizes.
   if (!durableTradingStateHydrated && process.env.CANDIDATE_VERIFICATION_MODE !== 'true' && !activeTestBrokerAdapter) {
     await restoreDurableTradingStateBeforeExecution().catch(() => null);
@@ -20737,10 +21142,38 @@ app.post('/api/bot/symbol-config', async (req: Request, res: Response) => {
   const atrChanged =
     (config.atrLen !== undefined && config.atrLen !== sym.config.atrLen) ||
     (config.atrDiv !== undefined && config.atrDiv !== sym.config.atrDiv);
+
+  let nextBrokerAutoMode = sym.config.brokerAutoMode ? { ...sym.config.brokerAutoMode } : undefined;
+  let effectiveAutoMode = typeof config.autoMode === 'boolean' ? config.autoMode : sym.config.autoMode;
+  if (typeof config.autoMode === 'boolean') {
+    if (brokerScope === 'CAPITAL_COM' || brokerScope === 'EXNESS') {
+      nextBrokerAutoMode = {
+        CAPITAL_COM: sym.config.brokerAutoMode?.CAPITAL_COM ?? prevAuto,
+        EXNESS: sym.config.brokerAutoMode?.EXNESS ?? prevAuto,
+        [brokerScope]: config.autoMode,
+      };
+      effectiveAutoMode = Boolean(nextBrokerAutoMode.CAPITAL_COM || nextBrokerAutoMode.EXNESS);
+    } else {
+      nextBrokerAutoMode = {
+        CAPITAL_COM: config.autoMode,
+        EXNESS: config.autoMode,
+      };
+      effectiveAutoMode = config.autoMode;
+    }
+  } else if (config.brokerAutoMode) {
+    nextBrokerAutoMode = {
+      CAPITAL_COM: config.brokerAutoMode.CAPITAL_COM ?? sym.config.brokerAutoMode?.CAPITAL_COM ?? prevAuto,
+      EXNESS: config.brokerAutoMode.EXNESS ?? sym.config.brokerAutoMode?.EXNESS ?? prevAuto,
+    };
+    effectiveAutoMode = Boolean(nextBrokerAutoMode.CAPITAL_COM || nextBrokerAutoMode.EXNESS);
+  }
+
   // Approved Renko strategy baseline: redExit = 1 and greenCover = 1 (1 confirmed opposite brick)
   sym.config = {
     ...sym.config,
     ...config,
+    autoMode: effectiveAutoMode,
+    ...(nextBrokerAutoMode ? { brokerAutoMode: nextBrokerAutoMode } : {}),
     allocationMode:
       config.allocationMode === 'margin' || config.allocationMode === 'lot'
         ? config.allocationMode
@@ -20753,7 +21186,7 @@ app.post('/api/bot/symbol-config', async (req: Request, res: Response) => {
     sym.brickSize = 0;
   }
 
-  const toggledToAuto = typeof config.autoMode === 'boolean' && config.autoMode && !prevAuto;
+  const toggledToAuto = effectiveAutoMode && !prevAuto;
   const switchedToWhileHolds =
     sym.config.autoMode && sym.config.entryMode === 'while_holds' && prevEntryMode === 'first_crossover';
 
@@ -23172,7 +23605,89 @@ app.delete('/api/bot/positions/:id', async (req: Request, res: Response) => {
   }
 
   const { id } = req.params;
-  let target = positions.find(p => p.id === id || p.dealId === id);
+  const requestedPortfolioId =
+    typeof req.body?.portfolioId === 'string' && req.body.portfolioId.trim()
+      ? req.body.portfolioId.trim()
+      : typeof req.query?.portfolioId === 'string' && req.query.portfolioId.trim()
+      ? req.query.portfolioId.trim()
+      : '';
+  const visiblePortfolios = filterPortfoliosForRequest(req, portfolios);
+  const visibleIds = new Set(visiblePortfolios.map(p => p.id));
+
+  // Check if this position/order belongs to a secondary (non-primary) connected account first
+  const primaryActive = getActivePrimaryPortfolio();
+  let secondaryMatch: { acct: LivePortfolio; pos: ActivePosition } | null = null;
+  for (const vp of visiblePortfolios) {
+    if (requestedPortfolioId && vp.id !== requestedPortfolioId) continue;
+    const list = memberPositionsByPortfolioId[vp.id] || [];
+    const found = list.find(p => p.id === id || p.dealId === id);
+    if (found && (!primaryActive || vp.id !== primaryActive.id)) {
+      secondaryMatch = { acct: vp, pos: found };
+      break;
+    }
+  }
+
+  if (secondaryMatch) {
+    const { acct: secAcct, pos: secPos } = secondaryMatch;
+    const dealId = secPos.dealId || secPos.id;
+    const isWorking =
+      secPos.orderStatus === 'WORKING' ||
+      secPos.lotType === 'PULLBACK_50' ||
+      secPos.lotType === 'MANUAL_LIMIT';
+    let closedOk = false;
+    let errMsg = '';
+    if (secAcct.brokerType === 'EXNESS') {
+      const exCreds = getExnessCredsForPortfolio(secAcct);
+      if (!exCreds) {
+        return res.status(400).json({ success: false, error: `Exness credentials unavailable for ${secAcct.name}.` });
+      }
+      if (isWorking) {
+        const cRes = await cancelExnessOrder(exCreds, { orderId: dealId });
+        closedOk = cRes.ok;
+        errMsg = cRes.ok ? '' : cRes.error || 'Exness cancel failed';
+      } else {
+        const cRes = await closeExnessPosition(exCreds, { positionId: dealId });
+        closedOk = cRes.ok;
+        errMsg = cRes.ok ? '' : cRes.error || 'Exness close failed';
+      }
+    } else {
+      const sess = await ensureMemberCapitalSession(secAcct, false);
+      if (!sess.ok) {
+        return res.status(401).json({ success: false, error: sess.error || `Capital.com session unavailable for ${secAcct.name}.` });
+      }
+      const path = isWorking ? `/workingorders/${encodeURIComponent(dealId)}` : `/positions/${encodeURIComponent(dealId)}`;
+      const cRes = await memberCapitalRequest(secAcct, path, { method: 'DELETE' });
+      closedOk = cRes.ok;
+      errMsg = cRes.ok ? '' : cRes.error || `Capital.com HTTP ${cRes.status}`;
+    }
+
+    if (!closedOk) {
+      return res.status(502).json({
+        success: false,
+        error: `${secAcct.name}: broker did not confirm ${isWorking ? 'cancellation' : 'closure'} of ${dealId}${errMsg ? ` (${errMsg})` : ''}.`,
+      });
+    }
+
+    markDealClosed(dealId);
+    memberPositionsByPortfolioId[secAcct.id] = (memberPositionsByPortfolioId[secAcct.id] || []).filter(
+      p => p.id !== id && p.dealId !== id
+    );
+    addLog(
+      'WARN',
+      secAcct.name,
+      secPos.epic,
+      `${isWorking ? 'Cancelled pending order' : 'Closed open position'} on ${secAcct.brokerType === 'EXNESS' ? 'Exness' : 'Capital.com'} (${secAcct.name}) [${secPos.direction} · DealID: ${dealId}]`
+    );
+    void syncSingleMemberAccount(secAcct).catch(() => {});
+    return res.json({ success: true, riskReducing: true, emergencyStop, portfolioId: secAcct.id });
+  }
+
+  let target = positions.find(p => {
+    if (p.id !== id && p.dealId !== id) return false;
+    if (requestedPortfolioId && p.portfolioId && p.portfolioId !== requestedPortfolioId) return false;
+    if (p.portfolioId && !visibleIds.has(p.portfolioId)) return false;
+    return true;
+  });
 
   // If not tracked in local positions array, verify live broker state before closing/404
   if (!target && portfolios.length > 0) {
@@ -24143,6 +24658,24 @@ app.post('/api/bot/portfolios', async (req: Request, res: Response) => {
     lastError: existing?.lastError || null,
   };
 
+  if (targetIdx < 0) {
+    const normNewAccountId = String(portfolioObj.accountId || '').trim().toLowerCase();
+    const normNewIdent = String(portfolioObj.identifier || '').trim().toLowerCase();
+    const dupCap = portfolios.find(
+      p =>
+        (p.brokerType || 'CAPITAL_COM') === 'CAPITAL_COM' &&
+        ((normNewAccountId && String(p.accountId || '').trim().toLowerCase() === normNewAccountId) ||
+          (!normNewAccountId && normNewIdent && String(p.identifier || '').trim().toLowerCase() === normNewIdent))
+    );
+    if (dupCap) {
+      return res.status(409).json({
+        success: false,
+        code: 'DUPLICATE_ACCOUNT',
+        error: `Capital.com account ${portfolioObj.accountId || dupCap.name} is already connected. Duplicate accounts are not allowed.`,
+      });
+    }
+  }
+
   if (targetIdx >= 0) {
     portfolios[targetIdx] = portfolioObj;
   } else {
@@ -24173,6 +24706,7 @@ function removePortfolioById(id: string): { removed: LivePortfolio | null } {
   const idx = portfolios.findIndex(p => p.id === id);
   if (idx < 0) return { removed: null };
   const [removed] = portfolios.splice(idx, 1);
+  delete memberPositionsByPortfolioId[id];
 
   // Clean up mirrored deal tracking references for this portfolio WITHOUT touching open positions on Capital.com
   for (const primaryId of Object.keys(memberDealMap)) {
@@ -24489,14 +25023,20 @@ app.post('/api/members', async (req: Request, res: Response) => {
     await syncSingleMemberAccount(newPortfolio).catch(() => {});
   }
 
-  // Prevent accidentally connecting the exact same Capital.com sub-account ID twice
-  if (
-    newPortfolio.accountId &&
-    portfolios.some(p => p.accountId && p.accountId === newPortfolio.accountId && p.identifier.toLowerCase() === identifier.toLowerCase())
-  ) {
+  // Prevent connecting the exact same Capital.com sub-account ID or login twice
+  const normMemberAccountId = String(newPortfolio.accountId || '').trim().toLowerCase();
+  const duplicateCapMember = portfolios.find(
+    p =>
+      (p.brokerType || 'CAPITAL_COM') === 'CAPITAL_COM' &&
+      ((normMemberAccountId && String(p.accountId || '').trim().toLowerCase() === normMemberAccountId) ||
+        (!normMemberAccountId &&
+          String(p.identifier || '').trim().toLowerCase() === identifier.toLowerCase()))
+  );
+  if (duplicateCapMember) {
     return res.status(409).json({
       success: false,
-      message: `This Capital.com account (${newPortfolio.accountId}) is already connected.`,
+      code: 'DUPLICATE_ACCOUNT',
+      message: `Capital.com account ${newPortfolio.accountId || duplicateCapMember.name} is already connected. Duplicate accounts are not allowed.`,
     });
   }
 
@@ -24758,6 +25298,23 @@ app.post('/api/brokers/exness/connect', async (req: Request, res: Response) => {
     }
   }
 
+  const allowUpdate = req.body?.allowUpdate === true;
+  const editPortfolioId = typeof req.body?.portfolioId === 'string' ? req.body.portfolioId.trim() : '';
+  const normExAccountId = accountId.trim().toLowerCase();
+  const duplicateEx = portfolios.find(
+    p =>
+      p.brokerType === 'EXNESS' &&
+      String(p.accountId || '').trim().toLowerCase() === normExAccountId &&
+      (!editPortfolioId || p.id !== editPortfolioId)
+  );
+  if (duplicateEx && !allowUpdate) {
+    return res.status(409).json({
+      success: false,
+      code: 'DUPLICATE_ACCOUNT',
+      message: `Exness account #${accountId} (${duplicateEx.name}) is already connected. Duplicate accounts are not allowed. Use Edit on the existing account to update credentials.`,
+    });
+  }
+
   const verifyRes = await verifyAndSyncExnessAccount({
     accountId,
     apiKey,
@@ -24773,12 +25330,14 @@ app.post('/api/brokers/exness/connect', async (req: Request, res: Response) => {
   }
 
   const label = rawName || `Exness #${accountId}`;
-  const existingEx = portfolios.find(
-    p =>
-      p.brokerType === 'EXNESS' &&
-      p.accountId === accountId &&
-      (!isRegularUser || p.ownerUserId === appUser.id || appUser.linkedPortfolioId === p.id)
-  );
+  const existingEx = allowUpdate
+    ? portfolios.find(
+        p =>
+          p.brokerType === 'EXNESS' &&
+          (editPortfolioId ? p.id === editPortfolioId : String(p.accountId || '').trim().toLowerCase() === normExAccountId) &&
+          (!isRegularUser || p.ownerUserId === appUser.id || appUser.linkedPortfolioId === p.id)
+      )
+    : undefined;
 
   const nowIso = new Date().toISOString();
   let targetPortfolio: LivePortfolio;
