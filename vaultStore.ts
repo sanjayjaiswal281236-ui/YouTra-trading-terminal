@@ -254,6 +254,9 @@ export interface CustomInstrumentMetadata {
   unitDescription: string;
   addedAt: string;
   addedBy?: string;
+  dhanSecurityId?: string;
+  dhanExchangeSegment?: string;
+  dhanInstrumentType?: string;
 }
 
 export interface DurableTradingStateRecord {

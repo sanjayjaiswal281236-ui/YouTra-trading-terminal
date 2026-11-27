@@ -277,7 +277,7 @@ function TerminalWorkspace({
   const handleUpdateSymbolConfig = async (
     epic: SymbolEpic,
     config: Partial<SymbolStrategyConfig>,
-    brokerScope?: 'ALL' | 'CAPITAL_COM' | 'EXNESS'
+    brokerScope?: 'ALL' | 'CAPITAL_COM' | 'EXNESS' | 'DHAN'
   ) => {
     try {
       const res = await apiFetch('/api/bot/symbol-config', {
@@ -343,7 +343,7 @@ function TerminalWorkspace({
   const handleSwitchExecutionMode = async (
     epic: SymbolEpic,
     targetAuto: boolean,
-    brokerScope?: 'ALL' | 'CAPITAL_COM' | 'EXNESS'
+    brokerScope?: 'ALL' | 'CAPITAL_COM' | 'EXNESS' | 'DHAN'
   ) => {
     try {
       if (targetAuto) {

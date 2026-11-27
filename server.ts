@@ -32,6 +32,30 @@ import {
   type ExnessInstrumentCondition,
 } from './server/exnessClient';
 import {
+  generateDhanConsent,
+  consumeDhanConsent,
+  renewDhanAccessToken,
+  verifyAndSyncDhanAccount,
+  getDhanFundLimit,
+  getDhanPositions,
+  getDhanOrders,
+  placeDhanOrder,
+  cancelDhanOrder,
+  closeDhanPosition,
+  getDhanQuotes,
+  getDhanIntradayCandles,
+  searchDhanInstruments,
+  resolveDhanInstrument,
+  validateDhanClientId,
+  normalizeDhanProductType,
+  extractDhanTokenId,
+  clearDhanCachesForAccount,
+  type DhanCredentials,
+  type DhanExchangeSegment,
+  type DhanInstrumentInfo,
+  type DhanProductType,
+} from './server/dhanClient';
+import {
   loadBrokerAccountsFromFirestore,
   saveBrokerAccountToFirestoreAsync,
   deleteBrokerAccountFromFirestoreAsync,
@@ -1729,6 +1753,7 @@ interface SymbolStrategyConfig {
   brokerAutoMode?: {
     CAPITAL_COM?: boolean;
     EXNESS?: boolean;
+    DHAN?: boolean;
   };
   lot1MarginPct: number;
   lot2MarginPct: number;
@@ -1739,10 +1764,11 @@ interface SymbolStrategyConfig {
 
 function isAutoEnabledForBroker(
   cfg: SymbolStrategyConfig | undefined,
-  brokerType?: 'CAPITAL_COM' | 'EXNESS'
+  brokerType?: 'CAPITAL_COM' | 'EXNESS' | 'DHAN'
 ): boolean {
   if (!cfg) return false;
-  const b: 'CAPITAL_COM' | 'EXNESS' = brokerType === 'EXNESS' ? 'EXNESS' : 'CAPITAL_COM';
+  const b: 'CAPITAL_COM' | 'EXNESS' | 'DHAN' =
+    brokerType === 'EXNESS' ? 'EXNESS' : brokerType === 'DHAN' ? 'DHAN' : 'CAPITAL_COM';
   if (cfg.brokerAutoMode && typeof cfg.brokerAutoMode[b] === 'boolean') {
     return Boolean(cfg.brokerAutoMode[b]);
   }
@@ -1890,8 +1916,11 @@ interface SymbolMarket {
   unitDescription: string;
   brokerSpecs?: InstrumentBrokerSpecs;
   diagnostics?: ExecutionDiagnostics;
-  dataSource?: 'CAPITAL' | 'EXNESS' | 'YAHOO' | 'CACHED_SEED' | 'NONE';
+  dataSource?: 'CAPITAL' | 'EXNESS' | 'DHAN' | 'YAHOO' | 'CACHED_SEED' | 'NONE';
   dataSourceLabel?: string;
+  dhanSecurityId?: string;
+  dhanExchangeSegment?: string;
+  dhanInstrumentType?: string;
   lastConfirmedCandleTs?: number;
   config: SymbolStrategyConfig;
 }
@@ -1910,6 +1939,10 @@ interface LivePortfolio {
   exnessSecretKey?: string;
   exnessDiscoveryUrl?: string;
   exnessAccessPoint?: string;
+  dhanApiSecret?: string;
+  dhanAccessToken?: string;
+  dhanProductType?: DhanProductType;
+  dhanTokenExpiresAt?: string | null;
   accountId?: string;
   cst?: string;
   securityToken?: string;
@@ -1946,7 +1979,7 @@ interface ActivePosition {
   dealId?: string;
   portfolioId?: string;
   accountId?: string;
-  brokerType?: 'CAPITAL_COM' | 'EXNESS';
+  brokerType?: 'CAPITAL_COM' | 'EXNESS' | 'DHAN';
   accountName: string;
   epic: SymbolEpic;
   direction: 'BUY' | 'SELL';
@@ -1991,7 +2024,7 @@ export interface ExternalManualPosition {
   portfolioId?: string;
   accountId?: string;
   accountName?: string;
-  brokerType?: 'CAPITAL_COM' | 'EXNESS';
+  brokerType?: 'CAPITAL_COM' | 'EXNESS' | 'DHAN';
   brokerEpic: string;
   instrumentName: string;
   direction: 'BUY' | 'SELL';
@@ -2159,14 +2192,32 @@ export function getPrimaryExnessPortfolio(): LivePortfolio | null {
   );
 }
 
+export function getPrimaryDhanPortfolio(): LivePortfolio | null {
+  return (
+    portfolios.find(
+      p => p.brokerType === 'DHAN' && !p.manuallyDisconnected && p.connected && Boolean(getDhanCredsForPortfolio(p))
+    ) ||
+    portfolios.find(p => p.brokerType === 'DHAN' && !p.manuallyDisconnected && Boolean(getDhanCredsForPortfolio(p))) ||
+    portfolios.find(p => p.brokerType === 'DHAN' && !p.manuallyDisconnected) ||
+    null
+  );
+}
+
 export function getActivePrimaryPortfolio(): LivePortfolio | null {
   return (
     getPrimaryCapitalPortfolio() ||
     getPrimaryExnessPortfolio() ||
+    getPrimaryDhanPortfolio() ||
     portfolios.find(p => !p.manuallyDisconnected) ||
     portfolios[0] ||
     null
   );
+}
+
+function isDhanInstrumentSymbol(epic: string): boolean {
+  const sym = symbolsState[epic];
+  if (!sym) return false;
+  return Boolean(sym.dhanSecurityId || sym.dataSource === 'DHAN' || String(sym.brokerEpic || '').startsWith('DHAN:'));
 }
 
 function maskIdentifierForClient(identifier?: string): string {
@@ -2191,6 +2242,9 @@ export interface SafePublicPortfolio {
   accountId: string;
   emailHint: string;
   exnessDiscoveryUrl?: string;
+  dhanProductType?: DhanProductType;
+  dhanTokenExpiresAt?: string | null;
+  hasDhanApiKey?: boolean;
   currency: string;
   balance: number;
   equity: number;
@@ -2231,7 +2285,8 @@ function sanitizePortfolioForClient(p: LivePortfolio, index = 0): SafePublicPort
       ? Number(p.totalPnl.toFixed(2))
       : Number((realizedPnl + unrealizedPnl).toFixed(2));
   const resolvedRole: AccountRole = p.role === 'ADMIN' || p.role === 'MEMBER' ? p.role : index === 0 ? 'ADMIN' : 'MEMBER';
-  const brokerType: SupportedBrokerType = p.brokerType === 'EXNESS' ? 'EXNESS' : 'CAPITAL_COM';
+  const brokerType: SupportedBrokerType =
+    p.brokerType === 'EXNESS' ? 'EXNESS' : p.brokerType === 'DHAN' ? 'DHAN' : 'CAPITAL_COM';
   return {
     id: p.id,
     name: p.name,
@@ -2244,9 +2299,16 @@ function sanitizePortfolioForClient(p: LivePortfolio, index = 0): SafePublicPort
         ? p.accountId
           ? `Exness #${p.accountId}`
           : maskIdentifierForClient(p.identifier)
+        : brokerType === 'DHAN'
+        ? p.accountId
+          ? `Dhan #${p.accountId}`
+          : maskIdentifierForClient(p.identifier)
         : maskIdentifierForClient(p.identifier),
     exnessDiscoveryUrl: brokerType === 'EXNESS' ? p.exnessDiscoveryUrl || '' : undefined,
-    currency: p.currency || 'USD',
+    dhanProductType: brokerType === 'DHAN' ? normalizeDhanProductType(p.dhanProductType) : undefined,
+    dhanTokenExpiresAt: brokerType === 'DHAN' ? p.dhanTokenExpiresAt || null : undefined,
+    hasDhanApiKey: brokerType === 'DHAN' ? Boolean(p.apiKey && p.dhanApiSecret) : undefined,
+    currency: p.currency || (brokerType === 'DHAN' ? 'INR' : 'USD'),
     balance,
     equity,
     availableMargin: Number(p.availableMargin) || 0,
@@ -2310,9 +2372,22 @@ function getExnessCredsForPortfolio(acct: LivePortfolio): ExnessCredentials | nu
   };
 }
 
+function getDhanCredsForPortfolio(acct: LivePortfolio): DhanCredentials | null {
+  if (acct.brokerType !== 'DHAN') return null;
+  if (!acct.accountId || !acct.dhanAccessToken) return null;
+  return {
+    clientId: acct.accountId,
+    apiKey: acct.apiKey || undefined,
+    apiSecret: acct.dhanApiSecret || undefined,
+    accessToken: acct.dhanAccessToken,
+    productType: normalizeDhanProductType(acct.dhanProductType),
+  };
+}
+
 async function persistBrokerAccountToFirestore(acct: LivePortfolio): Promise<void> {
   try {
-    const brokerType: SupportedBrokerType = acct.brokerType === 'EXNESS' ? 'EXNESS' : 'CAPITAL_COM';
+    const brokerType: SupportedBrokerType =
+      acct.brokerType === 'EXNESS' ? 'EXNESS' : acct.brokerType === 'DHAN' ? 'DHAN' : 'CAPITAL_COM';
     const secretPayload: Record<string, unknown> =
       brokerType === 'EXNESS'
         ? {
@@ -2322,6 +2397,16 @@ async function persistBrokerAccountToFirestore(acct: LivePortfolio): Promise<voi
             exnessSecretKey: acct.exnessSecretKey || '',
             exnessDiscoveryUrl: acct.exnessDiscoveryUrl || '',
             exnessAccessPoint: acct.exnessAccessPoint || '',
+          }
+        : brokerType === 'DHAN'
+        ? {
+            brokerType: 'DHAN',
+            accountId: acct.accountId || '',
+            apiKey: acct.apiKey || '',
+            dhanApiSecret: acct.dhanApiSecret || '',
+            dhanAccessToken: acct.dhanAccessToken || '',
+            dhanProductType: normalizeDhanProductType(acct.dhanProductType),
+            dhanTokenExpiresAt: acct.dhanTokenExpiresAt || null,
           }
         : {
             brokerType: 'CAPITAL_COM',
@@ -2344,9 +2429,11 @@ async function persistBrokerAccountToFirestore(acct: LivePortfolio): Promise<voi
       role: acct.role === 'ADMIN' ? 'ADMIN' : 'MEMBER',
       ownerUserId: acct.ownerUserId ?? null,
       accountId: acct.accountId || '',
-      currency: acct.currency || 'USD',
+      currency: acct.currency || (brokerType === 'DHAN' ? 'INR' : 'USD'),
       discoveryBaseUrl: brokerType === 'EXNESS' ? acct.exnessDiscoveryUrl || '' : undefined,
       accessPoint: brokerType === 'EXNESS' ? acct.exnessAccessPoint || '' : undefined,
+      dhanProductType: brokerType === 'DHAN' ? normalizeDhanProductType(acct.dhanProductType) : undefined,
+      dhanTokenExpiresAt: brokerType === 'DHAN' ? acct.dhanTokenExpiresAt || null : undefined,
       copyTradingEnabled: acct.copyTradingEnabled !== false,
       manuallyDisconnected: Boolean(acct.manuallyDisconnected),
       lotMultiplier: Number(acct.lotMultiplier) > 0 ? Number(acct.lotMultiplier) : 1,
@@ -2381,6 +2468,19 @@ async function hydrateBrokerAccountsFromFirestore(): Promise<number> {
         existing.exnessSecretKey = String(dec.payload.exnessSecretKey || existing.exnessSecretKey || '');
         existing.exnessDiscoveryUrl = String(dec.payload.exnessDiscoveryUrl || doc.discoveryBaseUrl || '');
         existing.exnessAccessPoint = String(dec.payload.exnessAccessPoint || doc.accessPoint || '');
+        existing.copyTradingEnabled = doc.copyTradingEnabled !== false;
+        existing.manuallyDisconnected = Boolean(doc.manuallyDisconnected);
+        existing.lotMultiplier = Number(doc.lotMultiplier) > 0 ? Number(doc.lotMultiplier) : 1;
+        hydratedCount += 1;
+      } else if (existing.brokerType === 'DHAN' || doc.brokerType === 'DHAN') {
+        existing.brokerType = 'DHAN';
+        existing.ownerUserId = doc.ownerUserId ?? existing.ownerUserId ?? null;
+        existing.accountId = String(dec.payload.accountId || doc.accountId || existing.accountId || '');
+        existing.apiKey = String(dec.payload.apiKey || existing.apiKey || '');
+        existing.dhanApiSecret = String(dec.payload.dhanApiSecret || existing.dhanApiSecret || '');
+        existing.dhanAccessToken = String(dec.payload.dhanAccessToken || existing.dhanAccessToken || '');
+        existing.dhanProductType = normalizeDhanProductType(dec.payload.dhanProductType || doc.dhanProductType);
+        existing.dhanTokenExpiresAt = dec.payload.dhanTokenExpiresAt || doc.dhanTokenExpiresAt || null;
         existing.copyTradingEnabled = doc.copyTradingEnabled !== false;
         existing.manuallyDisconnected = Boolean(doc.manuallyDisconnected);
         existing.lotMultiplier = Number(doc.lotMultiplier) > 0 ? Number(doc.lotMultiplier) : 1;
@@ -2429,6 +2529,48 @@ async function hydrateBrokerAccountsFromFirestore(): Promise<number> {
         lastError: null,
       };
       portfolios.push(exPortfolio);
+      hydratedCount += 1;
+    } else if (doc.brokerType === 'DHAN') {
+      const dhanPortfolio: LivePortfolio = {
+        id: doc.id,
+        name: doc.name || `Dhan #${doc.accountId}`,
+        brokerType: 'DHAN',
+        ownerUserId: doc.ownerUserId ?? null,
+        role: doc.role === 'ADMIN' && portfolios.length === 0 ? 'ADMIN' : 'MEMBER',
+        identifier: `dhan:${doc.accountId}`,
+        accountId: String(dec.payload.accountId || doc.accountId || ''),
+        apiKey: String(dec.payload.apiKey || ''),
+        dhanApiSecret: String(dec.payload.dhanApiSecret || ''),
+        dhanAccessToken: String(dec.payload.dhanAccessToken || ''),
+        dhanProductType: normalizeDhanProductType(dec.payload.dhanProductType || doc.dhanProductType),
+        dhanTokenExpiresAt: dec.payload.dhanTokenExpiresAt || doc.dhanTokenExpiresAt || null,
+        currency: 'INR',
+        balance: 0,
+        equity: 0,
+        availableMargin: 0,
+        marginUsed: 0,
+        dayStartEquity: 0,
+        realizedPnl: 0,
+        unrealizedPnl: 0,
+        totalPnl: 0,
+        openPositionsCount: 0,
+        workingOrdersCount: 0,
+        copyTradingEnabled: doc.copyTradingEnabled !== false,
+        lotMultiplier: Number(doc.lotMultiplier) > 0 ? Number(doc.lotMultiplier) : 1,
+        hedgingMode: false,
+        connected: false,
+        manuallyDisconnected: Boolean(doc.manuallyDisconnected),
+        riskMode: 'percent_capital',
+        riskPercent: 1.0,
+        maxMarginAllocationUsd: getConfiguredMaxMarginAllocationUsd(),
+        leverage: 5,
+        symbols: Array.isArray(doc.symbols) && doc.symbols.length > 0 ? doc.symbols : getActiveEpics(),
+        circuitBreaker: false,
+        connectedAt: doc.updatedAt || new Date().toISOString(),
+        lastSyncAt: null,
+        lastError: null,
+      };
+      portfolios.push(dhanPortfolio);
       hydratedCount += 1;
     } else if (dec.payload.identifier && dec.payload.password && dec.payload.apiKey) {
       // Avoid duplicating primary Capital.com account already loaded in portfolios[0]
@@ -2492,12 +2634,16 @@ async function hydrateBrokerAccountsFromFirestore(): Promise<number> {
 }
 
 function getPortfolioDedupKey(p: LivePortfolio): string {
-  const broker = p.brokerType === 'EXNESS' ? 'EXNESS' : 'CAPITAL_COM';
+  const broker = p.brokerType === 'EXNESS' ? 'EXNESS' : p.brokerType === 'DHAN' ? 'DHAN' : 'CAPITAL_COM';
   const normAccountId = String(p.accountId || '').trim().toLowerCase();
   const normIdentifier = String(p.identifier || '').trim().toLowerCase();
   if (broker === 'EXNESS') {
     const idKey = normAccountId || normIdentifier.replace(/^exness:/, '');
     return idKey ? `EXNESS:${idKey}` : `EXNESS:id:${p.id}`;
+  }
+  if (broker === 'DHAN') {
+    const idKey = normAccountId || normIdentifier.replace(/^dhan:/, '');
+    return idKey ? `DHAN:${idKey}` : `DHAN:id:${p.id}`;
   }
   if (normAccountId) {
     return `CAPITAL_COM:acct:${normAccountId}`;
@@ -3536,7 +3682,7 @@ let renkoCheckpoints: Record<SymbolEpic, SymbolRenkoCheckpoints> = {
   USOIL: {},
 };
 
-let lastEvaluatedRenkoSource: Record<SymbolEpic, 'NONE' | 'CACHED_SEED' | 'CAPITAL' | 'EXNESS' | 'YAHOO' | 'SYNTHETIC'> = {
+let lastEvaluatedRenkoSource: Record<SymbolEpic, 'NONE' | 'CACHED_SEED' | 'CAPITAL' | 'EXNESS' | 'DHAN' | 'YAHOO' | 'SYNTHETIC'> = {
   XAUUSD: 'NONE',
   US100: 'NONE',
   ETHUSD: 'NONE',
@@ -4144,7 +4290,7 @@ const candleCache: Record<
   USOIL: [],
 };
 
-const candleCacheSource: Record<SymbolEpic, 'NONE' | 'CACHED_SEED' | 'CAPITAL' | 'EXNESS' | 'YAHOO'> = {
+const candleCacheSource: Record<SymbolEpic, 'NONE' | 'CACHED_SEED' | 'CAPITAL' | 'EXNESS' | 'DHAN' | 'YAHOO'> = {
   XAUUSD: 'NONE',
   US100: 'NONE',
   ETHUSD: 'NONE',
@@ -4159,6 +4305,8 @@ const lastCapitalCandleFetchTs: Record<SymbolEpic, number> = {
   BTCUSD: 0,
   USOIL: 0,
 };
+
+const lastDhanCandleFetchTs: Record<SymbolEpic, number> = {};
 
 export const customInstrumentsRegistry: Record<string, CustomInstrumentMetadata> = {};
 
@@ -4277,6 +4425,9 @@ export function registerCustomInstrumentInMemory(
     unitDescription: meta.unitDescription || `Capital.com ${brokerEpic} (Min ${meta.minDealSize})`,
     addedAt: meta.addedAt || new Date().toISOString(),
     addedBy: meta.addedBy,
+    ...(meta.dhanSecurityId ? { dhanSecurityId: String(meta.dhanSecurityId).trim() } : {}),
+    ...(meta.dhanExchangeSegment ? { dhanExchangeSegment: String(meta.dhanExchangeSegment).trim().toUpperCase() } : {}),
+    ...(meta.dhanInstrumentType ? { dhanInstrumentType: String(meta.dhanInstrumentType).trim().toUpperCase() } : {}),
   };
 
   customInstrumentsRegistry[epic] = normalizedMeta;
@@ -4372,6 +4523,9 @@ export function registerCustomInstrumentInMemory(
     shortTag: normalizedMeta.shortTag,
     name: normalizedMeta.name,
     category: normalizedMeta.category,
+    ...(normalizedMeta.dhanSecurityId ? { dhanSecurityId: normalizedMeta.dhanSecurityId } : {}),
+    ...(normalizedMeta.dhanExchangeSegment ? { dhanExchangeSegment: normalizedMeta.dhanExchangeSegment } : {}),
+    ...(normalizedMeta.dhanInstrumentType ? { dhanInstrumentType: normalizedMeta.dhanInstrumentType } : {}),
     yahooTicker: '',
     bid,
     ask,
@@ -6315,7 +6469,7 @@ let sessionRefreshPromise: Promise<boolean> | null = null;
  * Single-flight Capital.com session manager. Never logs secrets/tokens.
  */
 async function ensureCapitalSession(acct: LivePortfolio, forceRefresh = false): Promise<boolean> {
-  if (!acct || acct.brokerType === 'EXNESS') {
+  if (!acct || acct.brokerType === 'EXNESS' || acct.brokerType === 'DHAN') {
     return false;
   }
   if (!acct.apiKey || !acct.identifier || !acct.password) {
@@ -6673,6 +6827,126 @@ async function syncSingleMemberAccount(acct: LivePortfolio): Promise<{ ok: boole
     return { ok: true };
   }
 
+  if (acct.brokerType === 'DHAN') {
+    const dCreds = getDhanCredsForPortfolio(acct);
+    if (!dCreds) {
+      acct.connected = false;
+      acct.lastError = 'Dhan access token is not active. Connect or refresh token in Broker tab.';
+      return { ok: false, error: acct.lastError };
+    }
+    const dSync = await verifyAndSyncDhanAccount(dCreds);
+    if (!dSync.ok) {
+      acct.connected = false;
+      acct.lastError = dSync.error;
+      return { ok: false, error: dSync.error };
+    }
+    const snap = dSync.snapshot;
+    acct.currency = 'INR';
+    acct.leverage = acct.leverage || 5;
+    acct.balance = snap.balance;
+    acct.equity = snap.equity;
+    acct.availableMargin = snap.availableMargin;
+    acct.marginUsed = snap.usedMargin;
+    if (!acct.dayStartEquity && acct.equity > 0) acct.dayStartEquity = acct.equity;
+    acct.realizedPnl = snap.realizedPnl;
+    acct.unrealizedPnl = snap.unrealizedPnl;
+    acct.totalPnl = Number((snap.realizedPnl + snap.unrealizedPnl).toFixed(2));
+    acct.openPositionsCount = snap.positions.length;
+    acct.workingOrdersCount = snap.orders.length;
+    acct.connected = true;
+    acct.lastError = null;
+    acct.lastSyncAt = new Date().toISOString();
+
+    const syncedDhanPositions: ActivePosition[] = [];
+    const nowIso = acct.lastSyncAt;
+    for (const p of snap.positions) {
+      const appEpic = symbolsState[p.tradingSymbol.toUpperCase()]
+        ? p.tradingSymbol.toUpperCase()
+        : p.tradingSymbol.toUpperCase();
+      const sym = symbolsState[appEpic];
+      const dir: 'BUY' | 'SELL' = p.side === 'sell' ? 'SELL' : 'BUY';
+      const markPx = sym && sym.cmp > 0 ? sym.cmp : p.costPrice;
+      const isAutoOwned = isExplicitlyBotOwnedDeal(p.positionId, appEpic, 'AUTO');
+      const isManualStratOwned = !isAutoOwned && isExplicitlyBotOwnedDeal(p.positionId, appEpic, 'MANUAL');
+      syncedDhanPositions.push({
+        id: p.positionId,
+        dealId: p.positionId,
+        portfolioId: acct.id,
+        accountId: acct.accountId,
+        brokerType: 'DHAN',
+        accountName: acct.name,
+        epic: appEpic,
+        direction: dir,
+        lotIndex: 0,
+        lotType: isAutoOwned || isManualStratOwned ? 'EDGE_STOP' : 'MANUAL_POSITION',
+        origin: isAutoOwned ? 'AUTO' : isManualStratOwned ? 'MANUAL' : 'CHART',
+        executionCategory: isAutoOwned ? 'AUTO' : isManualStratOwned ? 'MANUAL' : 'CHART',
+        ownershipCategory: isAutoOwned ? 'YOUTRA_AUTO' : isManualStratOwned ? 'YOUTRA_MANUAL' : 'YOUTRA_CHART',
+        provenance: 'LIVE_CAPITAL_API',
+        lifecycleState: 'FILLED_CONFIRMED',
+        leg: isAutoOwned || isManualStratOwned ? 'LEG1' : 'MANUAL',
+        waveId: null,
+        orderStatus: 'FILLED',
+        entryPrice: p.costPrice,
+        currentPrice: markPx,
+        size: p.quantity,
+        marginPct: sym?.config?.lot1MarginPct ?? 0,
+        sl: 0,
+        tp: null,
+        brokerStopLevel: null,
+        brokerStopVerified: false,
+        brokerTpLevel: null,
+        brokerTpVerified: false,
+        protectionStatus: 'UNPROTECTED',
+        protectionAlert: null,
+        openTime: nowIso,
+        unrealizedPnl: Number(p.unrealizedProfit.toFixed(2)),
+      });
+    }
+    for (const o of snap.orders) {
+      const appEpic = o.tradingSymbol.toUpperCase();
+      const sym = symbolsState[appEpic];
+      const isAutoOwned = isExplicitlyBotOwnedDeal(o.orderId, appEpic, 'AUTO');
+      const isManualStratOwned = !isAutoOwned && isExplicitlyBotOwnedDeal(o.orderId, appEpic, 'MANUAL');
+      syncedDhanPositions.push({
+        id: o.orderId,
+        dealId: o.orderId,
+        portfolioId: acct.id,
+        accountId: acct.accountId,
+        brokerType: 'DHAN',
+        accountName: acct.name,
+        epic: appEpic,
+        direction: o.transactionType,
+        lotIndex: 1,
+        lotType: isAutoOwned || isManualStratOwned ? 'PULLBACK_50' : 'MANUAL_LIMIT',
+        origin: isAutoOwned ? 'AUTO' : isManualStratOwned ? 'MANUAL' : 'CHART',
+        executionCategory: isAutoOwned ? 'AUTO' : isManualStratOwned ? 'MANUAL' : 'CHART',
+        ownershipCategory: isAutoOwned ? 'YOUTRA_AUTO' : isManualStratOwned ? 'YOUTRA_MANUAL' : 'YOUTRA_CHART',
+        provenance: 'LIVE_CAPITAL_API',
+        lifecycleState: 'WORKING_CONFIRMED',
+        leg: isAutoOwned || isManualStratOwned ? 'LEG2' : 'MANUAL',
+        waveId: null,
+        orderStatus: 'WORKING',
+        entryPrice: o.price,
+        currentPrice: sym?.cmp || o.price,
+        size: o.remainingQuantity || o.quantity,
+        marginPct: sym?.config?.lot2MarginPct ?? 0,
+        sl: 0,
+        tp: null,
+        brokerStopLevel: null,
+        brokerStopVerified: false,
+        brokerTpLevel: null,
+        brokerTpVerified: false,
+        protectionStatus: 'UNPROTECTED',
+        protectionAlert: null,
+        openTime: o.createTime || nowIso,
+        unrealizedPnl: 0,
+      });
+    }
+    memberPositionsByPortfolioId[acct.id] = syncedDhanPositions;
+    return { ok: true };
+  }
+
   if (acct.brokerType === 'EXNESS') {
     const creds = getExnessCredsForPortfolio(acct);
     if (!creds) {
@@ -6994,8 +7268,10 @@ let lastSecondaryMemberSyncMs = 0;
 
 async function syncSecondaryMemberAccounts(force = false): Promise<void> {
   const primaryCap = getPrimaryCapitalPortfolio();
-  // Sync ALL Exness accounts (even if Exness is at index 0) PLUS any secondary Capital.com accounts
-  const targets = portfolios.filter(acct => acct.brokerType === 'EXNESS' || acct !== primaryCap);
+  // Sync ALL Exness & Dhan accounts (even if at index 0) PLUS any secondary Capital.com accounts
+  const targets = portfolios.filter(
+    acct => acct.brokerType === 'EXNESS' || acct.brokerType === 'DHAN' || acct !== primaryCap
+  );
   if (targets.length === 0) return;
   const now = Date.now();
   if (!force && now - lastSecondaryMemberSyncMs < 15_000) return;
@@ -7073,6 +7349,57 @@ async function mirrorLimitOrderToSecondaryAccounts(
           } else {
             member.lastError = r.error || 'Mirror limit order failed';
           }
+          return;
+        }
+
+        if (member.brokerType === 'DHAN') {
+          const dCreds = getDhanCredsForPortfolio(member);
+          if (!dCreds) {
+            addLog('WARN', member.name, params.epic, '[DHAN MIRROR SKIPPED] Dhan access token unavailable.');
+            return;
+          }
+          const symObj = symbolsState[params.epic];
+          const resolved =
+            symObj?.dhanSecurityId && symObj?.dhanExchangeSegment
+              ? {
+                  securityId: symObj.dhanSecurityId,
+                  exchangeSegment: symObj.dhanExchangeSegment as DhanExchangeSegment,
+                  lotSize: symObj.brokerSpecs?.lotSize || symObj.minDealSize || 1,
+                  tradingSymbol: symObj.epic,
+                }
+              : await resolveDhanInstrument(params.epic);
+          if (!resolved || resolved.exchangeSegment === 'IDX_I') {
+            return;
+          }
+          const dRes = await placeDhanOrder(dCreds, {
+            securityId: resolved.securityId,
+            exchangeSegment: resolved.exchangeSegment,
+            transactionType: params.direction,
+            orderType: 'LIMIT',
+            quantity: scaledSize,
+            lotSize: resolved.lotSize,
+            price: params.level,
+            productType: member.dhanProductType,
+          });
+          if (!dRes.ok) {
+            member.lastError = dRes.error || dRes.errorCode || 'Dhan limit order failed';
+            addLog('WARN', member.name, params.epic, `[DHAN MIRROR REJECTED] LIMIT ${params.direction} ${scaledSize} ${resolved.tradingSymbol} @ ₹${params.level}: ${member.lastError}`);
+            return;
+          }
+          const mirroredId = dRes.orderId || `dhan-ord-${Date.now()}`;
+          memberDealMap[primaryDealId] = memberDealMap[primaryDealId] || [];
+          memberDealMap[primaryDealId].push({
+            portfolioId: member.id,
+            portfolioName: member.name,
+            dealId: mirroredId,
+            dealReference: dRes.correlationId,
+            epic: params.epic,
+            brokerEpic: `${resolved.exchangeSegment}:${resolved.securityId}`,
+            type: 'WORKING',
+            createdAt: new Date().toISOString(),
+          });
+          member.lastError = null;
+          addLog('SUCCESS', member.name, params.epic, `[DHAN MIRROR] Placed LIMIT ${params.direction} ${scaledSize} ${resolved.tradingSymbol} @ ₹${params.level} (orderId=${mirroredId}).`);
           return;
         }
 
@@ -7250,6 +7577,56 @@ async function mirrorMarketOrderToSecondaryAccounts(
           return;
         }
 
+        if (member.brokerType === 'DHAN') {
+          const dCreds = getDhanCredsForPortfolio(member);
+          if (!dCreds) {
+            addLog('WARN', member.name, params.epic, '[DHAN MIRROR SKIPPED] Dhan access token unavailable.');
+            return;
+          }
+          const symObj = symbolsState[params.epic];
+          const resolved =
+            symObj?.dhanSecurityId && symObj?.dhanExchangeSegment
+              ? {
+                  securityId: symObj.dhanSecurityId,
+                  exchangeSegment: symObj.dhanExchangeSegment as DhanExchangeSegment,
+                  lotSize: symObj.brokerSpecs?.lotSize || symObj.minDealSize || 1,
+                  tradingSymbol: symObj.epic,
+                }
+              : await resolveDhanInstrument(params.epic);
+          if (!resolved || resolved.exchangeSegment === 'IDX_I') {
+            return;
+          }
+          const dRes = await placeDhanOrder(dCreds, {
+            securityId: resolved.securityId,
+            exchangeSegment: resolved.exchangeSegment,
+            transactionType: params.direction,
+            orderType: 'MARKET',
+            quantity: scaledSize,
+            lotSize: resolved.lotSize,
+            productType: member.dhanProductType,
+          });
+          if (!dRes.ok) {
+            member.lastError = dRes.error || dRes.errorCode || 'Dhan market order failed';
+            addLog('WARN', member.name, params.epic, `[DHAN MIRROR REJECTED] MARKET ${params.direction} ${scaledSize} ${resolved.tradingSymbol}: ${member.lastError}`);
+            return;
+          }
+          const mirroredId = dRes.orderId || `dhan-pos-${Date.now()}`;
+          memberDealMap[primaryDealId] = memberDealMap[primaryDealId] || [];
+          memberDealMap[primaryDealId].push({
+            portfolioId: member.id,
+            portfolioName: member.name,
+            dealId: mirroredId,
+            dealReference: dRes.correlationId,
+            epic: params.epic,
+            brokerEpic: `${resolved.exchangeSegment}:${resolved.securityId}`,
+            type: 'POSITION',
+            createdAt: new Date().toISOString(),
+          });
+          member.lastError = null;
+          addLog('SUCCESS', member.name, params.epic, `[DHAN MIRROR] Placed MARKET ${params.direction} ${scaledSize} ${resolved.tradingSymbol} (orderId=${mirroredId}).`);
+          return;
+        }
+
         if (member.brokerType === 'EXNESS') {
           const exCreds = getExnessCredsForPortfolio(member);
           if (!exCreds) {
@@ -7380,6 +7757,13 @@ async function mirrorCancelWorkingOrderToSecondaryAccounts(primaryDealId: string
           });
           return;
         }
+        if (member.brokerType === 'DHAN') {
+          const dCreds = getDhanCredsForPortfolio(member);
+          if (!dCreds) return;
+          await cancelDhanOrder(dCreds, entry.dealId);
+          addLog('INFO', member.name, epic, `[DHAN MIRROR] Cancelled mirrored order ${entry.dealId}.`);
+          return;
+        }
         if (member.brokerType === 'EXNESS') {
           const exCreds = getExnessCredsForPortfolio(member);
           if (!exCreds) return;
@@ -7426,6 +7810,27 @@ async function mirrorClosePositionToSecondaryAccounts(primaryDealId: string, epi
             epic,
             dealId: entry.dealId,
           });
+          return;
+        }
+        if (member.brokerType === 'DHAN') {
+          const dCreds = getDhanCredsForPortfolio(member);
+          if (!dCreds) return;
+          const posRes = await getDhanPositions(dCreds);
+          if (posRes.ok) {
+            const match = posRes.positions.find(
+              p => p.positionId === entry.dealId || p.tradingSymbol.toUpperCase() === epic.toUpperCase()
+            );
+            if (match && match.quantity > 0) {
+              await closeDhanPosition(dCreds, {
+                securityId: match.securityId,
+                exchangeSegment: match.exchangeSegment,
+                productType: match.productType,
+                openSide: match.side,
+                quantity: match.quantity,
+              });
+            }
+          }
+          addLog('INFO', member.name, epic, `[DHAN MIRROR] Closed mirrored position ${entry.dealId}.`);
           return;
         }
         if (member.brokerType === 'EXNESS') {
@@ -10323,8 +10728,95 @@ export async function brokerSubmitWorkingLimit(params: {
 
   const capAcct = getPrimaryCapitalPortfolio();
   const exAcct = !capAcct ? getPrimaryExnessPortfolio() : null;
-  if (!capAcct && !exAcct) {
-    return { status: 'REJECTED', dealId: '', category: 'BROKER_REJECTED', reason: 'No connected broker account (Capital.com or Exness)' };
+  const dhanAcct = getPrimaryDhanPortfolio();
+  const routeToDhan = Boolean(dhanAcct && (isDhanInstrumentSymbol(params.epic) || (!capAcct && !exAcct)));
+
+  if (!capAcct && !exAcct && !dhanAcct) {
+    return { status: 'REJECTED', dealId: '', category: 'BROKER_REJECTED', reason: 'No connected broker account (Capital.com, Exness, or Dhan)' };
+  }
+
+  // Dhan LIVE execution for Indian Market instruments (or when Dhan is sole primary broker)
+  if (routeToDhan && dhanAcct) {
+    if (!isManual) {
+      const boundaryCheck = await verifyExecutionLeaseAtBoundary(params.epic, 'WORKING_LIMIT');
+      if (!boundaryCheck.ok) {
+        addLog('ERROR', 'Fencing-Boundary', params.epic, `[BOUNDARY_BLOCKED] ${boundaryCheck.reason}`);
+        return {
+          status: 'REJECTED',
+          dealId: '',
+          category: 'BROKER_REJECTED',
+          reason: boundaryCheck.reason || 'Execution lease check failed at socket boundary',
+        };
+      }
+    }
+    const dCreds = getDhanCredsForPortfolio(dhanAcct);
+    if (!dCreds) {
+      return {
+        status: 'REJECTED',
+        dealId: '',
+        category: 'EXPIRED_SESSION',
+        reason: 'Dhan LIVE access token unavailable. Refresh or reconnect Dhan in Broker tab.',
+      };
+    }
+    const symD = symbolsState[params.epic];
+    const resolved =
+      symD?.dhanSecurityId && symD?.dhanExchangeSegment
+        ? {
+            securityId: symD.dhanSecurityId,
+            exchangeSegment: symD.dhanExchangeSegment as DhanExchangeSegment,
+            lotSize: symD.brokerSpecs?.lotSize || symD.minDealSize || 1,
+            tradingSymbol: symD.epic,
+          }
+        : await resolveDhanInstrument(params.epic);
+    if (!resolved) {
+      return {
+        status: 'REJECTED',
+        dealId: '',
+        category: 'BROKER_REJECTED',
+        reason: `Instrument "${params.epic}" is not mapped to an Indian Market Dhan scrip.`,
+      };
+    }
+    const orderLevelDhan = symD ? rnd(params.level, symD.tick) : params.level;
+    const dRes = await placeDhanOrder(dCreds, {
+      securityId: resolved.securityId,
+      exchangeSegment: resolved.exchangeSegment,
+      transactionType: params.direction,
+      orderType: 'LIMIT',
+      quantity: params.size,
+      lotSize: resolved.lotSize,
+      price: orderLevelDhan,
+      productType: dhanAcct.dhanProductType,
+      correlationId: params.intentId ? params.intentId.slice(0, 25) : undefined,
+    });
+    if (!dRes.ok) {
+      const reason = dRes.error || dRes.errorCode || 'Dhan pending limit order rejected.';
+      dhanAcct.lastError = reason;
+      addLog('ERROR', dhanAcct.name, params.epic, `[DHAN LIMIT REJECTED] ${params.direction} ${params.size} ${resolved.tradingSymbol} @ ₹${orderLevelDhan}: ${reason}`);
+      return {
+        status: 'REJECTED',
+        dealId: '',
+        category: classifyBrokerRejection(dRes.statusCode || 400, reason),
+        reason,
+      };
+    }
+    const dealId = String(dRes.orderId || `dhan-ord-${Date.now()}`);
+    dhanAcct.lastError = null;
+    addLog(
+      'SUCCESS',
+      dhanAcct.name,
+      params.epic,
+      `[DHAN LIMIT ACCEPTED] ${params.direction} ${params.size} ${resolved.tradingSymbol} @ ₹${orderLevelDhan} (orderId=${dealId})`,
+      { provenance: 'LIVE_CAPITAL_API', brokerConfirmed: true, dealId, dealReference: dRes.correlationId }
+    );
+    await mirrorLimitOrderToSecondaryAccounts(dealId, params, dhanAcct.id);
+    setTimeout(() => {
+      void syncSingleMemberAccount(dhanAcct).catch(() => {});
+    }, 600);
+    return {
+      status: 'ACCEPTED',
+      dealId,
+      entryPrice: orderLevelDhan,
+    };
   }
 
   // Standalone Exness LIVE primary execution when no Capital.com account is connected
@@ -10798,8 +11290,97 @@ export async function brokerSubmitMarketOrder(params: {
 
   const capAcct = getPrimaryCapitalPortfolio();
   const exAcct = !capAcct ? getPrimaryExnessPortfolio() : null;
-  if (!capAcct && !exAcct) {
-    return { status: 'REJECTED', dealId: '', entryPrice: estPrice, category: 'BROKER_REJECTED', reason: 'No connected broker account (Capital.com or Exness)' };
+  const dhanAcct = getPrimaryDhanPortfolio();
+  const routeToDhan = Boolean(dhanAcct && (isDhanInstrumentSymbol(params.epic) || (!capAcct && !exAcct)));
+
+  if (!capAcct && !exAcct && !dhanAcct) {
+    return { status: 'REJECTED', dealId: '', entryPrice: estPrice, category: 'BROKER_REJECTED', reason: 'No connected broker account (Capital.com, Exness, or Dhan)' };
+  }
+
+  // Dhan LIVE execution for Indian Market instruments (or when Dhan is sole primary broker)
+  if (routeToDhan && dhanAcct) {
+    if (!isManual) {
+      const boundaryCheck = await verifyExecutionLeaseAtBoundary(params.epic, 'MARKET_ORDER');
+      if (!boundaryCheck.ok) {
+        addLog('ERROR', 'Fencing-Boundary', params.epic, `[BOUNDARY_BLOCKED] ${boundaryCheck.reason}`);
+        return {
+          status: 'REJECTED',
+          dealId: '',
+          entryPrice: estPrice,
+          category: 'BROKER_REJECTED',
+          reason: boundaryCheck.reason || 'Execution lease check failed at socket boundary',
+        };
+      }
+    }
+    const dCreds = getDhanCredsForPortfolio(dhanAcct);
+    if (!dCreds) {
+      return {
+        status: 'REJECTED',
+        dealId: '',
+        entryPrice: estPrice,
+        category: 'EXPIRED_SESSION',
+        reason: 'Dhan LIVE access token unavailable. Refresh or reconnect Dhan in Broker tab.',
+      };
+    }
+    const symD = symbolsState[params.epic];
+    const resolved =
+      symD?.dhanSecurityId && symD?.dhanExchangeSegment
+        ? {
+            securityId: symD.dhanSecurityId,
+            exchangeSegment: symD.dhanExchangeSegment as DhanExchangeSegment,
+            lotSize: symD.brokerSpecs?.lotSize || symD.minDealSize || 1,
+            tradingSymbol: symD.epic,
+          }
+        : await resolveDhanInstrument(params.epic);
+    if (!resolved) {
+      return {
+        status: 'REJECTED',
+        dealId: '',
+        entryPrice: estPrice,
+        category: 'BROKER_REJECTED',
+        reason: `Instrument "${params.epic}" is not mapped to an Indian Market Dhan scrip.`,
+      };
+    }
+    const dRes = await placeDhanOrder(dCreds, {
+      securityId: resolved.securityId,
+      exchangeSegment: resolved.exchangeSegment,
+      transactionType: params.direction,
+      orderType: 'MARKET',
+      quantity: params.size,
+      lotSize: resolved.lotSize,
+      productType: dhanAcct.dhanProductType,
+      correlationId: params.intentId ? params.intentId.slice(0, 25) : undefined,
+    });
+    if (!dRes.ok) {
+      const reason = dRes.error || dRes.errorCode || 'Dhan market order rejected.';
+      dhanAcct.lastError = reason;
+      addLog('ERROR', dhanAcct.name, params.epic, `[DHAN MARKET REJECTED] ${params.direction} ${params.size} ${resolved.tradingSymbol}: ${reason}`);
+      return {
+        status: 'REJECTED',
+        dealId: '',
+        entryPrice: estPrice,
+        category: classifyBrokerRejection(dRes.statusCode || 400, reason),
+        reason,
+      };
+    }
+    const dealId = String(dRes.orderId || `dhan-pos-${Date.now()}`);
+    dhanAcct.lastError = null;
+    addLog(
+      'SUCCESS',
+      dhanAcct.name,
+      params.epic,
+      `[DHAN MARKET FILLED] ${params.direction} ${params.size} ${resolved.tradingSymbol} @ ₹${estPrice} (orderId=${dealId})`,
+      { provenance: 'LIVE_CAPITAL_API', brokerConfirmed: true, dealId, dealReference: dRes.correlationId }
+    );
+    await mirrorMarketOrderToSecondaryAccounts(dealId, params, dhanAcct.id);
+    setTimeout(() => {
+      void syncSingleMemberAccount(dhanAcct).catch(() => {});
+    }, 600);
+    return {
+      status: 'ACCEPTED',
+      dealId,
+      entryPrice: estPrice,
+    };
   }
 
   // Standalone Exness LIVE primary execution when no Capital.com account is connected
@@ -11219,9 +11800,42 @@ export async function brokerCancelWorkingOrder(
   }
   const capAcct = getPrimaryCapitalPortfolio();
   const exAcct = !capAcct ? getPrimaryExnessPortfolio() : null;
-  if (!capAcct && !exAcct) return true;
+  const dhanAcct = getPrimaryDhanPortfolio();
+  const routeToDhan = Boolean(dhanAcct && (isDhanInstrumentSymbol(epic) || (!capAcct && !exAcct)));
+  if (!capAcct && !exAcct && !dhanAcct) return true;
   const origin = meta?.origin || 'AUTO';
   const isManual = origin === 'MANUAL';
+
+  if (routeToDhan && dhanAcct) {
+    if (!isManual) {
+      const boundaryCheck = await verifyExecutionLeaseAtBoundary(epic, 'CANCEL_WORKING_ORDER');
+      if (!boundaryCheck.ok) {
+        addLog('ERROR', 'Fencing-Boundary', epic, `[BOUNDARY_BLOCKED] ${boundaryCheck.reason}`);
+        return false;
+      }
+    } else {
+      if (meta?.explicitUserConfirmation !== true) return false;
+      if (!(await shouldAllowPreviewInMemoryFallback()) && !isValidServerManualGrant(meta?.serverGrant)) {
+        addLog('ERROR', 'Manual-Guard', epic, `[MANUAL_SERVER_AUTHORIZATION_REQUIRED] Cancel refused without server grant.`);
+        return false;
+      }
+    }
+    const dCreds = getDhanCredsForPortfolio(dhanAcct);
+    if (!dCreds) return false;
+    const cancelRes = await cancelDhanOrder(dCreds, dealId);
+    if (!cancelRes.ok && cancelRes.statusCode !== 404) {
+      addLog('ERROR', dhanAcct.name, epic, `[DHAN CANCEL FAILED] orderId=${dealId}: ${cancelRes.error || cancelRes.errorCode}`);
+      return false;
+    }
+    markDealClosed(dealId);
+    positions = positions.filter(p => p.id !== dealId && p.dealId !== dealId);
+    addLog('INFO', dhanAcct.name, epic, `[DHAN CANCELLED] Cancelled pending order ${dealId}.`);
+    await mirrorCancelWorkingOrderToSecondaryAccounts(dealId, epic);
+    setTimeout(() => {
+      void syncSingleMemberAccount(dhanAcct).catch(() => {});
+    }, 500);
+    return true;
+  }
 
   if (!capAcct && exAcct) {
     if (!isManual) {
@@ -11555,9 +12169,58 @@ export async function brokerClosePosition(
   }
   const capAcct = getPrimaryCapitalPortfolio();
   const exAcct = !capAcct ? getPrimaryExnessPortfolio() : null;
-  if (!capAcct && !exAcct) return true;
+  const dhanAcct = getPrimaryDhanPortfolio();
+  const routeToDhan = Boolean(dhanAcct && (isDhanInstrumentSymbol(epic) || (!capAcct && !exAcct)));
+  if (!capAcct && !exAcct && !dhanAcct) return true;
   const origin = meta?.origin || 'AUTO';
   const isManual = origin === 'MANUAL';
+
+  if (routeToDhan && dhanAcct) {
+    if (!isManual) {
+      const boundaryCheck = await verifyExecutionLeaseAtBoundary(epic, 'CLOSE_POSITION');
+      if (!boundaryCheck.ok) {
+        addLog('ERROR', 'Fencing-Boundary', epic, `[BOUNDARY_BLOCKED] ${boundaryCheck.reason}`);
+        return false;
+      }
+    } else {
+      if (meta?.explicitUserConfirmation !== true) return false;
+      if (!(await shouldAllowPreviewInMemoryFallback()) && !isValidServerManualGrant(meta?.serverGrant)) {
+        addLog('ERROR', 'Manual-Guard', epic, `[MANUAL_SERVER_AUTHORIZATION_REQUIRED] Close refused without server grant.`);
+        return false;
+      }
+    }
+    const dCreds = getDhanCredsForPortfolio(dhanAcct);
+    if (!dCreds) return false;
+    const posRes = await getDhanPositions(dCreds);
+    const match = posRes.ok
+      ? posRes.positions.find(
+          p => p.positionId === dealId || p.tradingSymbol.toUpperCase() === epic.toUpperCase()
+        )
+      : null;
+    if (match && match.quantity > 0) {
+      const closeRes = await closeDhanPosition(dCreds, {
+        securityId: match.securityId,
+        exchangeSegment: match.exchangeSegment,
+        productType: match.productType,
+        openSide: match.side,
+        quantity: match.quantity,
+      });
+      if (!closeRes.ok) {
+        addLog('ERROR', dhanAcct.name, epic, `[DHAN CLOSE FAILED] positionId=${dealId}: ${closeRes.error || closeRes.errorCode}`);
+        return false;
+      }
+    } else {
+      await cancelDhanOrder(dCreds, dealId).catch(() => {});
+    }
+    markDealClosed(dealId);
+    positions = positions.filter(p => p.id !== dealId && p.dealId !== dealId);
+    addLog('INFO', dhanAcct.name, epic, `[DHAN CLOSED] Closed position ${dealId}.`);
+    await mirrorClosePositionToSecondaryAccounts(dealId, epic);
+    setTimeout(() => {
+      void syncSingleMemberAccount(dhanAcct).catch(() => {});
+    }, 500);
+    return true;
+  }
 
   if (!capAcct && exAcct) {
     if (!isManual) {
@@ -16211,11 +16874,13 @@ export async function recomputeRenkoForSymbol(
 
   // Resolve active data source and enforce strict CACHED_SEED vs CAPITAL vs YAHOO state isolation
   const isLiveCacheCall = candles === candleCache[sym.epic];
-  const activeSource: 'CAPITAL' | 'EXNESS' | 'YAHOO' | 'CACHED_SEED' | 'SYNTHETIC' =
+  const activeSource: 'CAPITAL' | 'EXNESS' | 'DHAN' | 'YAHOO' | 'CACHED_SEED' | 'SYNTHETIC' =
     isLiveCacheCall && candleCacheSource[sym.epic] === 'CAPITAL'
       ? 'CAPITAL'
       : isLiveCacheCall && candleCacheSource[sym.epic] === 'EXNESS'
       ? 'EXNESS'
+      : isLiveCacheCall && candleCacheSource[sym.epic] === 'DHAN'
+      ? 'DHAN'
       : isLiveCacheCall && candleCacheSource[sym.epic] === 'CACHED_SEED'
       ? 'CACHED_SEED'
       : isLiveCacheCall && candleCacheSource[sym.epic] === 'YAHOO'
@@ -16224,6 +16889,8 @@ export async function recomputeRenkoForSymbol(
       ? 'CAPITAL'
       : sym.dataSource === 'EXNESS'
       ? 'EXNESS'
+      : sym.dataSource === 'DHAN'
+      ? 'DHAN'
       : sym.dataSource === 'CACHED_SEED'
       ? 'CACHED_SEED'
       : sym.dataSource === 'YAHOO'
@@ -16789,6 +17456,7 @@ async function fetchLiveMarketDataForSymbol(epic: SymbolEpic) {
       livePrice > 0 &&
       candleCacheSource[epic] !== 'CAPITAL' &&
       candleCacheSource[epic] !== 'EXNESS' &&
+      candleCacheSource[epic] !== 'DHAN' &&
       candleCacheSource[epic] !== 'CACHED_SEED'
     ) {
       candleCache[epic] = parsedCandles;
@@ -18396,6 +19064,189 @@ export async function syncPrimaryExnessBrokerState(forceCandles = false): Promis
   return primaryExnessSyncInFlight;
 }
 
+function buildDhanBrokerSpecs(inst: DhanInstrumentInfo): InstrumentBrokerSpecs {
+  const nowIso = new Date().toISOString();
+  const marginPct = inst.exchangeSegment === 'NSE_EQ' || inst.exchangeSegment === 'BSE_EQ' ? 20 : 15;
+  return {
+    brokerEpic: `DHAN:${inst.exchangeSegment}:${inst.securityId}`,
+    currency: 'INR',
+    lotSize: inst.lotSize || 1,
+    marginFactor: marginPct,
+    marginFactorUnit: 'PERCENTAGE',
+    marginFactorPct: marginPct,
+    effectiveLeverage: Math.max(1, Math.round(100 / marginPct)),
+    minDealSize: inst.lotSize || 1,
+    minSizeIncrement: inst.lotSize || 1,
+    maxDealSize: (inst.lotSize || 1) * 5000,
+    minStopOrProfitDistancePct: 0,
+    minStopOrProfitDistancePts: inst.tickSize || 0.05,
+    marketStatus: 'TRADEABLE',
+    lastQuoteAt: nowIso,
+    lastSpecsSyncAt: nowIso,
+  };
+}
+
+async function syncDhanCandlesAndQuoteForSymbol(
+  creds: DhanCredentials,
+  epic: SymbolEpic,
+  forceFull = false
+): Promise<boolean> {
+  const sym = symbolsState[epic];
+  if (!sym || !sym.dhanSecurityId || !sym.dhanExchangeSegment) return false;
+  const nowMs = Date.now();
+  const isInitialLoad = forceFull || candleCacheSource[epic] !== 'DHAN' || (candleCache[epic]?.length || 0) < 40;
+  const lastFetch = lastDhanCandleFetchTs[epic] || 0;
+
+  if (!isInitialLoad && nowMs - lastFetch < 10_000) {
+    return candleCacheSource[epic] === 'DHAN';
+  }
+
+  try {
+    const seg = sym.dhanExchangeSegment as DhanExchangeSegment;
+    const instType = sym.dhanInstrumentType || (seg === 'IDX_I' ? 'INDEX' : 'EQUITY');
+    const [candlesRes, quoteRes] = await Promise.all([
+      getDhanIntradayCandles(creds, {
+        securityId: sym.dhanSecurityId,
+        exchangeSegment: seg,
+        instrument: instType,
+        interval: '15',
+        daysBack: isInitialLoad ? 15 : 4,
+      }),
+      getDhanQuotes(creds, [{ securityId: sym.dhanSecurityId, exchangeSegment: seg }]).catch(() => ({
+        ok: false as const,
+        status: 0,
+        error: '',
+      })),
+    ]);
+
+    const quoteData = quoteRes.ok ? quoteRes.quotes[`${seg}:${sym.dhanSecurityId}`] : undefined;
+
+    if (candlesRes.ok && candlesRes.candles.length > 0) {
+      lastDhanCandleFetchTs[epic] = nowMs;
+      const parsedBars = candlesRes.candles.map((c, idx) => ({
+        timestamp: Math.floor(c.timestamp / 1000),
+        open: c.open,
+        high: c.high,
+        low: c.low,
+        close: c.close,
+        confirmed: idx < candlesRes.candles.length - 1,
+      }));
+      if (isInitialLoad) {
+        const switched = candleCacheSource[epic] !== 'DHAN';
+        candleCache[epic] = parsedBars;
+        candleCacheSource[epic] = 'DHAN';
+        if (switched) {
+          if (!(waveStates[epic]?.waveId && waveStates[epic]?.frozenBrickSize > 0)) {
+            sym.brickSize = 0;
+          }
+          lastEvaluatedConfirmedBrickIdx[epic] = 0;
+        }
+      } else {
+        const existing = candleCache[epic];
+        const latestTs = parsedBars[parsedBars.length - 1].timestamp;
+        for (const bar of parsedBars) {
+          const idx = existing.findIndex(c => c.timestamp === bar.timestamp);
+          if (idx >= 0) {
+            if (!existing[idx].confirmed) {
+              existing[idx] = { ...bar, confirmed: bar.timestamp < latestTs };
+            }
+          } else {
+            existing.push({ ...bar, confirmed: bar.timestamp < latestTs });
+          }
+        }
+        existing.sort((a, b) => a.timestamp - b.timestamp);
+        if (existing.length > 500) {
+          candleCache[epic] = existing.slice(-500);
+        }
+      }
+    }
+
+    const latestBarClose =
+      candleCache[epic]?.length > 0 ? candleCache[epic][candleCache[epic].length - 1].close : 0;
+    const liveLtp = quoteData && quoteData.lastPrice > 0 ? quoteData.lastPrice : latestBarClose;
+    if (liveLtp > 0) {
+      const liveBid = quoteData && quoteData.bid > 0 ? rnd(quoteData.bid, sym.tick) : rnd(liveLtp, sym.tick);
+      const liveAsk =
+        quoteData && quoteData.ask >= liveBid ? rnd(quoteData.ask, sym.tick) : rnd(liveBid + sym.tick, sym.tick);
+      sym.bid = liveBid;
+      sym.ask = liveAsk;
+      sym.cmp = rnd(liveLtp, sym.tick);
+      sym.spread = rnd(Math.max(sym.tick, liveAsk - liveBid), sym.tick);
+      if (quoteData && Number.isFinite(quoteData.changePct)) {
+        sym.change24h = quoteData.changePct;
+      }
+      sym.dataSource = 'DHAN';
+      sym.dataSourceLabel = 'DHAN LIVE DATA';
+      capitalQuoteTimestamps[epic] = nowMs;
+    }
+
+    if (candleCache[epic]?.length > 0 && sym.cmp > 0) {
+      const oldBricks = sym.totalBricks;
+      await recomputeRenkoForSymbol(sym, candleCache[epic], sym.cmp);
+      if (oldBricks > 0 && sym.totalBricks > oldBricks) {
+        const diff = sym.totalBricks - oldBricks;
+        addLog(
+          'INFO',
+          'Confirmed-Renko',
+          epic,
+          `+${diff} Confirmed ${sym.trend === 1 ? 'GREEN' : 'RED'} Renko Candle Closed @ ₹${sym.lastClose} (Dhan Live LTP: ₹${sym.cmp})`
+        );
+      }
+      return true;
+    }
+    return candleCacheSource[epic] === 'DHAN';
+  } catch {
+    return candleCacheSource[epic] === 'DHAN';
+  }
+}
+
+async function syncDhanInstrumentsForAllConnected(forceCandles = false): Promise<void> {
+  const dhanAcct = getPrimaryDhanPortfolio();
+  if (!dhanAcct) return;
+  const creds = getDhanCredsForPortfolio(dhanAcct);
+  if (!creds) return;
+  const dhanEpics = getActiveEpics().filter(ep => isDhanInstrumentSymbol(ep));
+  if (dhanEpics.length === 0) return;
+  await Promise.allSettled(dhanEpics.map(ep => syncDhanCandlesAndQuoteForSymbol(creds, ep, forceCandles)));
+}
+
+let primaryDhanSyncInFlight: Promise<boolean> | null = null;
+
+export async function syncPrimaryDhanBrokerState(forceCandles = false): Promise<boolean> {
+  if (getPrimaryCapitalPortfolio() || getPrimaryExnessPortfolio()) return false;
+  const dhanAcct = getPrimaryDhanPortfolio();
+  if (!dhanAcct) return false;
+  const creds = getDhanCredsForPortfolio(dhanAcct);
+  if (!creds) return false;
+
+  if (primaryDhanSyncInFlight) return primaryDhanSyncInFlight;
+  primaryDhanSyncInFlight = (async () => {
+    try {
+      const syncRes = await syncSingleMemberAccount(dhanAcct);
+      if (!syncRes.ok) {
+        authStatus = 'DISCONNECTED';
+        lastAuthError = syncRes.error || 'Dhan sync failed';
+        lastBrokerOrdersSyncHealthy = false;
+        return false;
+      }
+      authStatus = 'CONNECTED';
+      lastAuthError = null;
+      lastBrokerReconciliationAt = new Date().toISOString();
+      lastBrokerOrdersSyncHealthy = true;
+      positions = [...(memberPositionsByPortfolioId[dhanAcct.id] || [])];
+      await syncDhanInstrumentsForAllConnected(forceCandles);
+      return true;
+    } catch (err: any) {
+      dhanAcct.lastError = err?.message || 'Dhan primary sync failed';
+      return false;
+    } finally {
+      primaryDhanSyncInFlight = null;
+    }
+  })();
+
+  return primaryDhanSyncInFlight;
+}
+
 async function syncAllLiveMarkets() {
   if (syncInProgress || isShuttingDown) return;
   syncInProgress = true;
@@ -18437,10 +19288,15 @@ async function syncAllLiveMarkets() {
     if (!brokerSynced) {
       const exnessSynced = await syncPrimaryExnessBrokerState(false);
       if (!exnessSynced) {
-        const epics: SymbolEpic[] = getActiveEpics().filter(ep => Boolean(symbolsState[ep]?.yahooTicker));
-        await Promise.all(epics.map(e => fetchLiveMarketDataForSymbol(e)));
+        const dhanSynced = await syncPrimaryDhanBrokerState(false);
+        if (!dhanSynced) {
+          const epics: SymbolEpic[] = getActiveEpics().filter(ep => Boolean(symbolsState[ep]?.yahooTicker));
+          await Promise.all(epics.map(e => fetchLiveMarketDataForSymbol(e)));
+        }
       }
     }
+    // Always sync live Dhan Indian market scrips even when Capital.com or Exness is also connected
+    await syncDhanInstrumentsForAllConnected(false);
   } finally {
     syncInProgress = false;
   }
@@ -19107,7 +19963,7 @@ export class ReadOnlyCapitalMarketDataService {
     ready: boolean;
     source: string;
   }> {
-    if (acct.brokerType === 'EXNESS') {
+    if (acct.brokerType === 'EXNESS' || acct.brokerType === 'DHAN') {
       return { ready: false, source: 'not_capital' };
     }
     if (isDirectStandaloneMode()) {
@@ -20246,8 +21102,8 @@ export class ManualCapitalExecutionService {
     acct: LivePortfolio,
     forceRefresh = false
   ): Promise<{ ok: boolean; accountId?: string; reason?: string }> {
-    if (acct.brokerType === 'EXNESS') {
-      return { ok: false, reason: 'EXNESS_ACCOUNT' };
+    if (acct.brokerType === 'EXNESS' || acct.brokerType === 'DHAN') {
+      return { ok: false, reason: acct.brokerType === 'DHAN' ? 'DHAN_ACCOUNT' : 'EXNESS_ACCOUNT' };
     }
     if (!isDirectStandaloneMode() && (!acct.identifier || !acct.password || !acct.apiKey)) {
       const eff = await securityStore.getEffectiveBrokerCreds();
@@ -20938,18 +21794,21 @@ app.get('/api/bot/status', (req: Request, res: Response) => {
       const src = candleCacheSource[ep];
       const isGenuineLiveCapital = src === 'CAPITAL' && authStatus === 'CONNECTED';
       const isGenuineLiveExness = src === 'EXNESS' && authStatus === 'CONNECTED';
+      const isGenuineLiveDhan = src === 'DHAN' && Boolean(getPrimaryDhanPortfolio()?.connected);
       const quoteTs = capitalQuoteTimestamps[ep] || 0;
       const quoteAgeMs = quoteTs > 0 ? nowMs - quoteTs : Number.POSITIVE_INFINITY;
       const isQuoteFresh = quoteTs > 0 && quoteAgeMs <= LIVE_QUOTE_STALE_THRESHOLD_MS;
 
-      const resolvedDataSource: 'CAPITAL' | 'EXNESS' | 'YAHOO' | 'CACHED_SEED' | 'NONE' =
+      const resolvedDataSource: 'CAPITAL' | 'EXNESS' | 'DHAN' | 'YAHOO' | 'CACHED_SEED' | 'NONE' =
         isGenuineLiveCapital
           ? 'CAPITAL'
           : isGenuineLiveExness
           ? 'EXNESS'
+          : isGenuineLiveDhan
+          ? 'DHAN'
           : src === 'YAHOO'
           ? 'YAHOO'
-          : src === 'CACHED_SEED' || ((src === 'CAPITAL' || src === 'EXNESS') && candleCache[ep].length > 0)
+          : src === 'CACHED_SEED' || ((src === 'CAPITAL' || src === 'EXNESS' || src === 'DHAN') && candleCache[ep].length > 0)
           ? 'CACHED_SEED'
           : 'NONE';
       symbolsState[ep].waveState = waveStates[ep];
@@ -20967,10 +21826,14 @@ app.get('/api/bot/status', (req: Request, res: Response) => {
           ? isQuoteFresh
             ? 'EXNESS LIVE DATA'
             : 'DATA STALE'
+          : resolvedDataSource === 'DHAN'
+          ? isQuoteFresh
+            ? 'DHAN LIVE DATA'
+            : 'DHAN MARKET CLOSED / CACHED'
           : resolvedDataSource === 'YAHOO'
           ? `FALLBACK DATA (Yahoo ${symbolsState[ep].yahooTicker})`
           : resolvedDataSource === 'CACHED_SEED'
-          ? (src === 'CAPITAL' || src === 'EXNESS') && authStatus !== 'CONNECTED'
+          ? (src === 'CAPITAL' || src === 'EXNESS' || src === 'DHAN') && authStatus !== 'CONNECTED'
             ? 'DATA STALE'
             : 'CACHED SEED DATA'
           : 'Syncing Market Feed...';
@@ -20978,6 +21841,8 @@ app.get('/api/bot/status', (req: Request, res: Response) => {
     const visiblePortfolios = filterPortfoliosForRequest(req, portfolios);
     const visiblePortfolioIds = new Set(visiblePortfolios.map(p => p.id));
     const primaryActive = getActivePrimaryPortfolio();
+    const resolveBrokerType = (bt?: string): 'CAPITAL_COM' | 'EXNESS' | 'DHAN' =>
+      bt === 'EXNESS' ? 'EXNESS' : bt === 'DHAN' ? 'DHAN' : 'CAPITAL_COM';
     const visiblePositions: ActivePosition[] = [];
     const seenPosKeys = new Set<string>();
     for (const pos of positions) {
@@ -20989,7 +21854,7 @@ app.get('/api/bot/status', (req: Request, res: Response) => {
         ...pos,
         portfolioId: pos.portfolioId || acctMatch?.id,
         accountId: pos.accountId || acctMatch?.accountId,
-        brokerType: pos.brokerType || (acctMatch?.brokerType === 'EXNESS' ? 'EXNESS' : 'CAPITAL_COM'),
+        brokerType: pos.brokerType || resolveBrokerType(acctMatch?.brokerType),
         accountName: pos.accountName || acctMatch?.name || 'Primary Account',
       };
       const key = `${enriched.portfolioId || ''}:${enriched.dealId || enriched.id}`;
@@ -21008,7 +21873,7 @@ app.get('/api/bot/status', (req: Request, res: Response) => {
             ...mPos,
             portfolioId: vp.id,
             accountId: mPos.accountId || vp.accountId,
-            brokerType: mPos.brokerType || (vp.brokerType === 'EXNESS' ? 'EXNESS' : 'CAPITAL_COM'),
+            brokerType: mPos.brokerType || resolveBrokerType(vp.brokerType),
             accountName: mPos.accountName || vp.name,
           });
         }
@@ -21028,7 +21893,7 @@ app.get('/api/bot/status', (req: Request, res: Response) => {
           portfolioId: ext.portfolioId || acctMatch?.id,
           accountId: ext.accountId || acctMatch?.accountId,
           accountName: ext.accountName || acctMatch?.name || 'Primary Account',
-          brokerType: ext.brokerType || (acctMatch?.brokerType === 'EXNESS' ? 'EXNESS' : 'CAPITAL_COM'),
+          brokerType: ext.brokerType || resolveBrokerType(acctMatch?.brokerType),
         };
       });
 
@@ -21128,7 +21993,7 @@ app.post('/api/bot/symbol-config', async (req: Request, res: Response) => {
   const { epic, config, brokerScope } = req.body as {
     epic: SymbolEpic;
     config: Partial<SymbolStrategyConfig>;
-    brokerScope?: 'ALL' | 'CAPITAL_COM' | 'EXNESS';
+    brokerScope?: 'ALL' | 'CAPITAL_COM' | 'EXNESS' | 'DHAN';
   };
   // Hydrate durable state BEFORE applying operator changes so hydration can never overwrite the user's new toggle/lot sizes.
   if (!durableTradingStateHydrated && process.env.CANDIDATE_VERIFICATION_MODE !== 'true' && !activeTestBrokerAdapter) {
@@ -21148,17 +22013,19 @@ app.post('/api/bot/symbol-config', async (req: Request, res: Response) => {
   let nextBrokerAutoMode = sym.config.brokerAutoMode ? { ...sym.config.brokerAutoMode } : undefined;
   let effectiveAutoMode = typeof config.autoMode === 'boolean' ? config.autoMode : sym.config.autoMode;
   if (typeof config.autoMode === 'boolean') {
-    if (brokerScope === 'CAPITAL_COM' || brokerScope === 'EXNESS') {
+    if (brokerScope === 'CAPITAL_COM' || brokerScope === 'EXNESS' || brokerScope === 'DHAN') {
       nextBrokerAutoMode = {
         CAPITAL_COM: sym.config.brokerAutoMode?.CAPITAL_COM ?? prevAuto,
         EXNESS: sym.config.brokerAutoMode?.EXNESS ?? prevAuto,
+        DHAN: sym.config.brokerAutoMode?.DHAN ?? prevAuto,
         [brokerScope]: config.autoMode,
       };
-      effectiveAutoMode = Boolean(nextBrokerAutoMode.CAPITAL_COM || nextBrokerAutoMode.EXNESS);
+      effectiveAutoMode = Boolean(nextBrokerAutoMode.CAPITAL_COM || nextBrokerAutoMode.EXNESS || nextBrokerAutoMode.DHAN);
     } else {
       nextBrokerAutoMode = {
         CAPITAL_COM: config.autoMode,
         EXNESS: config.autoMode,
+        DHAN: config.autoMode,
       };
       effectiveAutoMode = config.autoMode;
     }
@@ -21166,8 +22033,9 @@ app.post('/api/bot/symbol-config', async (req: Request, res: Response) => {
     nextBrokerAutoMode = {
       CAPITAL_COM: config.brokerAutoMode.CAPITAL_COM ?? sym.config.brokerAutoMode?.CAPITAL_COM ?? prevAuto,
       EXNESS: config.brokerAutoMode.EXNESS ?? sym.config.brokerAutoMode?.EXNESS ?? prevAuto,
+      DHAN: config.brokerAutoMode.DHAN ?? sym.config.brokerAutoMode?.DHAN ?? prevAuto,
     };
-    effectiveAutoMode = Boolean(nextBrokerAutoMode.CAPITAL_COM || nextBrokerAutoMode.EXNESS);
+    effectiveAutoMode = Boolean(nextBrokerAutoMode.CAPITAL_COM || nextBrokerAutoMode.EXNESS || nextBrokerAutoMode.DHAN);
   }
 
   // Approved Renko strategy baseline: redExit = 1 and greenCover = 1 (1 confirmed opposite brick)
@@ -21325,7 +22193,7 @@ app.get('/api/markets/search', async (req: Request, res: Response) => {
   const visiblePortfolios = filterPortfoliosForRequest(req, portfolios);
   const requestedBrokerFilter = String(req.query.broker || '').trim().toUpperCase();
   const capAcct =
-    requestedBrokerFilter === 'EXNESS'
+    requestedBrokerFilter === 'EXNESS' || requestedBrokerFilter === 'DHAN'
       ? null
       : visiblePortfolios.find(
           p =>
@@ -21336,7 +22204,7 @@ app.get('/api/markets/search', async (req: Request, res: Response) => {
             p.password
         ) || null;
   const exnessAcct =
-    requestedBrokerFilter === 'CAPITAL_COM'
+    requestedBrokerFilter === 'CAPITAL_COM' || requestedBrokerFilter === 'DHAN'
       ? null
       : visiblePortfolios.find(
           p =>
@@ -21346,14 +22214,22 @@ app.get('/api/markets/search', async (req: Request, res: Response) => {
             p.exnessSecretKey &&
             p.exnessDiscoveryUrl
         ) || null;
+  const dhanAcct =
+    requestedBrokerFilter === 'CAPITAL_COM' || requestedBrokerFilter === 'EXNESS'
+      ? null
+      : visiblePortfolios.find(
+          p => p.brokerType === 'DHAN' && !p.manuallyDisconnected && Boolean(getDhanCredsForPortfolio(p))
+        ) || null;
 
-  if (!capAcct && !exnessAcct) {
+  if (!capAcct && !exnessAcct && !dhanAcct) {
     const disconnectMsg =
       requestedBrokerFilter === 'EXNESS'
         ? 'Exness LIVE is not connected. Connect your Exness account on the Broker page to search Exness scripts.'
+        : requestedBrokerFilter === 'DHAN'
+        ? 'Dhan LIVE is not connected. Connect your Dhan account on the Broker page to search NSE/BSE/F&O/MCX scripts.'
         : requestedBrokerFilter === 'CAPITAL_COM'
         ? 'Capital.com LIVE is not connected. Connect your Capital.com account on the Broker page to search Capital.com scripts.'
-        : 'No live broker credentials are active. Connect Capital.com or Exness on the Broker page to search scripts.';
+        : 'No live broker credentials are active. Connect Capital.com, Exness, or Dhan on the Broker page to search scripts.';
     return res.json({
       ok: false,
       brokerDisconnected: true,
@@ -21441,6 +22317,32 @@ app.get('/api/markets/search', async (req: Request, res: Response) => {
       }
     }
 
+    if (dhanAcct) {
+      const matchedDhan = await searchDhanInstruments(rawQuery, 20);
+      for (const inst of matchedDhan) {
+        const cleanSym = inst.tradingSymbol.toUpperCase();
+        const existingAppEpic = symbolsState[cleanSym] ? cleanSym : null;
+        combinedMarkets.push({
+          broker: 'DHAN',
+          brokerEpic: cleanSym,
+          dhanSecurityId: inst.securityId,
+          dhanExchangeSegment: inst.exchangeSegment,
+          dhanInstrumentType: inst.instrument,
+          name: `${inst.displayName} · ${inst.exchangeSegment}`,
+          instrumentType: `${inst.exchangeSegment} · ${inst.instrument}`,
+          category: inst.category,
+          currency: 'INR',
+          bid: null,
+          offer: null,
+          percentageChange: null,
+          marketStatus: 'TRADEABLE',
+          alreadyAdded: Boolean(existingAppEpic && symbolsState[existingAppEpic]),
+          existingAppEpic,
+          isCore: false,
+        });
+      }
+    }
+
     return res.json({
       ok: true,
       query: rawQuery,
@@ -21487,15 +22389,142 @@ app.post('/api/instruments/add', async (req: Request, res: Response) => {
 
   const acct = getPrimaryCapitalPortfolio();
   const exAcct = getPrimaryExnessPortfolio();
+  const dhanAcct = getPrimaryDhanPortfolio();
   const requestedBroker = String(req.body?.broker || '').trim().toUpperCase();
   const hasCapitalCreds = Boolean(acct && acct.apiKey && acct.identifier && acct.password);
   const exCreds = exAcct ? getExnessCredsForPortfolio(exAcct) : null;
+  const dhanCreds = dhanAcct ? getDhanCredsForPortfolio(dhanAcct) : null;
 
-  if (!hasCapitalCreds && !exCreds) {
+  if (!hasCapitalCreds && !exCreds && !dhanCreds) {
     return res.status(503).json({
       ok: false,
-      error: 'Connect a live broker account (Capital.com LIVE or Exness LIVE) before adding an instrument.',
+      error: 'Connect a live broker account (Capital.com LIVE, Exness LIVE, or Dhan LIVE) before adding an instrument.',
     });
+  }
+
+  // Add Indian Market instrument verified from DhanHQ scrip master
+  if ((requestedBroker === 'DHAN' || (!hasCapitalCreds && !exCreds)) && dhanAcct && dhanCreds) {
+    try {
+      const reqSecId = req.body?.dhanSecurityId ? String(req.body.dhanSecurityId).trim() : undefined;
+      const reqSeg = req.body?.dhanExchangeSegment
+        ? (String(req.body.dhanExchangeSegment).trim().toUpperCase() as DhanExchangeSegment)
+        : undefined;
+      const resolved = await resolveDhanInstrument(rawBrokerEpic, reqSeg, reqSecId);
+      if (!resolved) {
+        return res.status(404).json({
+          ok: false,
+          error: `Dhan could not find Indian Market scrip "${rawBrokerEpic}". Try NSE/BSE/MCX tickers like RELIANCE, TCS, HDFCBANK, NIFTY, BANKNIFTY.`,
+        });
+      }
+
+      const appEpic = resolved.tradingSymbol.toUpperCase().replace(/[^A-Z0-9._-]/g, '').slice(0, 32);
+      if (!appEpic || isCoreEpic(appEpic) || symbolsState[appEpic]) {
+        return res.status(409).json({
+          ok: false,
+          error: `${resolved.tradingSymbol} is already active in your terminal as ${appEpic}.`,
+          epic: appEpic,
+        });
+      }
+
+      const shortTag = appEpic.replace(/[^A-Z0-9]/g, '').slice(0, 4) || 'NSE';
+      const meta: CustomInstrumentMetadata = {
+        epic: appEpic,
+        brokerEpic: `DHAN:${resolved.exchangeSegment}:${resolved.securityId}`,
+        name: `${resolved.displayName} (${resolved.exchangeSegment})`,
+        shortTag,
+        category: resolved.category,
+        tick: resolved.tickSize || 0.05,
+        minDealSize: resolved.lotSize || 1,
+        dealSizeIncrement: resolved.lotSize || 1,
+        maxDealSize: (resolved.lotSize || 1) * 5000,
+        unitDescription: `Dhan ${resolved.exchangeSegment} (Lot ${resolved.lotSize || 1}, INR)`,
+        addedAt: new Date().toISOString(),
+        addedBy: operatorId,
+        dhanSecurityId: resolved.securityId,
+        dhanExchangeSegment: resolved.exchangeSegment,
+        dhanInstrumentType: resolved.instrument,
+      };
+
+      const sym = registerCustomInstrumentInMemory(meta, {
+        autoMode: false,
+        lot1Size: resolved.lotSize || 1,
+        lot2Size: resolved.lotSize || 1,
+      });
+      const specs = buildDhanBrokerSpecs(resolved);
+      instrumentBrokerSpecs[appEpic] = specs;
+      sym.brokerSpecs = specs;
+      sym.dataSource = 'DHAN';
+      sym.dataSourceLabel = 'DHAN LIVE DATA';
+
+      try {
+        const candleOk = await syncDhanCandlesAndQuoteForSymbol(dhanCreds, appEpic, true);
+        if (candleOk && (candleCache[appEpic]?.length || 0) > 0 && sym.cmp > 0) {
+          await recomputeRenkoForSymbol(sym, candleCache[appEpic], sym.cmp, false, {
+            chartOnlyReadOnly: true,
+          });
+        }
+      } catch (syncErr) {
+        console.warn(`[CustomInstrument/Dhan] Initial candle sync deferred for ${appEpic}:`, syncErr);
+      }
+
+      let persistedToFirestore = false;
+      if (isLeaderWorker && leaderFencingToken > 0 && !isShuttingDown) {
+        const pRes = await persistDurableTradingStateForTransition(appEpic, 'CUSTOM_INSTRUMENT_ADDED');
+        persistedToFirestore = pRes.ok;
+      } else {
+        const existingState = await securityStore.getDurableTradingState().catch(() => ({ ok: false, exists: false } as any));
+        if (existingState?.ok && existingState.exists) {
+          const pRes = await persistDurableTradingState({
+            allowOperatorRecoveryWithoutLease: true,
+            source: 'OPERATOR_RECOVERY',
+          }).catch(() => ({ ok: false }));
+          persistedToFirestore = Boolean(pRes.ok);
+        }
+        savePersistentStateLocalOnly();
+      }
+
+      selectedEpicState = appEpic;
+
+      await recordManualOperatorAudit({
+        endpoint: '/api/instruments/add',
+        action: 'ADD_CUSTOM_INSTRUMENT',
+        operatorId,
+        sessionId,
+        outcome: 'EXECUTED',
+        reason: `Added ${appEpic} (${resolved.exchangeSegment}) from Dhan LIVE #${dhanAcct.accountId} in MANUAL mode.`,
+        details: {
+          epic: appEpic,
+          brokerEpic: meta.brokerEpic,
+          broker: 'DHAN',
+          dhanSecurityId: resolved.securityId,
+          dhanExchangeSegment: resolved.exchangeSegment,
+          category: resolved.category,
+          tick: meta.tick,
+          lotSize: resolved.lotSize,
+          persistedToFirestore,
+        },
+      });
+
+      addLog(
+        'SUCCESS',
+        'Instruments',
+        appEpic,
+        `Added Indian Market scrip ${appEpic} (${resolved.exchangeSegment}, SecID ${resolved.securityId}) from Dhan LIVE #${dhanAcct.accountId} in MANUAL mode.`
+      );
+
+      return res.json({
+        ok: true,
+        epic: appEpic,
+        brokerEpic: meta.brokerEpic,
+        symbol: symbolsState[appEpic],
+        persistedToFirestore,
+      });
+    } catch (err: any) {
+      return res.status(502).json({
+        ok: false,
+        error: err?.message || `Failed to add Dhan scrip ${rawBrokerEpic}.`,
+      });
+    }
   }
 
   // Add instrument verified directly from Exness LIVE when Exness is the connected broker (or explicitly selected)
@@ -23638,7 +24667,38 @@ app.delete('/api/bot/positions/:id', async (req: Request, res: Response) => {
       secPos.lotType === 'MANUAL_LIMIT';
     let closedOk = false;
     let errMsg = '';
-    if (secAcct.brokerType === 'EXNESS') {
+    if (secAcct.brokerType === 'DHAN') {
+      const dCreds = getDhanCredsForPortfolio(secAcct);
+      if (!dCreds) {
+        return res.status(400).json({ success: false, error: `Dhan credentials unavailable for ${secAcct.name}.` });
+      }
+      if (isWorking) {
+        const cRes = await cancelDhanOrder(dCreds, dealId);
+        closedOk = cRes.ok;
+        errMsg = cRes.ok ? '' : cRes.error || 'Dhan cancel failed';
+      } else {
+        const posRes = await getDhanPositions(dCreds);
+        const match = posRes.ok
+          ? posRes.positions.find(
+              p => p.positionId === dealId || p.tradingSymbol.toUpperCase() === secPos.epic.toUpperCase()
+            )
+          : null;
+        if (!match) {
+          closedOk = false;
+          errMsg = 'Open Dhan position not found';
+        } else {
+          const cRes = await closeDhanPosition(dCreds, {
+            securityId: match.securityId,
+            exchangeSegment: match.exchangeSegment,
+            productType: match.productType,
+            openSide: match.side,
+            quantity: match.quantity,
+          });
+          closedOk = cRes.ok;
+          errMsg = cRes.ok ? '' : cRes.error || 'Dhan close failed';
+        }
+      }
+    } else if (secAcct.brokerType === 'EXNESS') {
       const exCreds = getExnessCredsForPortfolio(secAcct);
       if (!exCreds) {
         return res.status(400).json({ success: false, error: `Exness credentials unavailable for ${secAcct.name}.` });
@@ -23678,7 +24738,7 @@ app.delete('/api/bot/positions/:id', async (req: Request, res: Response) => {
       'WARN',
       secAcct.name,
       secPos.epic,
-      `${isWorking ? 'Cancelled pending order' : 'Closed open position'} on ${secAcct.brokerType === 'EXNESS' ? 'Exness' : 'Capital.com'} (${secAcct.name}) [${secPos.direction} · DealID: ${dealId}]`
+      `${isWorking ? 'Cancelled pending order' : 'Closed open position'} on ${secAcct.brokerType === 'EXNESS' ? 'Exness' : secAcct.brokerType === 'DHAN' ? 'Dhan' : 'Capital.com'} (${secAcct.name}) [${secPos.direction} · DealID: ${dealId}]`
     );
     void syncSingleMemberAccount(secAcct).catch(() => {});
     return res.json({ success: true, riskReducing: true, emergencyStop, portfolioId: secAcct.id });
@@ -24724,7 +25784,7 @@ function removePortfolioById(id: string): { removed: LivePortfolio | null } {
   }
 
   const hasRemainingCapital = portfolios.some(p => (p.brokerType || 'CAPITAL_COM') === 'CAPITAL_COM');
-  if (removed.brokerType !== 'EXNESS' && !hasRemainingCapital) {
+  if (removed.brokerType !== 'EXNESS' && removed.brokerType !== 'DHAN' && !hasRemainingCapital) {
     authStatus = 'DISCONNECTED';
     lastAuthError = null;
     positions = [];
@@ -24735,6 +25795,9 @@ function removePortfolioById(id: string): { removed: LivePortfolio | null } {
   if (removed.brokerType === 'EXNESS' && removed.accountId) {
     clearExnessCachesForAccount(removed.accountId);
   }
+  if (removed.brokerType === 'DHAN' && removed.accountId) {
+    clearDhanCachesForAccount(removed.accountId);
+  }
   deleteBrokerAccountFromFirestoreAsync(id);
   unlinkBrokerPortfolioFromUsers(id);
 
@@ -24742,7 +25805,7 @@ function removePortfolioById(id: string): { removed: LivePortfolio | null } {
   addLog(
     'INFO',
     removed.name,
-    removed.brokerType === 'EXNESS' ? 'EXNESS-API' : 'CAPITAL-API',
+    removed.brokerType === 'EXNESS' ? 'EXNESS-API' : removed.brokerType === 'DHAN' ? 'DHAN-API' : 'CAPITAL-API',
     `Disconnected and removed account "${removed.name}" from YouTra (existing broker positions were left untouched).`
   );
   return { removed };
@@ -24813,6 +25876,9 @@ app.post('/api/bot/portfolios/:id/connection', async (req: Request, res: Respons
     if (acct.brokerType === 'EXNESS' && acct.accountId) {
       clearExnessCachesForAccount(acct.accountId);
     }
+    if (acct.brokerType === 'DHAN' && acct.accountId) {
+      clearDhanCachesForAccount(acct.accountId);
+    }
     const anyStillConnected = portfolios.some(p => p.connected && !p.manuallyDisconnected);
     if (!anyStillConnected) {
       authStatus = 'DISCONNECTED';
@@ -24823,7 +25889,7 @@ app.post('/api/bot/portfolios/:id/connection', async (req: Request, res: Respons
     addLog(
       'WARN',
       acct.name,
-      acct.brokerType === 'EXNESS' ? 'EXNESS-API' : 'CAPITAL-API',
+      acct.brokerType === 'EXNESS' ? 'EXNESS-API' : acct.brokerType === 'DHAN' ? 'DHAN-API' : 'CAPITAL-API',
       `Broker "${acct.name}" manually disconnected (paused). Saved encrypted credentials and existing open broker positions were left untouched.`
     );
     const visible = filterPortfoliosForRequest(req, portfolios);
@@ -24838,6 +25904,41 @@ app.post('/api/bot/portfolios/:id/connection', async (req: Request, res: Respons
   // Reconnect using stored credentials
   acct.manuallyDisconnected = false;
   acct.lastError = null;
+
+  if (acct.brokerType === 'DHAN') {
+    const dCreds = getDhanCredsForPortfolio(acct);
+    if (!dCreds) {
+      acct.manuallyDisconnected = true;
+      return res.status(400).json({
+        success: false,
+        error: 'Stored Dhan access token is missing. Click Edit to re-authenticate with Dhan.',
+      });
+    }
+    const syncRes = await syncSingleMemberAccount(acct);
+    if (!syncRes.ok) {
+      acct.connected = false;
+      acct.lastError = syncRes.error || 'Could not reconnect to Dhan LIVE.';
+      await persistBrokerAccountToFirestore(acct);
+      savePersistentState();
+      return res.status(401).json({
+        success: false,
+        error: acct.lastError,
+      });
+    }
+    authStatus = 'CONNECTED';
+    lastAuthError = null;
+    await persistBrokerAccountToFirestore(acct);
+    savePersistentState();
+    void syncDhanInstrumentsForAllConnected(false).catch(() => {});
+    addLog('SUCCESS', acct.name, 'DHAN-API', `Reconnected Dhan LIVE account "${acct.name}" (#${acct.accountId}).`);
+    const visible = filterPortfoliosForRequest(req, portfolios);
+    return res.json({
+      success: true,
+      connected: true,
+      message: `Connected ${acct.name} (Dhan LIVE).`,
+      portfolios: sanitizePortfoliosForClient(visible),
+    });
+  }
 
   if (acct.brokerType === 'EXNESS') {
     const creds = getExnessCredsForPortfolio(acct);
@@ -25136,7 +26237,7 @@ app.patch('/api/members/:id', async (req: Request, res: Response) => {
     const valid = req.body.symbols.filter((s: unknown): s is SymbolEpic => typeof s === 'string' && Boolean(symbolsState[s]));
     if (valid.length > 0) member.symbols = valid;
   }
-  if (req.body?.role === 'ADMIN' && idx > 0 && (!appUserPatch || appUserPatch.role === 'admin') && member.brokerType !== 'EXNESS') {
+  if (req.body?.role === 'ADMIN' && idx > 0 && (!appUserPatch || appUserPatch.role === 'admin') && member.brokerType !== 'EXNESS' && member.brokerType !== 'DHAN') {
     portfolios.forEach(p => {
       p.role = 'MEMBER';
     });
@@ -25204,7 +26305,7 @@ app.post('/api/members/:id/sync', async (req: Request, res: Response) => {
     return res.status(403).json({ success: false, message: 'You can only sync your own broker account.' });
   }
   const syncRes =
-    idx === 0 && member.brokerType !== 'EXNESS' && !secondaryMemberTransportForTest && isTradingWorkerEnabled()
+    idx === 0 && member.brokerType !== 'EXNESS' && member.brokerType !== 'DHAN' && !secondaryMemberTransportForTest && isTradingWorkerEnabled()
       ? (await syncCapitalBrokerState())
         ? { ok: true }
         : await syncSingleMemberAccount(member)
@@ -25243,7 +26344,7 @@ app.delete('/api/members/:id', (req: Request, res: Response) => {
   return res.json({
     success: true,
     removedId: id,
-    message: `Removed ${removed.name}. Existing positions on ${removed.brokerType === 'EXNESS' ? 'Exness' : 'Capital.com'} were not modified.`,
+    message: `Removed ${removed.name}. Existing positions on ${removed.brokerType === 'EXNESS' ? 'Exness' : removed.brokerType === 'DHAN' ? 'Dhan' : 'Capital.com'} were not modified.`,
     members: sanitizePortfoliosForClient(visibleDel),
     summary: computeMembersSummary(visibleDel),
   });
@@ -25285,7 +26386,7 @@ app.post('/api/brokers/exness/connect', async (req: Request, res: Response) => {
     });
   }
 
-  // Regular user rule: 1 broker account per login (Capital.com OR Exness). Admin can add multiple brokers & accounts.
+  // Regular user rule: 1 broker account per login (Capital.com, Exness, OR Dhan). Admin can add multiple brokers & accounts.
   if (isRegularUser) {
     const owned = portfolios.filter(
       p => p.ownerUserId === appUser.id || (appUser.linkedPortfolioId && p.id === appUser.linkedPortfolioId)
@@ -25295,7 +26396,7 @@ app.post('/api/brokers/exness/connect', async (req: Request, res: Response) => {
       return res.status(409).json({
         success: false,
         code: 'ONE_BROKER_PER_USER_LIMIT',
-        message: `Your account already has ${conflictOtherBroker.brokerType === 'EXNESS' ? 'Exness' : 'Capital.com'} (${conflictOtherBroker.name}) connected. Disconnect it first to connect a different broker account.`,
+        message: `Your account already has ${conflictOtherBroker.brokerType === 'EXNESS' ? 'Exness' : conflictOtherBroker.brokerType === 'DHAN' ? 'Dhan' : 'Capital.com'} (${conflictOtherBroker.name}) connected. Disconnect it first to connect a different broker account.`,
       });
     }
   }
@@ -25568,6 +26669,465 @@ app.delete('/api/brokers/exness/:id/positions/:positionId', async (req: Request,
       success: false,
       code: result.errorCode,
       message: result.error || 'Could not close Exness position.',
+    });
+  }
+
+  await syncSingleMemberAccount(acct).catch(() => {});
+  return res.json({
+    success: true,
+    result,
+    account: sanitizePortfolioForClient(acct, portfolios.indexOf(acct)),
+  });
+});
+
+// ============================================================================
+// DHAN HQ API v2 ROUTES (INDIAN MARKET: NSE / BSE / F&O / MCX)
+// ============================================================================
+function escapeHtmlText(str: string): string {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+// Optional redirect callback landing page if operator sets their Dhan App Redirect URL to /api/brokers/dhan/callback
+app.get('/api/brokers/dhan/callback', (req: Request, res: Response) => {
+  const rawToken = String(req.query.tokenId || '').trim().slice(0, 256);
+  const safeToken = escapeHtmlText(rawToken);
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-store');
+  res.send(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Dhan Authorization Complete · YouTra Pro</title><style>body{font-family:system-ui,-apple-system,sans-serif;background:#f8fafc;color:#0f172a;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:16px}.card{background:#fff;border:1px solid #e2e8f0;border-radius:16px;max-width:460px;width:100%;padding:24px;box-shadow:0 8px 24px rgba(15,23,42,.06)}h1{font-size:17px;margin:0 0 8px}p{font-size:13px;color:#475569;line-height:1.5;margin:0 0 14px}.box{background:#f1f5f9;border:1px solid #cbd5e1;border-radius:10px;padding:10px 12px;font-family:monospace;font-size:13px;word-break:break-all;margin-bottom:14px}button{background:#059669;color:#fff;border:0;border-radius:10px;padding:10px 16px;font-weight:700;font-size:13px;cursor:pointer;width:100%}</style></head><body><div class="card"><h1>Dhan Login Approved</h1><p>Copy the Token ID below and paste it back into the <strong>Broker &rarr; Dhan</strong> form in YouTra Pro to complete your live connection.</p><div class="box" id="tid">${safeToken || 'No tokenId received in URL.'}</div><button type="button" id="copyBtn">Copy Token ID</button></div><script>document.getElementById('copyBtn').addEventListener('click',function(){var t=document.getElementById('tid').textContent||'';if(navigator.clipboard&&t){navigator.clipboard.writeText(t).then(function(){document.getElementById('copyBtn').textContent='Copied! Return to YouTra Pro';});}});</script></body></html>`);
+});
+
+// Step 1: Generate official Dhan OAuth consent login URL from Client ID + API Key + API Secret
+app.post('/api/brokers/dhan/generate-consent', async (req: Request, res: Response) => {
+  const appUser = (req as any).appUser || resolveRequestAppUser(req);
+  if (!appUser) {
+    return res.status(401).json({ success: false, message: 'Sign in to YouTra Pro before generating a Dhan login link.' });
+  }
+  const rawClientId = String(req.body?.clientId || '').trim();
+  const apiKey = String(req.body?.apiKey || '').trim();
+  const apiSecret = String(req.body?.apiSecret || '').trim();
+
+  let clientId: string;
+  try {
+    clientId = validateDhanClientId(rawClientId);
+  } catch (err: any) {
+    return res.status(400).json({ success: false, message: err?.message || 'Invalid Dhan Client ID.' });
+  }
+  if (!apiKey || !apiSecret) {
+    return res.status(400).json({ success: false, message: 'Enter both your Dhan API Key and API Secret.' });
+  }
+
+  const consentRes = await generateDhanConsent({ clientId, apiKey, apiSecret });
+  if (!consentRes.ok) {
+    return res.status(consentRes.status === 401 || consentRes.status === 403 ? consentRes.status : 400).json({
+      success: false,
+      code: consentRes.errorCode || 'DHAN_CONSENT_FAILED',
+      message: consentRes.error,
+    });
+  }
+
+  return res.json({
+    success: true,
+    consentAppId: consentRes.consentAppId,
+    loginUrl: consentRes.loginUrl,
+    message: 'Dhan login link generated. Open it, sign in to Dhan, and paste the returned tokenId (or redirect URL) below.',
+  });
+});
+
+// Connect / Update Dhan LIVE Account (supports API Key + Secret + tokenId exchange OR direct Access Token)
+app.post('/api/brokers/dhan/connect', async (req: Request, res: Response) => {
+  const appUser = (req as any).appUser || resolveRequestAppUser(req);
+  if (!appUser) {
+    return res.status(401).json({ success: false, message: 'Sign in to YouTra Pro before connecting a broker.' });
+  }
+  const isRegularUser = appUser.role !== 'admin';
+
+  const rawName = String(req.body?.name || '').trim().slice(0, 80);
+  const rawClientId = String(req.body?.clientId || '').trim();
+  const apiKey = String(req.body?.apiKey || '').trim();
+  const apiSecret = String(req.body?.apiSecret || '').trim();
+  const rawTokenId = String(req.body?.tokenId || '').trim();
+  let accessToken = String(req.body?.accessToken || '').trim();
+  let tokenExpiresAt: string | null = null;
+  const productType = normalizeDhanProductType(req.body?.productType);
+  const copyTradingEnabled = req.body?.copyTradingEnabled !== false;
+  const rawMult = Number(req.body?.lotMultiplier ?? 1);
+  const lotMultiplier =
+    Number.isFinite(rawMult) && rawMult >= 0.05 && rawMult <= 20 ? Number(rawMult.toFixed(2)) : 1;
+
+  let clientId: string;
+  try {
+    clientId = validateDhanClientId(rawClientId);
+  } catch (err: any) {
+    return res.status(400).json({ success: false, message: err?.message || 'Invalid Dhan Client ID.' });
+  }
+
+  const allowUpdate = req.body?.allowUpdate === true;
+  const editPortfolioId = typeof req.body?.portfolioId === 'string' ? req.body.portfolioId.trim() : '';
+
+  // Regular user policy: 1 broker account per login (Capital.com, Exness, OR Dhan)
+  if (isRegularUser) {
+    const owned = portfolios.filter(
+      p => p.ownerUserId === appUser.id || (appUser.linkedPortfolioId && p.id === appUser.linkedPortfolioId)
+    );
+    const conflictOtherBroker = owned.find(p => p.brokerType !== 'DHAN' || p.accountId !== clientId);
+    if (conflictOtherBroker) {
+      return res.status(409).json({
+        success: false,
+        code: 'ONE_BROKER_PER_USER_LIMIT',
+        message: `Your account already has ${conflictOtherBroker.brokerType === 'EXNESS' ? 'Exness' : conflictOtherBroker.brokerType === 'DHAN' ? 'Dhan' : 'Capital.com'} (${conflictOtherBroker.name}) connected. Disconnect it first to connect a different broker account.`,
+      });
+    }
+  }
+
+  const normClientId = clientId.trim().toLowerCase();
+  const duplicateDhan = portfolios.find(
+    p =>
+      p.brokerType === 'DHAN' &&
+      String(p.accountId || '').trim().toLowerCase() === normClientId &&
+      (!editPortfolioId || p.id !== editPortfolioId)
+  );
+  if (duplicateDhan && !allowUpdate) {
+    return res.status(409).json({
+      success: false,
+      code: 'DUPLICATE_ACCOUNT',
+      message: `Dhan account #${clientId} (${duplicateDhan.name}) is already connected. Duplicate accounts are not allowed. Use Edit on the existing account to update credentials.`,
+    });
+  }
+
+  // If user completed the Dhan API Key + Secret OAuth login and pasted tokenId, exchange it server-side
+  const cleanTokenId = extractDhanTokenId(rawTokenId);
+  if (cleanTokenId) {
+    if (!apiKey || !apiSecret) {
+      return res.status(400).json({
+        success: false,
+        message: 'Dhan API Key and API Secret are required to exchange tokenId for a live access token.',
+      });
+    }
+    const consumed = await consumeDhanConsent({ apiKey, apiSecret, tokenId: cleanTokenId });
+    if (!consumed.ok) {
+      return res.status(consumed.status === 401 || consumed.status === 403 ? consumed.status : 400).json({
+        success: false,
+        code: consumed.errorCode || 'DHAN_CONSENT_EXCHANGE_FAILED',
+        message: consumed.error,
+      });
+    }
+    accessToken = consumed.accessToken;
+    tokenExpiresAt = consumed.expiryTime;
+    if (consumed.dhanClientId && !clientId) {
+      clientId = consumed.dhanClientId;
+    }
+  }
+
+  if (!accessToken || accessToken.length < 16) {
+    return res.status(400).json({
+      success: false,
+      message:
+        'Provide either a Dhan Token ID from "Generate Dhan Login Link" (with API Key + Secret) OR paste your 24h Dhan Access Token.',
+    });
+  }
+
+  const verifyRes = await verifyAndSyncDhanAccount({
+    clientId,
+    apiKey: apiKey || undefined,
+    apiSecret: apiSecret || undefined,
+    accessToken,
+    productType,
+  });
+  if (!verifyRes.ok) {
+    return res.status(verifyRes.status === 401 || verifyRes.status === 403 ? verifyRes.status : 400).json({
+      success: false,
+      code: verifyRes.errorCode || 'DHAN_AUTH_FAILED',
+      message: verifyRes.error,
+    });
+  }
+
+  const label = rawName || `Dhan #${clientId}`;
+  const existingDhan = allowUpdate
+    ? portfolios.find(
+        p =>
+          p.brokerType === 'DHAN' &&
+          (editPortfolioId ? p.id === editPortfolioId : String(p.accountId || '').trim().toLowerCase() === normClientId) &&
+          (!isRegularUser || p.ownerUserId === appUser.id || appUser.linkedPortfolioId === p.id)
+      )
+    : undefined;
+
+  const nowIso = new Date().toISOString();
+  const snap = verifyRes.snapshot;
+  let targetPortfolio: LivePortfolio;
+
+  if (existingDhan) {
+    existingDhan.name = label;
+    existingDhan.accountId = clientId;
+    existingDhan.identifier = `dhan:${clientId}`;
+    if (apiKey) existingDhan.apiKey = apiKey;
+    if (apiSecret) existingDhan.dhanApiSecret = apiSecret;
+    existingDhan.dhanAccessToken = accessToken;
+    existingDhan.dhanProductType = productType;
+    existingDhan.dhanTokenExpiresAt = tokenExpiresAt || new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+    existingDhan.copyTradingEnabled = copyTradingEnabled;
+    existingDhan.lotMultiplier = lotMultiplier;
+    existingDhan.currency = 'INR';
+    existingDhan.balance = snap.balance;
+    existingDhan.equity = snap.equity;
+    existingDhan.availableMargin = snap.availableMargin;
+    existingDhan.marginUsed = snap.usedMargin;
+    existingDhan.realizedPnl = snap.realizedPnl;
+    existingDhan.unrealizedPnl = snap.unrealizedPnl;
+    existingDhan.totalPnl = Number((snap.realizedPnl + snap.unrealizedPnl).toFixed(2));
+    existingDhan.openPositionsCount = snap.positions.length;
+    existingDhan.workingOrdersCount = snap.orders.length;
+    existingDhan.connected = true;
+    existingDhan.manuallyDisconnected = false;
+    existingDhan.lastError = null;
+    existingDhan.lastSyncAt = nowIso;
+    targetPortfolio = existingDhan;
+  } else {
+    targetPortfolio = {
+      id: `dhan-${crypto.randomBytes(4).toString('hex')}`,
+      name: label,
+      brokerType: 'DHAN',
+      ownerUserId: appUser?.id || null,
+      role: 'MEMBER',
+      identifier: `dhan:${clientId}`,
+      accountId: clientId,
+      apiKey,
+      dhanApiSecret: apiSecret,
+      dhanAccessToken: accessToken,
+      dhanProductType: productType,
+      dhanTokenExpiresAt: tokenExpiresAt || new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+      currency: 'INR',
+      balance: snap.balance,
+      equity: snap.equity,
+      availableMargin: snap.availableMargin,
+      marginUsed: snap.usedMargin,
+      dayStartEquity: snap.equity || snap.balance,
+      realizedPnl: snap.realizedPnl,
+      unrealizedPnl: snap.unrealizedPnl,
+      totalPnl: Number((snap.realizedPnl + snap.unrealizedPnl).toFixed(2)),
+      openPositionsCount: snap.positions.length,
+      workingOrdersCount: snap.orders.length,
+      copyTradingEnabled,
+      lotMultiplier,
+      hedgingMode: false,
+      connected: true,
+      riskMode: 'percent_capital',
+      riskPercent: 1.0,
+      maxMarginAllocationUsd: getConfiguredMaxMarginAllocationUsd(),
+      leverage: 5,
+      symbols: getActiveEpics(),
+      circuitBreaker: false,
+      connectedAt: nowIso,
+      lastSyncAt: nowIso,
+      lastError: null,
+    };
+    portfolios.push(targetPortfolio);
+  }
+
+  if (appUser && appUser.role !== 'admin') {
+    linkUserToBrokerPortfolio(appUser.id, targetPortfolio.id, 'Dhan LIVE');
+  }
+  void persistBrokerAccountToFirestore(targetPortfolio);
+  savePersistentState();
+
+  addLog(
+    'SUCCESS',
+    targetPortfolio.name,
+    'DHAN-API',
+    `Connected Dhan LIVE #${clientId} (INR Balance: ₹${targetPortfolio.balance.toFixed(2)}, Available: ₹${targetPortfolio.availableMargin.toFixed(2)}, Product: ${productType}, Auto-Mirror: ${copyTradingEnabled ? 'ON' : 'OFF'}).`
+  );
+
+  // Sync live positions & Indian market instruments immediately
+  void syncSingleMemberAccount(targetPortfolio).catch(() => {});
+  if (!getPrimaryCapitalPortfolio() && !getPrimaryExnessPortfolio()) {
+    void syncPrimaryDhanBrokerState(true);
+  } else {
+    void syncDhanInstrumentsForAllConnected(true);
+  }
+
+  const visible = filterPortfoliosForRequest(req, portfolios);
+  return res.status(existingDhan ? 200 : 201).json({
+    success: true,
+    message: `Dhan LIVE account #${clientId} verified and connected (INR ₹${targetPortfolio.availableMargin.toLocaleString('en-IN')} available).`,
+    member: sanitizePortfolioForClient(targetPortfolio, portfolios.indexOf(targetPortfolio)),
+    members: sanitizePortfoliosForClient(visible),
+    summary: computeMembersSummary(visible),
+  });
+});
+
+// Renew active Dhan Access Token (+24 hours) without re-login
+app.post('/api/brokers/dhan/:id/renew-token', async (req: Request, res: Response) => {
+  const id = String(req.params.id || '').trim();
+  const appUser = (req as any).appUser || resolveRequestAppUser(req);
+  if (!appUser) {
+    return res.status(401).json({ success: false, message: 'Authentication required.' });
+  }
+  const acct = portfolios.find(p => p.id === id && p.brokerType === 'DHAN');
+  if (!acct) {
+    return res.status(404).json({ success: false, message: 'Dhan account not found.' });
+  }
+  if (appUser.role !== 'admin' && acct.ownerUserId !== appUser.id && appUser.linkedPortfolioId !== acct.id) {
+    return res.status(403).json({ success: false, message: 'Access denied to this broker account.' });
+  }
+  const creds = getDhanCredsForPortfolio(acct);
+  if (!creds) {
+    return res.status(400).json({ success: false, message: 'Dhan access token is not loaded.' });
+  }
+
+  const renewRes = await renewDhanAccessToken(creds);
+  if (!renewRes.ok) {
+    return res.status(renewRes.status || 400).json({
+      success: false,
+      code: renewRes.errorCode,
+      message: renewRes.error,
+    });
+  }
+
+  acct.dhanAccessToken = renewRes.accessToken;
+  acct.dhanTokenExpiresAt = renewRes.expiryTime || new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+  acct.lastError = null;
+  await persistBrokerAccountToFirestore(acct);
+  savePersistentState();
+  await syncSingleMemberAccount(acct).catch(() => {});
+
+  addLog('SUCCESS', acct.name, 'DHAN-API', `Renewed Dhan LIVE access token for #${acct.accountId} (+24h).`);
+  return res.json({
+    success: true,
+    message: `Dhan access token renewed for another 24 hours (#${acct.accountId}).`,
+    account: sanitizePortfolioForClient(acct, portfolios.indexOf(acct)),
+  });
+});
+
+app.get('/api/brokers/dhan/:id/state', async (req: Request, res: Response) => {
+  const id = String(req.params.id || '').trim();
+  const appUser = (req as any).appUser || resolveRequestAppUser(req);
+  if (!appUser) {
+    return res.status(401).json({ success: false, message: 'Authentication required.' });
+  }
+  const acct = portfolios.find(p => p.id === id && p.brokerType === 'DHAN');
+  if (!acct) {
+    return res.status(404).json({ success: false, message: 'Dhan account not found.' });
+  }
+  if (appUser.role !== 'admin' && acct.ownerUserId !== appUser.id && appUser.linkedPortfolioId !== acct.id) {
+    return res.status(403).json({ success: false, message: 'Access denied to this broker account.' });
+  }
+  const creds = getDhanCredsForPortfolio(acct);
+  if (!creds) {
+    return res.status(400).json({ success: false, message: 'Dhan credentials are not loaded.' });
+  }
+  const syncRes = await verifyAndSyncDhanAccount(creds);
+  if (!syncRes.ok) {
+    return res.status(syncRes.status || 502).json({ success: false, message: syncRes.error });
+  }
+  return res.json({
+    success: true,
+    account: sanitizePortfolioForClient(acct, portfolios.indexOf(acct)),
+    snapshot: syncRes.snapshot,
+  });
+});
+
+app.post('/api/brokers/dhan/:id/order', async (req: Request, res: Response) => {
+  const id = String(req.params.id || '').trim();
+  const appUser = (req as any).appUser || resolveRequestAppUser(req);
+  if (!appUser) {
+    return res.status(401).json({ success: false, message: 'Authentication required.' });
+  }
+  const acct = portfolios.find(p => p.id === id && p.brokerType === 'DHAN');
+  if (!acct) {
+    return res.status(404).json({ success: false, message: 'Dhan account not found.' });
+  }
+  if (appUser.role !== 'admin' && acct.ownerUserId !== appUser.id && appUser.linkedPortfolioId !== acct.id) {
+    return res.status(403).json({ success: false, message: 'Access denied to this broker account.' });
+  }
+  const creds = getDhanCredsForPortfolio(acct);
+  if (!creds) {
+    return res.status(400).json({ success: false, message: 'Dhan credentials are not loaded.' });
+  }
+
+  const symbol = String(req.body?.symbol || req.body?.instrument || '').trim();
+  const side = String(req.body?.side || 'BUY').toUpperCase() === 'SELL' ? 'SELL' : 'BUY';
+  const orderType = String(req.body?.orderType || 'MARKET').toUpperCase() === 'LIMIT' ? 'LIMIT' : 'MARKET';
+  const quantity = Number(req.body?.quantity ?? req.body?.volume);
+  const price = req.body?.price != null ? Number(req.body.price) : undefined;
+  const productType = normalizeDhanProductType(req.body?.productType || acct.dhanProductType);
+
+  if (!symbol || !Number.isFinite(quantity) || quantity <= 0) {
+    return res.status(400).json({ success: false, message: 'Valid symbol and positive quantity are required.' });
+  }
+
+  const resolved = await resolveDhanInstrument(symbol);
+  if (!resolved) {
+    return res.status(404).json({ success: false, message: `Dhan scrip "${symbol}" not found.` });
+  }
+
+  const result = await placeDhanOrder(creds, {
+    securityId: resolved.securityId,
+    exchangeSegment: resolved.exchangeSegment,
+    transactionType: side,
+    orderType,
+    quantity,
+    lotSize: resolved.lotSize,
+    price,
+    productType,
+  });
+
+  if (!result.ok) {
+    return res.status(result.statusCode || 422).json({
+      success: false,
+      code: result.errorCode,
+      message: result.error || 'Dhan order rejected.',
+    });
+  }
+
+  await syncSingleMemberAccount(acct).catch(() => {});
+  return res.json({
+    success: true,
+    result,
+    account: sanitizePortfolioForClient(acct, portfolios.indexOf(acct)),
+  });
+});
+
+app.delete('/api/brokers/dhan/:id/positions/:positionId', async (req: Request, res: Response) => {
+  const id = String(req.params.id || '').trim();
+  const positionId = String(req.params.positionId || '').trim();
+  const appUser = (req as any).appUser || resolveRequestAppUser(req);
+  if (!appUser) {
+    return res.status(401).json({ success: false, message: 'Authentication required.' });
+  }
+  const acct = portfolios.find(p => p.id === id && p.brokerType === 'DHAN');
+  if (!acct) {
+    return res.status(404).json({ success: false, message: 'Dhan account not found.' });
+  }
+  if (appUser.role !== 'admin' && acct.ownerUserId !== appUser.id && appUser.linkedPortfolioId !== acct.id) {
+    return res.status(403).json({ success: false, message: 'Access denied to this broker account.' });
+  }
+  const creds = getDhanCredsForPortfolio(acct);
+  if (!creds) {
+    return res.status(400).json({ success: false, message: 'Dhan credentials are not loaded.' });
+  }
+
+  const posRes = await getDhanPositions(creds);
+  const match = posRes.ok ? posRes.positions.find(p => p.positionId === positionId) : null;
+  if (!match) {
+    return res.status(404).json({ success: false, message: 'Open Dhan position not found.' });
+  }
+
+  const result = await closeDhanPosition(creds, {
+    securityId: match.securityId,
+    exchangeSegment: match.exchangeSegment,
+    productType: match.productType,
+    openSide: match.side,
+    quantity: match.quantity,
+  });
+  if (!result.ok) {
+    return res.status(result.statusCode || 422).json({
+      success: false,
+      code: result.errorCode,
+      message: result.error || 'Could not close Dhan position.',
     });
   }
 
@@ -26066,12 +27626,12 @@ app.post('/api/setup/update-broker', async (req: Request, res: Response) => {
     const owned = portfolios.filter(
       p => p.ownerUserId === appUser.id || (appUser.linkedPortfolioId && p.id === appUser.linkedPortfolioId)
     );
-    const conflictExness = owned.find(p => p.brokerType === 'EXNESS');
-    if (conflictExness) {
+    const conflictOtherBroker = owned.find(p => p.brokerType === 'EXNESS' || p.brokerType === 'DHAN');
+    if (conflictOtherBroker) {
       return res.status(409).json({
         success: false,
         code: 'ONE_BROKER_PER_USER_LIMIT',
-        message: 'Your account already has an Exness broker connected. Disconnect Exness first before connecting Capital.com.',
+        message: `Your account already has ${conflictOtherBroker.brokerType === 'DHAN' ? 'Dhan' : 'Exness'} connected. Disconnect it first before connecting Capital.com.`,
       });
     }
 

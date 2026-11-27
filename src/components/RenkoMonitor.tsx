@@ -75,7 +75,7 @@ interface RenkoMonitorProps {
   onSwitchExecutionMode?: (
     epic: SymbolEpic,
     targetAuto: boolean,
-    brokerScope?: 'ALL' | 'CAPITAL_COM' | 'EXNESS'
+    brokerScope?: 'ALL' | 'CAPITAL_COM' | 'EXNESS' | 'DHAN'
   ) => Promise<void>;
   onAuthorizeRevision?: () => Promise<boolean> | void;
   onSelectEpic: (epic: SymbolEpic) => void;
@@ -324,14 +324,20 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
 
   // Dynamic connected broker label for all user-facing chart messages
   const hasExnConnected = portfolios.some(p => p.brokerType === 'EXNESS' && p.connected);
-  const hasCapConnected = portfolios.some(p => p.brokerType !== 'EXNESS' && p.connected);
+  const hasDhanConnected = portfolios.some(p => p.brokerType === 'DHAN' && p.connected);
+  const hasCapConnected = portfolios.some(
+    p => p.brokerType !== 'EXNESS' && p.brokerType !== 'DHAN' && p.connected
+  );
+  const connectedCount = (hasCapConnected ? 1 : 0) + (hasExnConnected ? 1 : 0) + (hasDhanConnected ? 1 : 0);
   const activeBrokerLabel =
-    hasExnConnected && !hasCapConnected
-      ? 'Exness LIVE'
-      : hasCapConnected && !hasExnConnected
-      ? 'Capital.com LIVE'
-      : hasExnConnected && hasCapConnected
+    connectedCount > 1
       ? 'Broker LIVE'
+      : hasDhanConnected
+      ? 'Dhan LIVE'
+      : hasExnConnected
+      ? 'Exness LIVE'
+      : hasCapConnected
+      ? 'Capital.com LIVE'
       : 'Broker';
 
   // Per-instrument Zoom, Horizontal Pan, Vertical Price Pan & Follow Latest state (ON by default for all charts)
@@ -566,11 +572,18 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
       .filter(ep => !coreSet.has(ep))
       .sort((a, b) => a.localeCompare(b));
     const all = [...corePresent, ...customPresent];
-    if (hasExnConnected && !hasCapConnected) {
+    if (hasDhanConnected && !hasCapConnected && !hasExnConnected) {
+      const dhanOnly = all.filter(ep => {
+        const s = symbols[ep];
+        return s && (s.dataSource === 'DHAN' || Boolean(s.dhanSecurityId));
+      });
+      if (dhanOnly.length > 0) return dhanOnly;
+    }
+    if (hasExnConnected && !hasCapConnected && !hasDhanConnected) {
       return all.filter(ep => ep !== 'US100' || positions.some(p => p.epic === 'US100' && p.brokerType === 'EXNESS'));
     }
     return all;
-  }, [symbols, hasExnConnected, hasCapConnected, positions]);
+  }, [symbols, hasExnConnected, hasCapConnected, hasDhanConnected, positions]);
   const currentIndex = Math.max(0, orderedEpics.indexOf(selectedEpic));
 
   // Persist chart drawings per instrument cleanly in localStorage

@@ -27,9 +27,12 @@ interface BrokerMarketSearchItem {
   alreadyAdded: boolean;
   existingAppEpic: string | null;
   isCore: boolean;
+  dhanSecurityId?: string;
+  dhanExchangeSegment?: string;
+  dhanInstrumentType?: string;
 }
 
-type BrokerFilterValue = 'EXNESS' | 'CAPITAL_COM' | 'ALL';
+type BrokerFilterValue = 'EXNESS' | 'CAPITAL_COM' | 'DHAN' | 'ALL';
 
 interface AddInstrumentModalProps {
   open: boolean;
@@ -53,6 +56,17 @@ const QUICK_SEARCH_SYMBOLS = [
   'NATURALGAS',
 ];
 
+const DHAN_QUICK_SEARCH_SYMBOLS = [
+  'RELIANCE',
+  'TCS',
+  'HDFCBANK',
+  'INFY',
+  'ICICIBANK',
+  'SBIN',
+  'NIFTY',
+  'BANKNIFTY',
+];
+
 const CORE_SET = new Set<string>(CORE_EPICS);
 
 function fmtQuote(v: number | null): string {
@@ -73,11 +87,16 @@ export const AddInstrumentModal: React.FC<AddInstrumentModalProps> = ({
   onSelectEpic,
 }) => {
   const hasExnConnected = portfolios.some(p => p.brokerType === 'EXNESS' && p.connected);
-  const hasCapConnected = portfolios.some(p => p.brokerType !== 'EXNESS' && p.connected);
+  const hasDhanConnected = portfolios.some(p => p.brokerType === 'DHAN' && p.connected);
+  const hasCapConnected = portfolios.some(
+    p => p.brokerType !== 'EXNESS' && p.brokerType !== 'DHAN' && p.connected
+  );
   const defaultBrokerFilter: BrokerFilterValue =
-    hasExnConnected && !hasCapConnected
+    hasDhanConnected && !hasCapConnected && !hasExnConnected
+      ? 'DHAN'
+      : hasExnConnected && !hasCapConnected && !hasDhanConnected
       ? 'EXNESS'
-      : hasCapConnected && !hasExnConnected
+      : hasCapConnected && !hasExnConnected && !hasDhanConnected
       ? 'CAPITAL_COM'
       : 'ALL';
 
@@ -94,13 +113,17 @@ export const AddInstrumentModal: React.FC<AddInstrumentModalProps> = ({
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   const selectedBrokerLabel =
-    selectedBroker === 'EXNESS'
+    selectedBroker === 'DHAN'
+      ? 'Dhan LIVE'
+      : selectedBroker === 'EXNESS'
       ? 'Exness LIVE'
       : selectedBroker === 'CAPITAL_COM'
       ? 'Capital.com LIVE'
-      : hasExnConnected && !hasCapConnected
+      : hasDhanConnected && !hasCapConnected && !hasExnConnected
+      ? 'Dhan LIVE'
+      : hasExnConnected && !hasCapConnected && !hasDhanConnected
       ? 'Exness LIVE'
-      : hasCapConnected && !hasExnConnected
+      : hasCapConnected && !hasExnConnected && !hasDhanConnected
       ? 'Capital.com LIVE'
       : 'Connected Broker';
 
@@ -177,7 +200,13 @@ export const AddInstrumentModal: React.FC<AddInstrumentModalProps> = ({
       const res = await apiFetch('/api/instruments/add', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ brokerEpic, broker: item.broker }),
+        body: JSON.stringify({
+          brokerEpic,
+          broker: item.broker,
+          dhanSecurityId: item.dhanSecurityId,
+          dhanExchangeSegment: item.dhanExchangeSegment,
+          dhanInstrumentType: item.dhanInstrumentType,
+        }),
       });
       const data = await res.json();
       if (!res.ok || !data.ok) {
@@ -191,7 +220,14 @@ export const AddInstrumentModal: React.FC<AddInstrumentModalProps> = ({
             : entry
         )
       );
-      const addedBrokerText = item.broker === 'EXNESS' ? 'Exness LIVE' : item.broker === 'CAPITAL_COM' ? 'Capital.com LIVE' : selectedBrokerLabel;
+      const addedBrokerText =
+        item.broker === 'DHAN'
+          ? 'Dhan LIVE'
+          : item.broker === 'EXNESS'
+          ? 'Exness LIVE'
+          : item.broker === 'CAPITAL_COM'
+          ? 'Capital.com LIVE'
+          : selectedBrokerLabel;
       setInfoMsg(`${data.epic} added in MANUAL mode with live ${addedBrokerText} specifications.`);
       onInstrumentAdded(data.epic);
     } catch (err: any) {
@@ -288,6 +324,7 @@ export const AddInstrumentModal: React.FC<AddInstrumentModalProps> = ({
             >
               <option value="EXNESS">Exness {hasExnConnected ? '(Live)' : ''}</option>
               <option value="CAPITAL_COM">Capital.com {hasCapConnected ? '(Live)' : ''}</option>
+              <option value="DHAN">Dhan India {hasDhanConnected ? '(Live)' : ''}</option>
               <option value="ALL">All Brokers</option>
             </select>
             <div className="relative flex-1 min-w-[160px]">
@@ -297,7 +334,11 @@ export const AddInstrumentModal: React.FC<AddInstrumentModalProps> = ({
                 type="text"
                 value={query}
                 onChange={e => setQuery(e.target.value)}
-                placeholder={`Search ${selectedBrokerLabel} symbol (e.g. XAUUSD, BTCUSD, EURUSD)...`}
+                placeholder={
+                  selectedBroker === 'DHAN'
+                    ? 'Search Dhan NSE/BSE/MCX (e.g. RELIANCE, TCS, NIFTY, BANKNIFTY)...'
+                    : `Search ${selectedBrokerLabel} symbol (e.g. XAUUSD, BTCUSD, EURUSD)...`
+                }
                 maxLength={40}
                 className="w-full h-9 pl-9 pr-8 rounded-lg bg-white dark:bg-[#050608] border border-gray-300 dark:border-[#2a3140] text-xs text-gray-900 dark:text-white placeholder:text-gray-400 dark:placeholder:text-slate-500 font-mono focus:outline-none focus:border-emerald-500"
               />
@@ -322,12 +363,12 @@ export const AddInstrumentModal: React.FC<AddInstrumentModalProps> = ({
             </button>
           </form>
 
-          {/* Popular Capital.com shortcuts */}
+          {/* Popular broker shortcuts */}
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="text-[10px] uppercase tracking-wider text-gray-500 dark:text-slate-500 font-semibold mr-1">
               Quick search:
             </span>
-            {QUICK_SEARCH_SYMBOLS.map(sym => (
+            {(selectedBroker === 'DHAN' ? DHAN_QUICK_SEARCH_SYMBOLS : QUICK_SEARCH_SYMBOLS).map(sym => (
               <button
                 key={sym}
                 type="button"

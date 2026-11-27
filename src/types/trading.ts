@@ -66,9 +66,12 @@ export type AccountRole = 'ADMIN' | 'MEMBER';
 export interface PortfolioAccount {
   id: string;
   name: string;
-  brokerType?: 'CAPITAL_COM' | 'EXNESS';
+  brokerType?: 'CAPITAL_COM' | 'EXNESS' | 'DHAN';
   ownerUserId?: string | null;
   exnessDiscoveryUrl?: string;
+  dhanProductType?: 'INTRADAY' | 'CNC' | 'MARGIN';
+  dhanTokenExpiresAt?: string | null;
+  hasDhanApiKey?: boolean;
   role?: AccountRole;
   accountId?: string;
   emailHint?: string;
@@ -180,6 +183,7 @@ export interface SymbolStrategyConfig {
   brokerAutoMode?: {
     CAPITAL_COM?: boolean;
     EXNESS?: boolean;
+    DHAN?: boolean;
   };
   lot1MarginPct: number;
   lot2MarginPct: number;
@@ -328,8 +332,11 @@ export interface SymbolMarket {
   unitDescription: string;
   brokerSpecs?: InstrumentBrokerSpecs;
   diagnostics?: ExecutionDiagnostics;
-  dataSource?: 'CAPITAL' | 'EXNESS' | 'YAHOO' | 'CACHED_SEED' | 'NONE';
+  dataSource?: 'CAPITAL' | 'EXNESS' | 'DHAN' | 'YAHOO' | 'CACHED_SEED' | 'NONE';
   dataSourceLabel?: string;
+  dhanSecurityId?: string;
+  dhanExchangeSegment?: string;
+  dhanInstrumentType?: string;
   config: SymbolStrategyConfig;
 }
 
@@ -338,7 +345,7 @@ export interface Position {
   dealId?: string;
   portfolioId?: string;
   accountId?: string;
-  brokerType?: 'CAPITAL_COM' | 'EXNESS';
+  brokerType?: 'CAPITAL_COM' | 'EXNESS' | 'DHAN';
   accountName: string;
   epic: SymbolEpic;
   direction: 'BUY' | 'SELL';
@@ -383,7 +390,7 @@ export interface ExternalManualPosition {
   portfolioId?: string;
   accountId?: string;
   accountName?: string;
-  brokerType?: 'CAPITAL_COM' | 'EXNESS';
+  brokerType?: 'CAPITAL_COM' | 'EXNESS' | 'DHAN';
   brokerEpic: string;
   instrumentName: string;
   direction: 'BUY' | 'SELL';

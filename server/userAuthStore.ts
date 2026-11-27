@@ -105,7 +105,7 @@ export interface PublicAppUser {
 export interface BrokerSnapshotForUser {
   id: string;
   name: string;
-  brokerType?: 'CAPITAL_COM' | 'EXNESS';
+  brokerType?: 'CAPITAL_COM' | 'EXNESS' | 'DHAN';
   ownerUserId?: string | null;
   role?: string;
   accountRole?: string;
@@ -1134,6 +1134,8 @@ export function createUserAuthRouter(deps: {
       const matchedBrokerLabel = matched
         ? matched.brokerType === 'EXNESS'
           ? 'Exness LIVE'
+          : matched.brokerType === 'DHAN'
+          ? 'Dhan LIVE'
           : 'Capital.com LIVE'
         : u.brokerName || 'Not Connected';
       const payInfo = paymentOverview.get(u.id);
@@ -1243,6 +1245,8 @@ export function createUserAuthRouter(deps: {
       user.brokerName = targetPort
         ? targetPort.brokerType === 'EXNESS'
           ? 'Exness LIVE'
+          : targetPort.brokerType === 'DHAN'
+          ? 'Dhan LIVE'
           : 'Capital.com LIVE'
         : portfolioId
           ? 'Capital.com LIVE'

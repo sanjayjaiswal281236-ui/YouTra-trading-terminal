@@ -50,9 +50,12 @@ interface BrokerSearchMarket {
   alreadyAdded: boolean;
   existingAppEpic: string | null;
   isCore: boolean;
+  dhanSecurityId?: string;
+  dhanExchangeSegment?: string;
+  dhanInstrumentType?: string;
 }
 
-type BrokerSearchFilter = 'EXNESS' | 'CAPITAL_COM' | 'ALL';
+type BrokerSearchFilter = 'EXNESS' | 'CAPITAL_COM' | 'DHAN' | 'ALL';
 
 interface YouTraProHeaderProps {
   portfolios: PortfolioAccount[];
@@ -117,21 +120,31 @@ export const YouTraProHeader: React.FC<YouTraProHeaderProps> = ({
 
   const rawBalance = portfolios.reduce((s, p) => s + (p.availableMargin || p.balance || p.equity || 0), 0);
   const animBalance = useAnimatedNumber(rawBalance);
-  const hasCapConnected = portfolios.some(p => p.brokerType !== 'EXNESS' && p.connected);
+  const onlyInrPortfolios =
+    portfolios.length > 0 &&
+    portfolios.every(p => p.brokerType === 'DHAN' || String(p.currency || '').toUpperCase() === 'INR');
+  const balancePrefix = onlyInrPortfolios ? '₹' : '$';
+  const hasCapConnected = portfolios.some(
+    p => p.brokerType !== 'EXNESS' && p.brokerType !== 'DHAN' && p.connected
+  );
   const hasExnConnected = portfolios.some(p => p.brokerType === 'EXNESS' && p.connected);
+  const hasDhanConnected = portfolios.some(p => p.brokerType === 'DHAN' && p.connected);
+  const connectedBrokerNames = [
+    hasCapConnected ? 'Capital.com' : null,
+    hasExnConnected ? 'Exness' : null,
+    hasDhanConnected ? 'Dhan' : null,
+  ].filter(Boolean) as string[];
   const connectedBrokerLabel =
-    hasCapConnected && hasExnConnected
-      ? 'Capital.com & Exness LIVE'
-      : hasExnConnected
-      ? 'Exness LIVE'
-      : hasCapConnected
-      ? 'Capital.com LIVE'
-      : 'Connected Broker';
+    connectedBrokerNames.length === 0
+      ? 'Connected Broker'
+      : connectedBrokerNames.length === 1
+      ? `${connectedBrokerNames[0]} LIVE`
+      : `${connectedBrokerNames.join(' & ')} LIVE`;
 
   const [selectedBroker, setSelectedBroker] = useState<BrokerSearchFilter>(() => {
     try {
       const saved = window.localStorage.getItem('youtra_search_broker') as BrokerSearchFilter | null;
-      if (saved === 'EXNESS' || saved === 'CAPITAL_COM' || saved === 'ALL') return saved;
+      if (saved === 'EXNESS' || saved === 'CAPITAL_COM' || saved === 'DHAN' || saved === 'ALL') return saved;
     } catch {
       // Ignore storage access errors
     }
@@ -142,12 +155,14 @@ export const YouTraProHeader: React.FC<YouTraProHeaderProps> = ({
   // Auto-select connected broker on initial portfolio load unless user explicitly changed it
   useEffect(() => {
     if (userPickedBrokerRef.current) return;
-    if (hasExnConnected && !hasCapConnected && selectedBroker !== 'EXNESS') {
+    if (hasDhanConnected && !hasCapConnected && !hasExnConnected && selectedBroker !== 'DHAN') {
+      setSelectedBroker('DHAN');
+    } else if (hasExnConnected && !hasCapConnected && !hasDhanConnected && selectedBroker !== 'EXNESS') {
       setSelectedBroker('EXNESS');
-    } else if (hasCapConnected && !hasExnConnected && selectedBroker !== 'CAPITAL_COM') {
+    } else if (hasCapConnected && !hasExnConnected && !hasDhanConnected && selectedBroker !== 'CAPITAL_COM') {
       setSelectedBroker('CAPITAL_COM');
     }
-  }, [hasExnConnected, hasCapConnected, selectedBroker]);
+  }, [hasExnConnected, hasCapConnected, hasDhanConnected, selectedBroker]);
 
   const handleSelectBroker = (next: BrokerSearchFilter) => {
     userPickedBrokerRef.current = true;
@@ -161,17 +176,21 @@ export const YouTraProHeader: React.FC<YouTraProHeaderProps> = ({
   };
 
   const activeSearchBrokerLabel =
-    selectedBroker === 'EXNESS'
+    selectedBroker === 'DHAN'
+      ? 'Dhan LIVE'
+      : selectedBroker === 'EXNESS'
       ? 'Exness LIVE'
       : selectedBroker === 'CAPITAL_COM'
       ? 'Capital.com LIVE'
       : connectedBrokerLabel;
   const selectedBrokerConnected =
-    selectedBroker === 'EXNESS'
+    selectedBroker === 'DHAN'
+      ? hasDhanConnected
+      : selectedBroker === 'EXNESS'
       ? hasExnConnected
       : selectedBroker === 'CAPITAL_COM'
       ? hasCapConnected
-      : hasExnConnected || hasCapConnected;
+      : hasExnConnected || hasCapConnected || hasDhanConnected;
 
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [searching, setSearching] = useState(false);
@@ -275,7 +294,13 @@ export const YouTraProHeader: React.FC<YouTraProHeaderProps> = ({
       const res = await apiFetch('/api/instruments/add', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({ brokerEpic: market.brokerEpic, broker: market.broker }),
+        body: JSON.stringify({
+          brokerEpic: market.brokerEpic,
+          broker: market.broker,
+          dhanSecurityId: market.dhanSecurityId,
+          dhanExchangeSegment: market.dhanExchangeSegment,
+          dhanInstrumentType: market.dhanInstrumentType,
+        }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.ok) {
@@ -382,6 +407,7 @@ export const YouTraProHeader: React.FC<YouTraProHeaderProps> = ({
               >
                 <option value="EXNESS">Exness</option>
                 <option value="CAPITAL_COM">Capital</option>
+                <option value="DHAN">Dhan</option>
                 <option value="ALL">All</option>
               </select>
               <ChevronDown className="w-3 h-3 text-slate-400 pointer-events-none absolute right-1.5" />
@@ -404,7 +430,9 @@ export const YouTraProHeader: React.FC<YouTraProHeaderProps> = ({
                 setActionNotice(null);
               }}
               placeholder={
-                selectedBroker === 'EXNESS'
+                selectedBroker === 'DHAN'
+                  ? 'Search Dhan NSE/BSE/MCX...'
+                  : selectedBroker === 'EXNESS'
                   ? 'Search Exness scripts...'
                   : selectedBroker === 'CAPITAL_COM'
                   ? 'Search Capital.com scripts...'
@@ -551,7 +579,10 @@ export const YouTraProHeader: React.FC<YouTraProHeaderProps> = ({
 
                   {!searching && !searchError && brokerMarkets.length === 0 && (
                     <div className="px-2 py-3 text-xs text-slate-500 dark:text-slate-400">
-                      No {activeSearchBrokerLabel} scripts found for &ldquo;{searchQuery.trim()}&rdquo;. Try tickers like XAUUSD, BTCUSD, EURUSD, US30, USOIL.
+                      No {activeSearchBrokerLabel} scripts found for &ldquo;{searchQuery.trim()}&rdquo;.{' '}
+                      {selectedBroker === 'DHAN'
+                        ? 'Try NSE/BSE/MCX tickers like RELIANCE, TCS, HDFCBANK, NIFTY, BANKNIFTY.'
+                        : 'Try tickers like XAUUSD, BTCUSD, EURUSD, US30, RELIANCE.'}
                     </div>
                   )}
 
@@ -565,7 +596,7 @@ export const YouTraProHeader: React.FC<YouTraProHeaderProps> = ({
 
                         return (
                           <div
-                            key={`${market.broker || 'BRK'}-${market.brokerEpic}`}
+                            key={`${market.broker || 'BRK'}-${market.brokerEpic}-${market.dhanSecurityId || ''}`}
                             className="py-2.5 px-1.5 flex items-center justify-between gap-2.5"
                           >
                             <div className="min-w-0 flex-1">
@@ -575,7 +606,11 @@ export const YouTraProHeader: React.FC<YouTraProHeaderProps> = ({
                                 </span>
                                 {market.broker && (
                                   <span className="text-[9.5px] font-bold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-[#1a2333] text-slate-600 dark:text-slate-300 border border-slate-200/80 dark:border-[#2a364a]">
-                                    {market.broker === 'EXNESS' ? 'EXNESS' : 'CAPITAL'}
+                                    {market.broker === 'DHAN'
+                                      ? 'DHAN'
+                                      : market.broker === 'EXNESS'
+                                      ? 'EXNESS'
+                                      : 'CAPITAL'}
                                   </span>
                                 )}
                                 <span className="text-[10.5px] font-medium text-slate-400 dark:text-slate-500">
@@ -885,7 +920,11 @@ export const YouTraProHeader: React.FC<YouTraProHeaderProps> = ({
                 : ''
             }`}
           >
-            ${animBalance.displayValue.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+            {balancePrefix}
+            {animBalance.displayValue.toLocaleString(onlyInrPortfolios ? 'en-IN' : 'en-US', {
+              minimumFractionDigits: 2,
+              maximumFractionDigits: 2,
+            })}
           </div>
         </div>
       </div>

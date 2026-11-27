@@ -18,7 +18,7 @@ const OPERATOR_PREFS_COLLECTION = 'youtra_operator_prefs';
 const OPERATOR_PREFS_DOC_ID = 'primary';
 const SUBSCRIPTION_PAYMENTS_COLLECTION = 'youtra_subscription_payments';
 
-export type SupportedBrokerType = 'CAPITAL_COM' | 'EXNESS';
+export type SupportedBrokerType = 'CAPITAL_COM' | 'EXNESS' | 'DHAN';
 
 export interface PersistedOperatorPrefsDoc {
   symbolConfigs: Record<string, any>;
@@ -39,6 +39,8 @@ export interface PersistedBrokerAccountDoc {
   currency: string;
   discoveryBaseUrl?: string;
   accessPoint?: string;
+  dhanProductType?: 'INTRADAY' | 'CNC' | 'MARGIN';
+  dhanTokenExpiresAt?: string | null;
   copyTradingEnabled: boolean;
   manuallyDisconnected?: boolean;
   lotMultiplier: number;

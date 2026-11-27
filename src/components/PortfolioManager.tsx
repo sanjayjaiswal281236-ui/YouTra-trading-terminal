@@ -16,6 +16,10 @@ import {
   ShieldCheck,
   Power,
   Trash2,
+  ExternalLink,
+  Copy,
+  Check,
+  KeyRound,
 } from 'lucide-react';
 import { apiFetch } from '../utils/nativeBridge';
 import { formatDubaiDateTime } from '../utils/dubaiTime';
@@ -31,7 +35,7 @@ interface PortfolioManagerProps {
   onRefresh: () => void;
 }
 
-type BrokerKey = 'capital' | 'exness' | 'mt5' | 'ibkr' | 'pepperstone';
+type BrokerKey = 'capital' | 'exness' | 'dhan' | 'mt5' | 'ibkr' | 'pepperstone';
 
 interface BrokerOption {
   id: BrokerKey;
@@ -52,6 +56,12 @@ const BROKER_OPTIONS: BrokerOption[] = [
     label: 'Exness',
     liveSupported: true,
     tagline: 'Official Exness Trader API · Ed25519 signed & AES-256-GCM encrypted',
+  },
+  {
+    id: 'dhan',
+    label: 'Dhan (Indian Market)',
+    liveSupported: true,
+    tagline: 'Official DhanHQ API v2 · NSE / BSE / F&O / MCX · AES-256-GCM encrypted',
   },
   {
     id: 'mt5',
@@ -150,8 +160,35 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
   const [confirmRemoveExnessId, setConfirmRemoveExnessId] = useState<string | null>(null);
   const [togglingConnectionId, setTogglingConnectionId] = useState<string | null>(null);
 
+  // Dhan (Indian Market) API v2 state
+  const [showDhanForm, setShowDhanForm] = useState(false);
+  const [editingDhanPortfolioId, setEditingDhanPortfolioId] = useState<string | null>(null);
+  const [dhanAuthMethod, setDhanAuthMethod] = useState<'apikey' | 'token'>('apikey');
+  const [dhanLabel, setDhanLabel] = useState('');
+  const [dhanClientId, setDhanClientId] = useState('');
+  const [dhanApiKey, setDhanApiKey] = useState('');
+  const [dhanApiSecret, setDhanApiSecret] = useState('');
+  const [dhanTokenId, setDhanTokenId] = useState('');
+  const [dhanAccessToken, setDhanAccessToken] = useState('');
+  const [dhanProductType, setDhanProductType] = useState<'INTRADAY' | 'CNC' | 'MARGIN'>('INTRADAY');
+  const [dhanLotMultiplier, setDhanLotMultiplier] = useState(1);
+  const [dhanAutoMirror, setDhanAutoMirror] = useState(true);
+  const [showDhanApiKey, setShowDhanApiKey] = useState(false);
+  const [showDhanApiSecret, setShowDhanApiSecret] = useState(false);
+  const [showDhanAccessToken, setShowDhanAccessToken] = useState(false);
+  const [dhanLoginUrl, setDhanLoginUrl] = useState<string | null>(null);
+  const [generatingDhanConsent, setGeneratingDhanConsent] = useState(false);
+  const [savingDhan, setSavingDhan] = useState(false);
+  const [busyDhanId, setBusyDhanId] = useState<string | null>(null);
+  const [renewingDhanId, setRenewingDhanId] = useState<string | null>(null);
+  const [confirmRemoveDhanId, setConfirmRemoveDhanId] = useState<string | null>(null);
+  const [copiedCallbackUrl, setCopiedCallbackUrl] = useState(false);
+
+  const dhanCallbackUrl =
+    typeof window !== 'undefined' ? `${window.location.origin}/api/brokers/dhan/callback` : '/api/brokers/dhan/callback';
+
   const capitalPortfolios = useMemo(
-    () => portfolios.filter(p => p.brokerType !== 'EXNESS'),
+    () => portfolios.filter(p => p.brokerType !== 'EXNESS' && p.brokerType !== 'DHAN'),
     [portfolios]
   );
 
@@ -160,13 +197,20 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
     [portfolios]
   );
 
-  // Auto-select Exness on initial load if a user only has an Exness account connected
+  const dhanPortfolios = useMemo(
+    () => portfolios.filter(p => p.brokerType === 'DHAN'),
+    [portfolios]
+  );
+
+  // Auto-select connected broker on initial load if user only has Exness or Dhan connected
   useEffect(() => {
     if (userPickedBrokerRef.current) return;
-    if (capitalPortfolios.length === 0 && exnessPortfolios.length > 0) {
+    if (capitalPortfolios.length === 0 && exnessPortfolios.length === 0 && dhanPortfolios.length > 0) {
+      setSelectedBroker('dhan');
+    } else if (capitalPortfolios.length === 0 && dhanPortfolios.length === 0 && exnessPortfolios.length > 0) {
       setSelectedBroker('exness');
     }
-  }, [capitalPortfolios.length, exnessPortfolios.length]);
+  }, [capitalPortfolios.length, exnessPortfolios.length, dhanPortfolios.length]);
 
   const brokerMeta = useMemo(
     () => BROKER_OPTIONS.find(b => b.id === selectedBroker) || BROKER_OPTIONS[0],
@@ -183,10 +227,15 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
 
   const isCapitalConnected = Boolean(primaryCapitalPortfolio?.connected);
   const isExnessConnected = exnessPortfolios.some(p => p.connected);
+  const isDhanConnected = dhanPortfolios.some(p => p.connected);
 
   // Regular user policy: 1 connected broker account per login
   const regularUserHasCapital = !isAdmin && capitalPortfolios.length > 0;
   const regularUserHasExness = !isAdmin && exnessPortfolios.length > 0;
+  const regularUserHasDhan = !isAdmin && dhanPortfolios.length > 0;
+  const regularUserBlockedForCapital = regularUserHasExness || regularUserHasDhan;
+  const regularUserBlockedForExness = regularUserHasCapital || regularUserHasDhan;
+  const regularUserBlockedForDhan = regularUserHasCapital || regularUserHasExness;
   const canAddMultipleAccounts = isAdmin;
 
   const displayCurrency = primaryCapitalPortfolio?.currency || 'USD';
@@ -208,6 +257,11 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
     [exnessPortfolios]
   );
   const exnessDisplayCurrency = primaryExnessPortfolio?.currency || 'USD';
+
+  const dhanTotalBalance = useMemo(
+    () => dhanPortfolios.reduce((s, p) => s + Number(p.balance ?? p.equity ?? 0), 0),
+    [dhanPortfolios]
+  );
 
   // Build unified account list for the "Select Capital.com Account" card
   const accountRows = useMemo<CapitalSubAccount[]>(() => {
@@ -615,6 +669,238 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
     }
   };
 
+  // Dhan (Indian Market) Handlers
+  const handleGenerateDhanConsent = async () => {
+    const cId = dhanClientId.trim();
+    const key = dhanApiKey.trim();
+    const secret = dhanApiSecret.trim();
+    if (!cId || !key || !secret) {
+      setStatusNotice({
+        ok: false,
+        text: 'Enter your Dhan Client ID, API Key, and API Secret first to generate the Dhan login link.',
+      });
+      return;
+    }
+    setGeneratingDhanConsent(true);
+    setStatusNotice(null);
+    setDhanLoginUrl(null);
+    try {
+      const res = await apiFetch('/api/brokers/dhan/generate-consent', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ clientId: cId, apiKey: key, apiSecret: secret }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success || !data.loginUrl) {
+        setStatusNotice({
+          ok: false,
+          text: data.message || 'Could not start Dhan OAuth consent. Check your Client ID, API Key, and API Secret.',
+        });
+        return;
+      }
+      setDhanLoginUrl(String(data.loginUrl));
+      setStatusNotice({
+        ok: true,
+        text: 'Dhan login link ready! Click "Open Dhan Login", sign in with OTP/PIN, then paste the returned Token ID or redirect URL below.',
+      });
+    } catch (err: any) {
+      setStatusNotice({ ok: false, text: err?.message || 'Network error generating Dhan login link.' });
+    } finally {
+      setGeneratingDhanConsent(false);
+    }
+  };
+
+  const handleConnectDhan = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmedClientId = dhanClientId.trim();
+    const isEditing = Boolean(editingDhanPortfolioId);
+    const duplicateExisting = dhanPortfolios.find(
+      p =>
+        String(p.accountId || '').trim().toLowerCase() === trimmedClientId.toLowerCase() &&
+        (!isEditing || p.id !== editingDhanPortfolioId)
+    );
+    if (duplicateExisting && !isEditing) {
+      setStatusNotice({
+        ok: false,
+        text: `Dhan account #${trimmedClientId} (${duplicateExisting.name}) is already connected. Duplicate accounts are not allowed. Use Edit on the existing account to update credentials.`,
+      });
+      return;
+    }
+
+    if (dhanAuthMethod === 'apikey' && !dhanTokenId.trim() && !dhanAccessToken.trim()) {
+      setStatusNotice({
+        ok: false,
+        text: 'Complete Step 1 (Generate Dhan Login Link & sign in) and paste the returned Token ID (or redirect URL) in Step 2.',
+      });
+      return;
+    }
+
+    setSavingDhan(true);
+    setStatusNotice(null);
+    try {
+      const res = await apiFetch('/api/brokers/dhan/connect', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({
+          name: dhanLabel.trim() || undefined,
+          clientId: trimmedClientId,
+          apiKey: dhanApiKey.trim() || undefined,
+          apiSecret: dhanApiSecret.trim() || undefined,
+          tokenId: dhanAuthMethod === 'apikey' ? dhanTokenId.trim() || undefined : undefined,
+          accessToken: dhanAuthMethod === 'token' ? dhanAccessToken.trim() || undefined : undefined,
+          productType: dhanProductType,
+          lotMultiplier: dhanLotMultiplier,
+          copyTradingEnabled: dhanAutoMirror,
+          allowUpdate: isEditing,
+          portfolioId: editingDhanPortfolioId || undefined,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        setStatusNotice({
+          ok: false,
+          text: data.message || 'Dhan verification failed. Check your Client ID, API Key/Secret, Token ID, or Access Token.',
+        });
+        return;
+      }
+
+      setDhanApiKey('');
+      setDhanApiSecret('');
+      setDhanTokenId('');
+      setDhanAccessToken('');
+      setDhanLoginUrl(null);
+      setEditingDhanPortfolioId(null);
+      setShowDhanForm(false);
+      setStatusNotice({
+        ok: true,
+        text: data.message || 'Dhan Indian Market LIVE account verified and connected.',
+      });
+      await onRefreshStatus?.();
+      onRefresh();
+    } catch (err: any) {
+      setStatusNotice({ ok: false, text: err?.message || 'Unable to connect to Dhan.' });
+    } finally {
+      setSavingDhan(false);
+    }
+  };
+
+  const handleToggleDhanAutoMirror = async (acct: PortfolioAccount) => {
+    setBusyDhanId(acct.id);
+    setStatusNotice(null);
+    try {
+      const nextEnabled = !(acct.copyTradingEnabled !== false);
+      const res = await apiFetch(`/api/members/${encodeURIComponent(acct.id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ copyTradingEnabled: nextEnabled }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        setStatusNotice({ ok: false, text: data.message || 'Could not update Dhan Auto-Mirror setting.' });
+        return;
+      }
+      setStatusNotice({
+        ok: true,
+        text: `${acct.name}: Auto-Mirror ${nextEnabled ? 'enabled' : 'paused'}.`,
+      });
+      onRefresh();
+    } catch (err: any) {
+      setStatusNotice({ ok: false, text: err?.message || 'Network error updating Dhan account.' });
+    } finally {
+      setBusyDhanId(null);
+    }
+  };
+
+  const handleSyncDhanAccount = async (acct: PortfolioAccount) => {
+    setBusyDhanId(acct.id);
+    setStatusNotice(null);
+    try {
+      const res = await apiFetch(`/api/members/${encodeURIComponent(acct.id)}/sync`, {
+        method: 'POST',
+        headers: { Accept: 'application/json' },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        setStatusNotice({ ok: false, text: data.message || 'Dhan sync failed.' });
+        return;
+      }
+      setStatusNotice({ ok: true, text: `Synced ${acct.name} INR funds & Indian market positions.` });
+      onRefresh();
+    } catch (err: any) {
+      setStatusNotice({ ok: false, text: err?.message || 'Network error syncing Dhan.' });
+    } finally {
+      setBusyDhanId(null);
+    }
+  };
+
+  const handleRenewDhanToken = async (acct: PortfolioAccount) => {
+    setRenewingDhanId(acct.id);
+    setStatusNotice(null);
+    try {
+      const res = await apiFetch(`/api/brokers/dhan/${encodeURIComponent(acct.id)}/renew-token`, {
+        method: 'POST',
+        headers: { Accept: 'application/json' },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        setStatusNotice({
+          ok: false,
+          text: data.message || 'Dhan token renewal failed. Use Edit to re-authenticate via Dhan login.',
+        });
+        return;
+      }
+      setStatusNotice({
+        ok: true,
+        text: data.message || `Renewed Dhan access token for ${acct.name} (+24h).`,
+      });
+      await onRefreshStatus?.();
+      onRefresh();
+    } catch (err: any) {
+      setStatusNotice({ ok: false, text: err?.message || 'Network error renewing Dhan token.' });
+    } finally {
+      setRenewingDhanId(null);
+    }
+  };
+
+  const handleRemoveDhanAccount = async (acct: PortfolioAccount) => {
+    setBusyDhanId(acct.id);
+    setStatusNotice(null);
+    try {
+      const res = await apiFetch(`/api/members/${encodeURIComponent(acct.id)}`, {
+        method: 'DELETE',
+        headers: { Accept: 'application/json' },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        setStatusNotice({ ok: false, text: data.message || 'Could not remove Dhan account.' });
+        return;
+      }
+      setConfirmRemoveDhanId(null);
+      setStatusNotice({
+        ok: true,
+        text:
+          data.message ||
+          `Removed ${acct.name}. Existing open positions on Dhan were not closed or modified.`,
+      });
+      await onRefreshStatus?.();
+      onRefresh();
+    } catch (err: any) {
+      setStatusNotice({ ok: false, text: err?.message || 'Network error removing Dhan account.' });
+    } finally {
+      setBusyDhanId(null);
+    }
+  };
+
+  const handleCopyCallbackUrl = async () => {
+    try {
+      await navigator.clipboard.writeText(dhanCallbackUrl);
+      setCopiedCallbackUrl(true);
+      setTimeout(() => setCopiedCallbackUrl(false), 1800);
+    } catch {
+      // Clipboard fallback ignored
+    }
+  };
+
   return (
     <div className="max-w-5xl w-full mx-auto px-3.5 sm:px-5 py-5 pb-10 space-y-4">
       {/* Top Page Title + Refresh Button */}
@@ -659,6 +945,7 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
               setStatusNotice(null);
               setConfirmPurge(false);
               setConfirmRemoveExnessId(null);
+              setConfirmRemoveDhanId(null);
             }}
             className="w-full h-9 pl-3 pr-8 rounded-xl bg-slate-50 dark:bg-[#090d14] border border-slate-200 dark:border-[#243043] text-[13px] font-semibold text-slate-900 dark:text-white appearance-none focus:outline-none focus:border-emerald-500 cursor-pointer"
           >
@@ -677,12 +964,12 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
         <span className="inline-flex items-center gap-1.5">
           <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
           {isAdmin
-            ? 'Admin Multi-Broker Access · Connect Capital.com & Exness simultaneously'
-            : '1 live broker account per login (Capital.com or Exness)'}
+            ? 'Admin Multi-Broker Access · Connect Capital.com, Exness & Dhan simultaneously'
+            : '1 live broker account per login (Capital.com, Exness, or Dhan)'}
         </span>
-        {isAdmin && (capitalPortfolios.length > 0 || exnessPortfolios.length > 0) && (
+        {isAdmin && (capitalPortfolios.length > 0 || exnessPortfolios.length > 0 || dhanPortfolios.length > 0) && (
           <span className="tabular-nums font-semibold text-slate-600 dark:text-slate-300 shrink-0">
-            {capitalPortfolios.length} Cap · {exnessPortfolios.length} Exn
+            {capitalPortfolios.length} Cap · {exnessPortfolios.length} Exn · {dhanPortfolios.length} Dhan
           </span>
         )}
       </div>
@@ -713,9 +1000,9 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
       {/* =================================================================== */}
       {selectedBroker === 'exness' ? (
         <>
-          {regularUserHasCapital && (
+          {regularUserBlockedForExness && (
             <div className="rounded-2xl bg-amber-50/80 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-500/35 p-4 text-xs text-amber-900 dark:text-amber-200 leading-relaxed">
-              Your login currently has <strong>Capital.com</strong> connected. Disconnect your Capital.com account first to switch to Exness (1 live broker account per user login).
+              Your login currently has <strong>{regularUserHasDhan ? 'Dhan' : 'Capital.com'}</strong> connected. Remove your existing broker account first to switch to Exness (1 live broker account per user login).
             </div>
           )}
 
@@ -752,7 +1039,7 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
                     </div>
                   </div>
                 )}
-                {(canAddMultipleAccounts || exnessPortfolios.length === 0) && !regularUserHasCapital && (
+                {(canAddMultipleAccounts || exnessPortfolios.length === 0) && !regularUserBlockedForExness && (
                   <button
                     type="button"
                     onClick={() => {
@@ -948,7 +1235,7 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
             )}
 
             {/* Inline Exness Trader API Credentials Form (Add New OR Edit Existing) */}
-            {(showExnessForm || (exnessPortfolios.length === 0 && !regularUserHasCapital)) && (
+            {(showExnessForm || (exnessPortfolios.length === 0 && !regularUserBlockedForExness)) && (
               <form
                 onSubmit={handleConnectExness}
                 className="px-5 py-4 border-t border-slate-100 dark:border-[#1c2432] bg-slate-50/50 dark:bg-[#090d14]/60 space-y-3"
@@ -1101,7 +1388,7 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
                 <div className="flex items-center gap-2 pt-1">
                   <button
                     type="submit"
-                    disabled={savingExness || regularUserHasCapital}
+                    disabled={savingExness || regularUserBlockedForExness}
                     className="h-10 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
                   >
                     {savingExness && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
@@ -1128,6 +1415,577 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
             )}
           </div>
         </>
+      ) : selectedBroker === 'dhan' ? (
+        /* ================================================================= */
+        /* DHAN (INDIAN MARKET LIVE) BROKER VIEW                             */
+        /* ================================================================= */
+        <>
+          {regularUserBlockedForDhan && (
+            <div className="rounded-2xl bg-amber-50/80 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-500/35 p-4 text-xs text-amber-900 dark:text-amber-200 leading-relaxed">
+              Your login currently has <strong>{regularUserHasExness ? 'Exness' : 'Capital.com'}</strong> connected. Remove your existing broker account first to switch to Dhan (1 live broker account per user login).
+            </div>
+          )}
+
+          {/* UNIFIED DHAN ACCOUNTS CARD */}
+          <div className="rounded-2xl bg-white dark:bg-[#0e131b] border border-slate-200/90 dark:border-[#1f2937] overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+            <div className="px-5 py-4 flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  {isDhanConnected ? (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  ) : (
+                    <AlertCircle className="w-4 h-4 text-amber-500 shrink-0" />
+                  )}
+                  <h2 className="text-[14.5px] font-bold text-slate-900 dark:text-white">
+                    Connected Dhan Accounts (Indian Market)
+                  </h2>
+                  {dhanPortfolios.length > 0 && (
+                    <span className="text-[11px] font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">
+                      {dhanPortfolios.filter(p => p.connected && !p.manuallyDisconnected).length}/{dhanPortfolios.length} LIVE
+                    </span>
+                  )}
+                </div>
+                <p className="text-[12px] text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
+                  NSE Equity, BSE Equity, NSE F&amp;O &amp; MCX Commodities execute live via official DhanHQ API v2 with Renko &amp; Supertrend. Duplicate Client IDs are blocked automatically.
+                </p>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                {dhanPortfolios.length > 1 && (
+                  <div className="text-right hidden sm:block pr-1">
+                    <div className="text-[10.5px] font-medium text-slate-400 dark:text-slate-500">Total Funds</div>
+                    <div className="text-[13px] font-bold tabular-nums text-slate-900 dark:text-white whitespace-nowrap">
+                      ₹ {fmtAmount(dhanTotalBalance)}
+                    </div>
+                  </div>
+                )}
+                {(canAddMultipleAccounts || dhanPortfolios.length === 0) && !regularUserBlockedForDhan && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (showDhanForm && !editingDhanPortfolioId) {
+                        setShowDhanForm(false);
+                      } else {
+                        setEditingDhanPortfolioId(null);
+                        setDhanLabel('');
+                        setDhanClientId('');
+                        setDhanApiKey('');
+                        setDhanApiSecret('');
+                        setDhanTokenId('');
+                        setDhanAccessToken('');
+                        setDhanLoginUrl(null);
+                        setDhanProductType('INTRADAY');
+                        setDhanLotMultiplier(1);
+                        setDhanAutoMirror(true);
+                        setShowDhanForm(true);
+                      }
+                    }}
+                    title="Add a new Dhan account"
+                    className="h-9 px-3 rounded-xl border border-slate-200 dark:border-[#243043] bg-slate-50 hover:bg-slate-100 dark:bg-[#131a26] dark:hover:bg-[#1a2333] text-slate-800 dark:text-slate-100 text-[12px] font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                  >
+                    {showDhanForm && !editingDhanPortfolioId ? (
+                      <>
+                        <X className="w-3.5 h-3.5" />
+                        <span>Close</span>
+                      </>
+                    ) : (
+                      <>
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>{dhanPortfolios.length === 0 ? 'Connect' : 'Add Account'}</span>
+                      </>
+                    )}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Connected Dhan Accounts List */}
+            {dhanPortfolios.length > 0 && (
+              <div className="border-t border-slate-100 dark:border-[#1c2432] divide-y divide-slate-100 dark:divide-[#1c2432]">
+                {dhanPortfolios.map(acct => {
+                  const isBusy =
+                    busyDhanId === acct.id ||
+                    renewingDhanId === acct.id ||
+                    togglingConnectionId === acct.id;
+                  const mirrorOn = acct.copyTradingEnabled !== false;
+                  const isLiveConnected = Boolean(acct.connected && !acct.manuallyDisconnected);
+                  const isBeingEdited = showDhanForm && editingDhanPortfolioId === acct.id;
+                  return (
+                    <div key={acct.id} className="px-5 py-4 space-y-3">
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-[14.5px] font-bold text-slate-900 dark:text-white truncate">
+                              {acct.name}
+                            </span>
+                            <span
+                              className={`text-[10.5px] font-bold tracking-wide ${
+                                isLiveConnected
+                                  ? 'text-emerald-600 dark:text-emerald-400'
+                                  : 'text-amber-600 dark:text-amber-400'
+                              }`}
+                            >
+                              {isLiveConnected ? 'LIVE' : acct.manuallyDisconnected ? 'DISCONNECTED' : 'OFFLINE'}
+                            </span>
+                            <span className="text-[10.5px] font-semibold text-slate-500 dark:text-slate-400">
+                              {acct.dhanProductType || 'INTRADAY'}
+                            </span>
+                          </div>
+                          <div className="text-[11.5px] text-slate-500 dark:text-slate-400 tabular-nums mt-1">
+                            Client ID: #{acct.accountId} · INR · {acct.lotMultiplier ?? 1}x Qty ·{' '}
+                            {acct.openPositionsCount ?? 0} pos / {acct.workingOrdersCount ?? 0} ord
+                            {acct.lastSyncAt ? ` · Synced ${formatDubaiDateTime(acct.lastSyncAt)}` : ''}
+                          </div>
+                          {acct.dhanTokenExpiresAt && (
+                            <div className="text-[11px] text-slate-400 dark:text-slate-500 mt-0.5 tabular-nums">
+                              Token Valid Until: {formatDubaiDateTime(acct.dhanTokenExpiresAt)}
+                            </div>
+                          )}
+                          {acct.lastError && (
+                            <div className="text-[11px] text-rose-600 dark:text-rose-400 mt-1">
+                              {acct.lastError}
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="text-right shrink-0">
+                          <div className="text-[16px] font-bold tabular-nums text-slate-900 dark:text-white whitespace-nowrap">
+                            ₹ {fmtAmount(acct.balance ?? acct.equity ?? 0)}
+                          </div>
+                          <div className="text-[11.5px] font-medium text-emerald-600 dark:text-emerald-400 tabular-nums mt-0.5 whitespace-nowrap">
+                            Avail ₹ {fmtAmount(acct.availableMargin ?? 0)}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() =>
+                              void handleToggleBrokerConnection(acct, isLiveConnected ? 'disconnect' : 'connect')
+                            }
+                            className={`h-8 px-3 rounded-lg text-[11.5px] font-semibold border inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50 ${
+                              isLiveConnected
+                                ? 'bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/35 border-amber-200 dark:border-amber-500/40 text-amber-800 dark:text-amber-300'
+                                : 'bg-emerald-600 hover:bg-emerald-700 border-emerald-600 text-white'
+                            }`}
+                          >
+                            {togglingConnectionId === acct.id ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <Power className="w-3 h-3" />
+                            )}
+                            <span>{isLiveConnected ? 'Disconnect' : 'Connect'}</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => handleToggleDhanAutoMirror(acct)}
+                            className={`h-8 px-3 rounded-lg text-[11.5px] font-semibold border transition-colors cursor-pointer disabled:opacity-50 ${
+                              mirrorOn
+                                ? 'bg-emerald-50 dark:bg-emerald-950/35 border-emerald-200 dark:border-emerald-500/40 text-emerald-700 dark:text-emerald-300'
+                                : 'bg-slate-50 dark:bg-[#131a26] border-slate-200 dark:border-[#243043] text-slate-600 dark:text-slate-300'
+                            }`}
+                          >
+                            Auto-Mirror: {mirrorOn ? 'ON' : 'OFF'}
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={isBusy || !isLiveConnected}
+                            onClick={() => handleSyncDhanAccount(acct)}
+                            className="h-8 px-2.5 rounded-lg bg-slate-50 hover:bg-slate-100 dark:bg-[#131a26] dark:hover:bg-[#1a2333] border border-slate-200 dark:border-[#243043] text-slate-700 dark:text-slate-200 text-[11.5px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                          >
+                            <RefreshCw className={`w-3 h-3 ${busyDhanId === acct.id ? 'animate-spin' : ''}`} />
+                            <span>Sync</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={isBusy || !isLiveConnected}
+                            onClick={() => handleRenewDhanToken(acct)}
+                            title="Extend active Dhan session token by +24 hours"
+                            className="h-8 px-2.5 rounded-lg bg-slate-50 hover:bg-slate-100 dark:bg-[#131a26] dark:hover:bg-[#1a2333] border border-slate-200 dark:border-[#243043] text-slate-700 dark:text-slate-200 text-[11.5px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                          >
+                            {renewingDhanId === acct.id ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <KeyRound className="w-3 h-3" />
+                            )}
+                            <span>Renew +24h</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => {
+                              if (isBeingEdited) {
+                                setEditingDhanPortfolioId(null);
+                                setShowDhanForm(false);
+                              } else {
+                                setEditingDhanPortfolioId(acct.id);
+                                setDhanLabel(acct.name || '');
+                                setDhanClientId(acct.accountId || '');
+                                setDhanProductType(acct.dhanProductType || 'INTRADAY');
+                                setDhanLotMultiplier(acct.lotMultiplier ?? 1);
+                                setDhanAutoMirror(acct.copyTradingEnabled !== false);
+                                setDhanApiKey('');
+                                setDhanApiSecret('');
+                                setDhanTokenId('');
+                                setDhanAccessToken('');
+                                setDhanLoginUrl(null);
+                                setShowDhanForm(true);
+                              }
+                            }}
+                            className={`h-8 px-2.5 rounded-lg border text-[11.5px] font-semibold transition-colors cursor-pointer disabled:opacity-50 ${
+                              isBeingEdited
+                                ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 border-slate-900 dark:border-slate-100'
+                                : 'bg-slate-50 hover:bg-slate-100 dark:bg-[#131a26] dark:hover:bg-[#1a2333] border-slate-200 dark:border-[#243043] text-slate-700 dark:text-slate-200'
+                            }`}
+                          >
+                            {isBeingEdited ? 'Close Edit' : 'Edit'}
+                          </button>
+                        </div>
+
+                        {confirmRemoveDhanId === acct.id ? (
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => handleRemoveDhanAccount(acct)}
+                              className="h-8 px-2.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11.5px] font-bold cursor-pointer disabled:opacity-50"
+                            >
+                              Confirm Remove
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmRemoveDhanId(null)}
+                              className="h-8 px-2.5 rounded-lg bg-slate-100 dark:bg-[#131a26] text-slate-600 dark:text-slate-300 text-[11.5px] font-semibold cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => setConfirmRemoveDhanId(acct.id)}
+                            className="h-8 px-2.5 rounded-lg bg-rose-50/75 hover:bg-rose-100 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-500/35 text-rose-600 dark:text-rose-400 text-[11.5px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            <span>Remove</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Inline DhanHQ API v2 Credentials Form (API Key + Secret OAuth OR Direct Access Token) */}
+            {(showDhanForm || (dhanPortfolios.length === 0 && !regularUserBlockedForDhan)) && (
+              <form
+                onSubmit={handleConnectDhan}
+                className="px-5 py-4 border-t border-slate-100 dark:border-[#1c2432] bg-slate-50/50 dark:bg-[#090d14]/60 space-y-3.5"
+              >
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                    {editingDhanPortfolioId
+                      ? `Update Dhan Credentials (#${dhanClientId})`
+                      : 'Connect Dhan LIVE Account (Indian Market)'}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <div className="inline-flex p-0.5 rounded-lg bg-slate-200/70 dark:bg-[#131a26] border border-slate-200 dark:border-[#243043]">
+                      <button
+                        type="button"
+                        onClick={() => setDhanAuthMethod('apikey')}
+                        className={`h-7 px-2.5 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
+                          dhanAuthMethod === 'apikey'
+                            ? 'bg-white dark:bg-[#1e293b] text-slate-900 dark:text-white shadow-2xs'
+                            : 'text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        API Key &amp; Secret
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDhanAuthMethod('token')}
+                        className={`h-7 px-2.5 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
+                          dhanAuthMethod === 'token'
+                            ? 'bg-white dark:bg-[#1e293b] text-slate-900 dark:text-white shadow-2xs'
+                            : 'text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        Direct Access Token
+                      </button>
+                    </div>
+                    {dhanPortfolios.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowDhanForm(false);
+                          setEditingDhanPortfolioId(null);
+                        }}
+                        className="text-slate-400 hover:text-slate-600 cursor-pointer"
+                        aria-label="Close Dhan form"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11.5px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                      Account Label
+                    </label>
+                    <input
+                      type="text"
+                      value={dhanLabel}
+                      onChange={e => setDhanLabel(e.target.value)}
+                      placeholder="e.g. Sanjay Dhan NSE"
+                      className="w-full h-10 px-3 rounded-xl bg-white dark:bg-[#0e131b] border border-slate-200 dark:border-[#243043] text-[13px] text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11.5px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                      Dhan Client ID
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      readOnly={Boolean(editingDhanPortfolioId)}
+                      value={dhanClientId}
+                      onChange={e => setDhanClientId(e.target.value)}
+                      placeholder="e.g. 1100123456"
+                      className={`w-full h-10 px-3 rounded-xl bg-white dark:bg-[#0e131b] border border-slate-200 dark:border-[#243043] text-[13px] tabular-nums text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500 ${
+                        editingDhanPortfolioId ? 'opacity-70 cursor-not-allowed' : ''
+                      }`}
+                    />
+                  </div>
+                </div>
+
+                {dhanAuthMethod === 'apikey' ? (
+                  <>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-[11.5px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                          Dhan API Key (App ID)
+                        </label>
+                        <div className="relative">
+                          <input
+                            type={showDhanApiKey ? 'text' : 'password'}
+                            required
+                            value={dhanApiKey}
+                            onChange={e => setDhanApiKey(e.target.value)}
+                            placeholder="Paste Dhan API Key"
+                            className="w-full h-10 pl-3 pr-9 rounded-xl bg-white dark:bg-[#0e131b] border border-slate-200 dark:border-[#243043] text-[13px] text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowDhanApiKey(p => !p)}
+                            aria-label="Toggle Dhan API key visibility"
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                          >
+                            {showDhanApiKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                          </button>
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-[11.5px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                          Dhan API Secret
+                        </label>
+                        <div className="relative">
+                          <input
+                            type={showDhanApiSecret ? 'text' : 'password'}
+                            required
+                            value={dhanApiSecret}
+                            onChange={e => setDhanApiSecret(e.target.value)}
+                            placeholder="Paste Dhan API Secret"
+                            className="w-full h-10 pl-3 pr-9 rounded-xl bg-white dark:bg-[#0e131b] border border-slate-200 dark:border-[#243043] text-[13px] text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowDhanApiSecret(p => !p)}
+                            aria-label="Toggle Dhan API secret visibility"
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                          >
+                            {showDhanApiSecret ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Step 1: Generate official Dhan OAuth Login Link */}
+                    <div className="rounded-xl bg-white dark:bg-[#0e131b] border border-slate-200/90 dark:border-[#243043] p-3.5 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <div className="text-[11.5px] font-bold text-slate-800 dark:text-slate-100">
+                          Step 1 · Authorize with Dhan Login (OTP / PIN)
+                        </div>
+                        <button
+                          type="button"
+                          disabled={generatingDhanConsent || regularUserBlockedForDhan}
+                          onClick={handleGenerateDhanConsent}
+                          className="h-8 px-3 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-[11.5px] font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                        >
+                          {generatingDhanConsent && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                          <span>Generate Dhan Login Link</span>
+                        </button>
+                      </div>
+
+                      {dhanLoginUrl && (
+                        <div className="rounded-lg bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-500/35 p-2.5 flex items-center justify-between gap-2 flex-wrap">
+                          <span className="text-[11.5px] text-emerald-800 dark:text-emerald-200 font-medium">
+                            Consent created! Sign in on official Dhan portal, then copy the Token ID back here.
+                          </span>
+                          <a
+                            href={dhanLoginUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11.5px] font-bold inline-flex items-center gap-1.5 shrink-0"
+                          >
+                            <span>Open Dhan Login</span>
+                            <ExternalLink className="w-3.5 h-3.5" />
+                          </a>
+                        </div>
+                      )}
+
+                      <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400 pt-0.5">
+                        <span className="truncate">
+                          Optional Redirect URL in Dhan Portal:{' '}
+                          <code className="font-mono text-slate-700 dark:text-slate-300">{dhanCallbackUrl}</code>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={handleCopyCallbackUrl}
+                          className="h-6 px-2 rounded-md bg-slate-100 hover:bg-slate-200 dark:bg-[#131a26] border border-slate-200 dark:border-[#243043] text-[10.5px] font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                        >
+                          {copiedCallbackUrl ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                          <span>{copiedCallbackUrl ? 'Copied' : 'Copy'}</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Step 2: Paste Token ID or Redirect URL */}
+                    <div>
+                      <label className="block text-[11.5px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                        Step 2 · Paste Dhan Token ID (or full Redirect URL after login)
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={dhanTokenId}
+                        onChange={e => setDhanTokenId(e.target.value)}
+                        placeholder="Paste tokenId or redirected URL (e.g. ?tokenId=eyJ...)"
+                        className="w-full h-10 px-3 rounded-xl bg-white dark:bg-[#0e131b] border border-slate-200 dark:border-[#243043] text-[13px] font-mono text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
+                      />
+                    </div>
+                  </>
+                ) : (
+                  <div>
+                    <label className="block text-[11.5px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                      Dhan 24-Hour Access Token (from web.dhan.co → My Profile → DhanHQ Trading APIs)
+                    </label>
+                    <div className="relative">
+                      <input
+                        type={showDhanAccessToken ? 'text' : 'password'}
+                        required
+                        value={dhanAccessToken}
+                        onChange={e => setDhanAccessToken(e.target.value)}
+                        placeholder="Paste Dhan JWT Access Token"
+                        className="w-full h-10 pl-3 pr-9 rounded-xl bg-white dark:bg-[#0e131b] border border-slate-200 dark:border-[#243043] text-[13px] font-mono text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowDhanAccessToken(p => !p)}
+                        aria-label="Toggle Dhan access token visibility"
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                      >
+                        {showDhanAccessToken ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-center">
+                  <div>
+                    <label className="block text-[11.5px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                      Order Product Type
+                    </label>
+                    <select
+                      value={dhanProductType}
+                      onChange={e => setDhanProductType(e.target.value as 'INTRADAY' | 'CNC' | 'MARGIN')}
+                      className="w-full h-10 px-3 rounded-xl bg-white dark:bg-[#0e131b] border border-slate-200 dark:border-[#243043] text-[13px] font-semibold text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500 cursor-pointer"
+                    >
+                      <option value="INTRADAY">INTRADAY (MIS)</option>
+                      <option value="CNC">CNC (Delivery)</option>
+                      <option value="MARGIN">MARGIN (NRML / F&amp;O)</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11.5px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                      Quantity Multiplier (0.05 – 20)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.05"
+                      min="0.05"
+                      max="20"
+                      value={dhanLotMultiplier}
+                      onChange={e => setDhanLotMultiplier(Number(e.target.value) || 1)}
+                      className="w-full h-10 px-3 rounded-xl bg-white dark:bg-[#0e131b] border border-slate-200 dark:border-[#243043] text-[13px] tabular-nums text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+
+                  <label className="flex items-center gap-2.5 pt-2 sm:pt-5 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={dhanAutoMirror}
+                      onChange={e => setDhanAutoMirror(e.target.checked)}
+                      className="w-4 h-4 rounded accent-emerald-600 cursor-pointer"
+                    />
+                    <span>Enable Live Auto-Mirror</span>
+                  </label>
+                </div>
+
+                <div className="flex items-center gap-2 pt-1">
+                  <button
+                    type="submit"
+                    disabled={savingDhan || regularUserBlockedForDhan}
+                    className="h-10 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  >
+                    {savingDhan && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    {savingDhan
+                      ? 'Verifying Dhan LIVE...'
+                      : editingDhanPortfolioId
+                      ? 'Update Dhan Credentials'
+                      : 'Verify & Connect Dhan'}
+                  </button>
+                  {dhanPortfolios.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowDhanForm(false);
+                        setEditingDhanPortfolioId(null);
+                      }}
+                      className="h-10 px-3.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-[#141b26] text-slate-700 dark:text-slate-300 text-xs font-semibold cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  )}
+                </div>
+              </form>
+            )}
+          </div>
+        </>
       ) : selectedBroker !== 'capital' ? (
         /* ================================================================= */
         /* COMING SOON BROKERS (MT5 / IBKR / PEPPERSTONE)                    */
@@ -1142,7 +2000,7 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
                 {brokerMeta.label} Integration Coming Soon
               </div>
               <p className="text-[12.5px] text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
-                Live autonomous execution is currently active on <strong>Capital.com</strong> and <strong>Exness</strong>. Your existing open positions and AUTO/MANUAL status remain active and unaffected.
+                Live autonomous execution is currently active on <strong>Capital.com</strong>, <strong>Exness</strong>, and <strong>Dhan (Indian Market)</strong>. Your existing open positions and AUTO/MANUAL status remain active and unaffected.
               </p>
             </div>
           </div>
@@ -1169,6 +2027,16 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
             >
               Exness (LIVE)
             </button>
+            <button
+              type="button"
+              onClick={() => {
+                userPickedBrokerRef.current = true;
+                setSelectedBroker('dhan');
+              }}
+              className="h-10 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-[#131a26] dark:hover:bg-[#1a2333] border border-slate-200 dark:border-[#243043] text-slate-800 dark:text-slate-200 text-xs font-semibold transition-colors cursor-pointer"
+            >
+              Dhan India (LIVE)
+            </button>
           </div>
         </div>
       ) : (
@@ -1176,9 +2044,9 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
         /* CAPITAL.COM (LIVE) BROKER VIEW                                    */
         /* ================================================================= */
         <>
-          {regularUserHasExness && (
+          {regularUserBlockedForCapital && (
             <div className="rounded-2xl bg-amber-50/80 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-500/35 p-4 text-xs text-amber-900 dark:text-amber-200 leading-relaxed">
-              Your login currently has <strong>Exness</strong> connected. Disconnect your Exness account first to switch to Capital.com (1 live broker account per user login).
+              Your login currently has <strong>{regularUserHasDhan ? 'Dhan' : 'Exness'}</strong> connected. Remove your existing broker account first to switch to Capital.com (1 live broker account per user login).
             </div>
           )}
 
@@ -1259,7 +2127,7 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
 
               <button
                 type="button"
-                disabled={regularUserHasExness}
+                disabled={regularUserBlockedForCapital}
                 onClick={() => {
                   setShowCredsForm(prev => !prev);
                   setConfirmPurge(false);
@@ -1312,7 +2180,7 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
             )}
 
             {/* Inline Update / Connect Credentials Form */}
-            {(showCredsForm || (!primaryCapitalPortfolio && !regularUserHasExness)) && (
+            {(showCredsForm || (!primaryCapitalPortfolio && !regularUserBlockedForCapital)) && (
               <form
                 onSubmit={handleUpdateCredentials}
                 className="mt-4 pt-4 border-t border-slate-100 dark:border-[#1c2432] space-y-3"
@@ -1401,7 +2269,7 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
                 <div className="flex items-center gap-2 pt-1">
                   <button
                     type="submit"
-                    disabled={savingCreds || regularUserHasExness}
+                    disabled={savingCreds || regularUserBlockedForCapital}
                     className="h-10 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
                   >
                     {savingCreds && <Loader2 className="w-3.5 h-3.5 animate-spin" />}

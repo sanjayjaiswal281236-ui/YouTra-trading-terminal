@@ -66,19 +66,39 @@ function estimatePositionPnlUsd(
 
 type TradeSubTab = 'watchlists' | 'positions' | 'orders' | 'history';
 type CategoryFilter = 'ALL' | 'AUTO' | 'MANUAL' | 'CHART';
-type BrokerScopeFilter = 'ALL' | 'CAPITAL_COM' | 'EXNESS';
+type BrokerScopeFilter = 'ALL' | 'CAPITAL_COM' | 'EXNESS' | 'DHAN';
 
 function isAutoActiveForScope(
   cfg: SymbolStrategyConfig | undefined,
   scope: BrokerScopeFilter
 ): boolean {
   if (!cfg) return false;
-  if (scope === 'CAPITAL_COM' || scope === 'EXNESS') {
+  if (scope === 'CAPITAL_COM' || scope === 'EXNESS' || scope === 'DHAN') {
     if (cfg.brokerAutoMode && typeof cfg.brokerAutoMode[scope] === 'boolean') {
       return Boolean(cfg.brokerAutoMode[scope]);
     }
   }
   return Boolean(cfg.autoMode);
+}
+
+function resolveBrokerType(raw?: string): 'CAPITAL_COM' | 'EXNESS' | 'DHAN' {
+  if (raw === 'EXNESS') return 'EXNESS';
+  if (raw === 'DHAN') return 'DHAN';
+  return 'CAPITAL_COM';
+}
+
+function brokerDisplayName(b: 'CAPITAL_COM' | 'EXNESS' | 'DHAN'): string {
+  if (b === 'EXNESS') return 'Exness';
+  if (b === 'DHAN') return 'Dhan';
+  return 'Capital.com';
+}
+
+function brokerCurrencyCode(b: 'CAPITAL_COM' | 'EXNESS' | 'DHAN'): string {
+  return b === 'DHAN' ? 'INR' : 'USD';
+}
+
+function isDhanSymbol(sym: SymbolMarket): boolean {
+  return sym.dataSource === 'DHAN' || Boolean(sym.dhanSecurityId);
 }
 
 interface TradeHubProps {
@@ -214,14 +234,19 @@ export const TradeHub: React.FC<TradeHubProps> = ({
   const hardSlEnabled = activeProtection.hardSlEnabled !== false;
 
   const isAdminUser = currentUser?.role === 'admin';
-  const hasCapAccounts = portfolios.some(p => p.brokerType !== 'EXNESS');
+  const hasCapAccounts = portfolios.some(p => p.brokerType !== 'EXNESS' && p.brokerType !== 'DHAN');
   const hasExnAccounts = portfolios.some(p => p.brokerType === 'EXNESS');
-  const showBrokerSelector = isAdminUser || (hasCapAccounts && hasExnAccounts);
+  const hasDhanAccounts = portfolios.some(p => p.brokerType === 'DHAN');
+  const connectedBrokerTypeCount =
+    (hasCapAccounts ? 1 : 0) + (hasExnAccounts ? 1 : 0) + (hasDhanAccounts ? 1 : 0);
+  const showBrokerSelector = isAdminUser || connectedBrokerTypeCount > 1;
   const effectiveBrokerScope: BrokerScopeFilter = showBrokerSelector
     ? brokerFilter
-    : hasExnAccounts && !hasCapAccounts
+    : hasDhanAccounts && !hasCapAccounts && !hasExnAccounts
+    ? 'DHAN'
+    : hasExnAccounts && !hasCapAccounts && !hasDhanAccounts
     ? 'EXNESS'
-    : hasCapAccounts && !hasExnAccounts
+    : hasCapAccounts && !hasExnAccounts && !hasDhanAccounts
     ? 'CAPITAL_COM'
     : 'ALL';
 
@@ -252,9 +277,14 @@ export const TradeHub: React.FC<TradeHubProps> = ({
 
   const symbolList = useMemo(() => {
     let list = Object.values(symbols);
-    // When scoped to Exness, hide Capital.com-only index scripts (US100) unless an open position exists on it
-    if (effectiveBrokerScope === 'EXNESS') {
+    if (effectiveBrokerScope === 'DHAN') {
+      list = list.filter(s => isDhanSymbol(s));
+    } else if (effectiveBrokerScope === 'CAPITAL_COM') {
+      list = list.filter(s => !isDhanSymbol(s));
+    } else if (effectiveBrokerScope === 'EXNESS') {
+      // When scoped to Exness, hide Dhan Indian scripts & Capital.com-only index scripts (US100) unless an open position exists on it
       list = list.filter(s => {
+        if (isDhanSymbol(s)) return false;
         if (s.epic === 'US100') {
           return positions.some(p => p.epic === 'US100' && p.brokerType === 'EXNESS');
         }
@@ -274,14 +304,14 @@ export const TradeHub: React.FC<TradeHubProps> = ({
   }, [symbols, query, effectiveBrokerScope, positions]);
 
   const accountFilterOptions = useMemo(() => {
-    const map = new Map<string, { id: string; label: string; brokerType: 'CAPITAL_COM' | 'EXNESS' }>();
+    const map = new Map<string, { id: string; label: string; brokerType: 'CAPITAL_COM' | 'EXNESS' | 'DHAN' }>();
     for (const p of portfolios) {
-      const bType: 'CAPITAL_COM' | 'EXNESS' = p.brokerType === 'EXNESS' ? 'EXNESS' : 'CAPITAL_COM';
+      const bType = resolveBrokerType(p.brokerType);
       if (effectiveBrokerScope !== 'ALL' && bType !== effectiveBrokerScope) continue;
       const acctSuffix = p.accountId ? ` (#${p.accountId})` : '';
       map.set(p.id, {
         id: p.id,
-        label: `${bType === 'EXNESS' ? 'Exness' : 'Capital.com'} · ${p.name}${acctSuffix}`,
+        label: `${brokerDisplayName(bType)} · ${p.name}${acctSuffix}`,
         brokerType: bType,
       });
     }
@@ -329,24 +359,22 @@ export const TradeHub: React.FC<TradeHubProps> = ({
 
   const primaryPortfolio = portfolios[0];
   const accountDisplayName = currentUser?.fullName || primaryPortfolio?.name || 'Admin Account';
-  const hasCapLive = portfolios.some(p => p.brokerType !== 'EXNESS' && p.connected);
+  const hasCapLive = portfolios.some(
+    p => p.brokerType !== 'EXNESS' && p.brokerType !== 'DHAN' && p.connected
+  );
   const hasExnLive = portfolios.some(p => p.brokerType === 'EXNESS' && p.connected);
+  const hasDhanLive = portfolios.some(p => p.brokerType === 'DHAN' && p.connected);
+  const liveBrokerNames = [
+    hasCapLive ? 'Capital.com' : null,
+    hasExnLive ? 'Exness' : null,
+    hasDhanLive ? 'Dhan' : null,
+  ].filter(Boolean) as string[];
   const brokerStatusText =
-    hasCapLive && hasExnLive
-      ? 'Capital.com & Exness LIVE'
-      : hasExnLive
-      ? 'Exness LIVE'
-      : hasCapLive
-      ? 'Capital.com LIVE'
-      : 'No Broker Connected';
+    liveBrokerNames.length === 0
+      ? 'No Broker Connected'
+      : `${liveBrokerNames.join(' & ')} LIVE`;
   const activeBrokerName =
-    hasCapLive && hasExnLive
-      ? 'Broker'
-      : hasExnLive
-      ? 'Exness LIVE'
-      : hasCapLive
-      ? 'Capital.com'
-      : 'Broker';
+    liveBrokerNames.length === 1 ? `${liveBrokerNames[0]} LIVE` : 'Broker';
 
   const triggerRefresh = async () => {
     setRefreshing(true);
@@ -507,6 +535,7 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                         { id: 'ALL', label: 'All Brokers' },
                         { id: 'CAPITAL_COM', label: 'Capital.com' },
                         { id: 'EXNESS', label: 'Exness' },
+                        { id: 'DHAN', label: 'Dhan India' },
                       ] as Array<{ id: BrokerScopeFilter; label: string }>
                     ).map(opt => (
                       <button
@@ -538,16 +567,34 @@ export const TradeHub: React.FC<TradeHubProps> = ({
               </div>
             </div>
 
+            {symbolList.length === 0 && (
+              <div className="rounded-2xl bg-white dark:bg-[#0e131b] border border-slate-200/90 dark:border-[#1f2937] p-8 text-center space-y-2">
+                <div className="text-[14px] font-bold text-slate-900 dark:text-white">
+                  {effectiveBrokerScope === 'DHAN'
+                    ? 'No Dhan Indian Market scripts in your Watchlist yet'
+                    : 'No matching scripts found'}
+                </div>
+                <p className="text-[12px] text-slate-500 dark:text-slate-400 max-w-md mx-auto leading-relaxed">
+                  {effectiveBrokerScope === 'DHAN'
+                    ? 'Select "Dhan" in the top search bar and add NSE/BSE/MCX scripts like RELIANCE, TCS, HDFCBANK, NIFTY, or BANKNIFTY. Renko & Supertrend will stream live on every added Indian script.'
+                    : 'Try clearing your search filter or adding scripts from the top broker search bar.'}
+                </p>
+              </div>
+            )}
+
             {/* Responsive 1-col mobile / 2-col tablet+ Watchlist Grid */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
               {symbolList.map(sym => {
                 const names = displayShortName(sym);
                 const spread = Math.max(sym.tick, (sym.ask || sym.cmp) - (sym.bid || sym.cmp));
                 const leverage = Math.round(sym.brokerSpecs?.effectiveLeverage || 100);
+                const symIsDhan = isDhanSymbol(sym);
                 const isAuto = isAutoActiveForScope(sym.config, effectiveBrokerScope);
                 const capAuto = isAutoActiveForScope(sym.config, 'CAPITAL_COM');
                 const exnAuto = isAutoActiveForScope(sym.config, 'EXNESS');
-                const splitBrokerModes = showBrokerSelector && capAuto !== exnAuto;
+                const dhanAuto = isAutoActiveForScope(sym.config, 'DHAN');
+                const splitBrokerModes =
+                  showBrokerSelector && (capAuto !== exnAuto || (symIsDhan && dhanAuto !== capAuto));
                 const allocMode = sym.config?.allocationMode === 'margin' ? 'margin' : 'lot';
                 const minLot = Math.max(0.0001, sym.brokerSpecs?.minDealSize ?? sym.minDealSize ?? 0.01);
                 const stepLot = Math.max(0.0001, sym.brokerSpecs?.minSizeIncrement ?? sym.dealSizeIncrement ?? minLot);
@@ -653,6 +700,8 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                             ? 'Cap Mode'
                             : effectiveBrokerScope === 'EXNESS'
                             ? 'Exn Mode'
+                            : effectiveBrokerScope === 'DHAN'
+                            ? 'Dhan Mode'
                             : 'Mode'}
                         </span>
                         <div className="inline-flex p-0.5 rounded-lg bg-slate-100 dark:bg-[#090d14] border border-slate-200/80 dark:border-[#1f2937]">
@@ -683,7 +732,9 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                         </div>
                         {splitBrokerModes && effectiveBrokerScope === 'ALL' && (
                           <span className="text-[10.5px] font-semibold text-slate-500 dark:text-slate-400">
-                            Cap: {capAuto ? 'AUTO' : 'MAN'} · Exn: {exnAuto ? 'AUTO' : 'MAN'}
+                            {symIsDhan
+                              ? `Dhan: ${dhanAuto ? 'AUTO' : 'MAN'}`
+                              : `Cap: ${capAuto ? 'AUTO' : 'MAN'} · Exn: ${exnAuto ? 'AUTO' : 'MAN'}`}
                           </span>
                         )}
                       </div>
@@ -812,7 +863,8 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                                   : 'text-slate-900 dark:text-white'
                               }
                             >
-                              ${estRiskUsd.toFixed(2)}
+                              {symIsDhan ? '₹' : '$'}
+                              {estRiskUsd.toFixed(2)}
                             </strong>
                             {symAvail > 0 && (
                               <span className="text-slate-500 dark:text-slate-400">
@@ -969,14 +1021,13 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                         p.size,
                         sym?.brokerSpecs?.lotSize
                       );
-                const bType: 'CAPITAL_COM' | 'EXNESS' =
-                  p.brokerType === 'EXNESS' ? 'EXNESS' : 'CAPITAL_COM';
+                const bType = resolveBrokerType(p.brokerType);
                 const pKey = p.portfolioId || `${bType}:${p.accountId || p.accountName || 'primary'}`;
                 return {
                   id: p.id,
                   portfolioId: p.portfolioId,
                   accountId: p.accountId,
-                  accountName: p.accountName || (bType === 'EXNESS' ? 'Exness Account' : 'Capital.com Account'),
+                  accountName: p.accountName || `${brokerDisplayName(bType)} Account`,
                   brokerType: bType,
                   groupKey: pKey,
                   epic: p.epic,
@@ -1007,14 +1058,13 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                         e.currentPrice,
                         e.size
                       );
-                const bType: 'CAPITAL_COM' | 'EXNESS' =
-                  e.brokerType === 'EXNESS' ? 'EXNESS' : 'CAPITAL_COM';
+                const bType = resolveBrokerType(e.brokerType);
                 const pKey = e.portfolioId || `${bType}:${e.accountId || e.accountName || 'primary'}`;
                 return {
                   id: e.id,
                   portfolioId: e.portfolioId,
                   accountId: e.accountId,
-                  accountName: e.accountName || (bType === 'EXNESS' ? 'Exness Account' : 'Capital.com Account'),
+                  accountName: e.accountName || `${brokerDisplayName(bType)} Account`,
                   brokerType: bType,
                   groupKey: pKey,
                   epic: e.brokerEpic,
@@ -1038,7 +1088,7 @@ export const TradeHub: React.FC<TradeHubProps> = ({
             return true;
           });
 
-          // Group positions account-wise (Capital.com accounts vs Exness accounts)
+          // Group positions account-wise (Capital.com, Exness, and Dhan accounts)
           const groupedPositions = Array.from(
             positionRows.reduce((map, row) => {
               const existing = map.get(row.groupKey);
@@ -1058,7 +1108,7 @@ export const TradeHub: React.FC<TradeHubProps> = ({
               return map;
             }, new Map<string, {
               groupKey: string;
-              brokerType: 'CAPITAL_COM' | 'EXNESS';
+              brokerType: 'CAPITAL_COM' | 'EXNESS' | 'DHAN';
               accountName: string;
               accountId?: string;
               rows: typeof positionRows;
@@ -1085,7 +1135,11 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                     }`}
                   >
                     {totalPos ? '+' : '-'}
-                    {Math.abs(totalFloatingPnl).toFixed(2)} USD
+                    {Math.abs(totalFloatingPnl).toFixed(2)}{' '}
+                    {effectiveBrokerScope === 'DHAN' ||
+                    (positionRows.length > 0 && positionRows.every(r => r.brokerType === 'DHAN'))
+                      ? 'INR'
+                      : 'USD'}
                   </span>
                 )}
               </div>
@@ -1130,6 +1184,10 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                         {
                           id: 'EXNESS',
                           label: `Exness (${allPositionRows.filter(r => r.brokerType === 'EXNESS').length})`,
+                        },
+                        {
+                          id: 'DHAN',
+                          label: `Dhan (${allPositionRows.filter(r => r.brokerType === 'DHAN').length})`,
                         },
                       ] as Array<{ id: BrokerScopeFilter; label: string }>
                     ).map(opt => (
@@ -1186,12 +1244,18 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                         <div className="flex items-center gap-2 min-w-0">
                           <span
                             className={`text-[10.5px] font-extrabold tracking-wide px-1.5 py-0.5 rounded ${
-                              group.brokerType === 'EXNESS'
+                              group.brokerType === 'DHAN'
+                                ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                : group.brokerType === 'EXNESS'
                                 ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
                                 : 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
                             }`}
                           >
-                            {group.brokerType === 'EXNESS' ? 'EXNESS' : 'CAPITAL.COM'}
+                            {group.brokerType === 'DHAN'
+                              ? 'DHAN INDIA'
+                              : group.brokerType === 'EXNESS'
+                              ? 'EXNESS'
+                              : 'CAPITAL.COM'}
                           </span>
                           <span className="text-[12.5px] font-bold text-slate-900 dark:text-white truncate">
                             {group.accountName}
@@ -1211,7 +1275,7 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                           }`}
                         >
                           {gPos ? '+' : '-'}
-                          {Math.abs(group.totalPnl).toFixed(2)} USD
+                          {Math.abs(group.totalPnl).toFixed(2)} {brokerCurrencyCode(group.brokerType)}
                         </span>
                       </div>
 
@@ -1259,7 +1323,7 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                                   }`}
                                 >
                                   {pnlPos ? '+' : '-'}
-                                  {Math.abs(row.pnl).toFixed(2)} USD
+                                  {Math.abs(row.pnl).toFixed(2)} {brokerCurrencyCode(row.brokerType)}
                                 </div>
                                 <button
                                   type="button"
@@ -1280,7 +1344,15 @@ export const TradeHub: React.FC<TradeHubProps> = ({
               </div>
             ) : (
               <div className="rounded-2xl bg-white dark:bg-[#0e131b] border border-slate-200/90 dark:border-[#1f2937] p-10 text-center text-xs text-slate-500 dark:text-slate-400">
-                No open {effectiveBrokerScope === 'EXNESS' ? 'Exness' : effectiveBrokerScope === 'CAPITAL_COM' ? 'Capital.com' : activeBrokerName} positions right now.
+                No open{' '}
+                {effectiveBrokerScope === 'DHAN'
+                  ? 'Dhan'
+                  : effectiveBrokerScope === 'EXNESS'
+                  ? 'Exness'
+                  : effectiveBrokerScope === 'CAPITAL_COM'
+                  ? 'Capital.com'
+                  : activeBrokerName}{' '}
+                positions right now.
               </div>
             )}
           </div>
@@ -1294,14 +1366,13 @@ export const TradeHub: React.FC<TradeHubProps> = ({
               .filter(o => matchesCategory(o.origin, o.executionCategory, false))
               .filter(o => !query || o.epic.toLowerCase().includes(query) || (o.accountName || '').toLowerCase().includes(query))
               .map(o => {
-                const bType: 'CAPITAL_COM' | 'EXNESS' =
-                  o.brokerType === 'EXNESS' ? 'EXNESS' : 'CAPITAL_COM';
+                const bType = resolveBrokerType(o.brokerType);
                 const pKey = o.portfolioId || `${bType}:${o.accountId || o.accountName || 'primary'}`;
                 return {
                   id: o.id,
                   portfolioId: o.portfolioId,
                   accountId: o.accountId,
-                  accountName: o.accountName || (bType === 'EXNESS' ? 'Exness Account' : 'Capital.com Account'),
+                  accountName: o.accountName || `${brokerDisplayName(bType)} Account`,
                   brokerType: bType,
                   groupKey: pKey,
                   displayName: symbols[o.epic] ? displayShortName(symbols[o.epic]).primary : o.epic,
@@ -1318,14 +1389,13 @@ export const TradeHub: React.FC<TradeHubProps> = ({
               .filter(e => matchesCategory(e.origin, e.executionCategory, true))
               .filter(e => !query || e.brokerEpic.toLowerCase().includes(query))
               .map(e => {
-                const bType: 'CAPITAL_COM' | 'EXNESS' =
-                  e.brokerType === 'EXNESS' ? 'EXNESS' : 'CAPITAL_COM';
+                const bType = resolveBrokerType(e.brokerType);
                 const pKey = e.portfolioId || `${bType}:${e.accountId || e.accountName || 'primary'}`;
                 return {
                   id: e.id,
                   portfolioId: e.portfolioId,
                   accountId: e.accountId,
-                  accountName: e.accountName || (bType === 'EXNESS' ? 'Exness Account' : 'Capital.com Account'),
+                  accountName: e.accountName || `${brokerDisplayName(bType)} Account`,
                   brokerType: bType,
                   groupKey: pKey,
                   displayName: e.instrumentName || e.brokerEpic,
@@ -1363,7 +1433,7 @@ export const TradeHub: React.FC<TradeHubProps> = ({
               return map;
             }, new Map<string, {
               groupKey: string;
-              brokerType: 'CAPITAL_COM' | 'EXNESS';
+              brokerType: 'CAPITAL_COM' | 'EXNESS' | 'DHAN';
               accountName: string;
               accountId?: string;
               rows: typeof orderRows;
@@ -1417,6 +1487,10 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                           id: 'EXNESS',
                           label: `Exness (${allOrderRows.filter(r => r.brokerType === 'EXNESS').length})`,
                         },
+                        {
+                          id: 'DHAN',
+                          label: `Dhan (${allOrderRows.filter(r => r.brokerType === 'DHAN').length})`,
+                        },
                       ] as Array<{ id: BrokerScopeFilter; label: string }>
                     ).map(opt => (
                       <button
@@ -1468,12 +1542,18 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                     <div className="px-4 py-2.5 bg-slate-50/90 dark:bg-[#111824] border-b border-slate-200/70 dark:border-[#1c2432] flex items-center gap-2 flex-wrap">
                       <span
                         className={`text-[10.5px] font-extrabold tracking-wide px-1.5 py-0.5 rounded ${
-                          group.brokerType === 'EXNESS'
+                          group.brokerType === 'DHAN'
+                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                            : group.brokerType === 'EXNESS'
                             ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
                             : 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
                         }`}
                       >
-                        {group.brokerType === 'EXNESS' ? 'EXNESS' : 'CAPITAL.COM'}
+                        {group.brokerType === 'DHAN'
+                          ? 'DHAN INDIA'
+                          : group.brokerType === 'EXNESS'
+                          ? 'EXNESS'
+                          : 'CAPITAL.COM'}
                       </span>
                       <span className="text-[12.5px] font-bold text-slate-900 dark:text-white truncate">
                         {group.accountName}
