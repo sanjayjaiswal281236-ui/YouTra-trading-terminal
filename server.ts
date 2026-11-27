@@ -1659,7 +1659,7 @@ app.post('/api/auth/revoke', async (req: Request, res: Response) => {
 export const CORE_EPICS = ['XAUUSD', 'US100', 'ETHUSD', 'BTCUSD', 'USOIL'] as const;
 export type CoreSymbolEpic = (typeof CORE_EPICS)[number];
 export type SymbolEpic = string;
-export const MAX_TOTAL_INSTRUMENTS = 15;
+export const MAX_TOTAL_INSTRUMENTS = 45;
 
 export type WaveLifecycleState =
   | 'WAITING_FOR_SIGNAL'
@@ -1862,6 +1862,7 @@ export interface ExecutionDiagnostics {
 interface SymbolMarket {
   epic: SymbolEpic;
   brokerEpic?: string;
+  ownerBroker?: SupportedBrokerType;
   isCustom?: boolean;
   shortTag: string;
   name: string;
@@ -2217,7 +2218,104 @@ export function getActivePrimaryPortfolio(): LivePortfolio | null {
 function isDhanInstrumentSymbol(epic: string): boolean {
   const sym = symbolsState[epic];
   if (!sym) return false;
-  return Boolean(sym.dhanSecurityId || sym.dataSource === 'DHAN' || String(sym.brokerEpic || '').startsWith('DHAN:'));
+  return Boolean(
+    sym.ownerBroker === 'DHAN' ||
+      sym.dhanSecurityId ||
+      sym.dataSource === 'DHAN' ||
+      String(sym.brokerEpic || '').startsWith('DHAN:')
+  );
+}
+
+function isExnessInstrumentSymbol(epic: string): boolean {
+  const sym = symbolsState[epic];
+  if (!sym) return false;
+  if (sym.ownerBroker === 'EXNESS') return true;
+  if (sym.ownerBroker === 'CAPITAL_COM' || sym.ownerBroker === 'DHAN') return false;
+  if (isDhanInstrumentSymbol(epic)) return false;
+  if (
+    sym.isCustom &&
+    (sym.dataSource === 'EXNESS' ||
+      String(sym.name || '').includes('· Exness') ||
+      String(sym.unitDescription || '').startsWith('Exness '))
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function getSymbolOwnerBroker(epicOrSym: string | SymbolMarket): SupportedBrokerType {
+  const sym = typeof epicOrSym === 'string' ? symbolsState[epicOrSym] : epicOrSym;
+  if (!sym) {
+    if (!getPrimaryCapitalPortfolio() && getPrimaryExnessPortfolio()) return 'EXNESS';
+    if (!getPrimaryCapitalPortfolio() && !getPrimaryExnessPortfolio() && getPrimaryDhanPortfolio()) return 'DHAN';
+    return 'CAPITAL_COM';
+  }
+  if (sym.ownerBroker === 'CAPITAL_COM' || sym.ownerBroker === 'EXNESS' || sym.ownerBroker === 'DHAN') {
+    return sym.ownerBroker;
+  }
+  if (sym.dhanSecurityId || sym.dataSource === 'DHAN' || String(sym.brokerEpic || '').startsWith('DHAN:')) {
+    return 'DHAN';
+  }
+  if (
+    sym.isCustom &&
+    (sym.dataSource === 'EXNESS' ||
+      String(sym.name || '').includes('· Exness') ||
+      String(sym.unitDescription || '').startsWith('Exness '))
+  ) {
+    return 'EXNESS';
+  }
+  if (!getPrimaryCapitalPortfolio() && getPrimaryExnessPortfolio()) {
+    return 'EXNESS';
+  }
+  return 'CAPITAL_COM';
+}
+
+export function getPrimaryPortfolioForSymbol(epic: SymbolEpic): LivePortfolio | null {
+  const owner = getSymbolOwnerBroker(epic);
+  if (owner === 'DHAN') return getPrimaryDhanPortfolio();
+  if (owner === 'EXNESS') return getPrimaryExnessPortfolio();
+  return getPrimaryCapitalPortfolio();
+}
+
+/**
+ * Returns authoritative live broker positions & working orders for a symbol
+ * strictly from that symbol's owning broker across both primary `positions` and
+ * per-portfolio `memberPositionsByPortfolioId` (deduplicated by dealId).
+ * Guarantees duplicate-order guards & wave state reconciliation work identically
+ * across Capital.com, Exness, and Dhan even when all 3 brokers are connected simultaneously.
+ */
+function getAllLiveBrokerPositionsForEpic(epic: SymbolEpic): ActivePosition[] {
+  const owner = getSymbolOwnerBroker(epic);
+  const normalizeBt = (bt?: string): SupportedBrokerType =>
+    bt === 'EXNESS' ? 'EXNESS' : bt === 'DHAN' ? 'DHAN' : 'CAPITAL_COM';
+  const result: ActivePosition[] = [];
+  const seen = new Set<string>();
+
+  for (const p of positions) {
+    if (p.epic !== epic) continue;
+    const pBroker = p.brokerType ? normalizeBt(p.brokerType) : owner;
+    if (pBroker !== owner) continue;
+    const key = p.dealId || p.id;
+    if (key && !seen.has(key)) {
+      seen.add(key);
+      result.push(p);
+    }
+  }
+
+  for (const acct of portfolios) {
+    if (normalizeBt(acct.brokerType) !== owner) continue;
+    const list = memberPositionsByPortfolioId[acct.id] || [];
+    for (const mp of list) {
+      if (mp.epic !== epic) continue;
+      const key = mp.dealId || mp.id;
+      if (key && !seen.has(key)) {
+        seen.add(key);
+        result.push(mp);
+      }
+    }
+  }
+
+  return result;
 }
 
 function maskIdentifierForClient(identifier?: string): string {
@@ -4325,7 +4423,9 @@ export function getActiveEpics(): SymbolEpic[] {
 }
 
 export function getActiveBrokerEpicsQuery(): string {
-  const epics = getActiveEpics().map(ep => encodeURIComponent(BROKER_EPIC_MAP[ep] || ep));
+  const epics = getActiveEpics()
+    .filter(ep => getSymbolOwnerBroker(ep) === 'CAPITAL_COM')
+    .map(ep => encodeURIComponent(BROKER_EPIC_MAP[ep] || ep));
   return `/markets?epics=${epics.join(',')}`;
 }
 
@@ -4412,9 +4512,18 @@ export function registerCustomInstrumentInMemory(
   const category: SymbolMarket['category'] = validCategories.includes(meta.category)
     ? meta.category
     : 'Other';
+  const inferredOwnerBroker: SupportedBrokerType =
+    meta.ownerBroker === 'CAPITAL_COM' || meta.ownerBroker === 'EXNESS' || meta.ownerBroker === 'DHAN'
+      ? meta.ownerBroker
+      : meta.dhanSecurityId || String(brokerEpic).startsWith('DHAN:')
+      ? 'DHAN'
+      : String(meta.name || '').includes('· Exness') || String(meta.unitDescription || '').startsWith('Exness ')
+      ? 'EXNESS'
+      : 'CAPITAL_COM';
   const normalizedMeta: CustomInstrumentMetadata = {
     epic,
     brokerEpic,
+    ownerBroker: inferredOwnerBroker,
     name: meta.name.trim().slice(0, 80),
     shortTag: (meta.shortTag || epic.replace(/[^A-Z0-9]/g, '').slice(0, 4) || 'MKT').toUpperCase().slice(0, 5),
     category,
@@ -4432,8 +4541,12 @@ export function registerCustomInstrumentInMemory(
 
   customInstrumentsRegistry[epic] = normalizedMeta;
   BROKER_EPIC_MAP[epic] = brokerEpic;
-  REVERSE_BROKER_EPIC_MAP[brokerEpic] = epic;
-  REVERSE_BROKER_EPIC_MAP[epic] = epic;
+  if (inferredOwnerBroker === 'CAPITAL_COM') {
+    REVERSE_BROKER_EPIC_MAP[brokerEpic] = epic;
+  }
+  if (!REVERSE_BROKER_EPIC_MAP[epic]) {
+    REVERSE_BROKER_EPIC_MAP[epic] = epic;
+  }
 
   if (!waveStates[epic]) waveStates[epic] = createInitialWaveState('AUTO');
   if (!manualWaveStates[epic]) manualWaveStates[epic] = createInitialWaveState('MANUAL');
@@ -4519,6 +4632,7 @@ export function registerCustomInstrumentInMemory(
   symbolsState[epic] = {
     epic,
     brokerEpic,
+    ownerBroker: inferredOwnerBroker,
     isCustom: true,
     shortTag: normalizedMeta.shortTag,
     name: normalizedMeta.name,
@@ -6857,12 +6971,24 @@ async function syncSingleMemberAccount(acct: LivePortfolio): Promise<{ ok: boole
     acct.lastError = null;
     acct.lastSyncAt = new Date().toISOString();
 
+    const resolveDhanAppEpic = (tradingSymbol: string, securityId?: string): string => {
+      const upper = String(tradingSymbol || '').trim().toUpperCase();
+      const secId = String(securityId || '').trim();
+      const dhanMatch = Object.values(symbolsState).find(
+        s =>
+          getSymbolOwnerBroker(s) === 'DHAN' &&
+          ((secId && s.dhanSecurityId && String(s.dhanSecurityId) === secId) ||
+            s.epic.toUpperCase() === upper ||
+            String(s.brokerEpic || '').toUpperCase() === upper)
+      );
+      if (dhanMatch) return dhanMatch.epic;
+      return upper;
+    };
+
     const syncedDhanPositions: ActivePosition[] = [];
     const nowIso = acct.lastSyncAt;
     for (const p of snap.positions) {
-      const appEpic = symbolsState[p.tradingSymbol.toUpperCase()]
-        ? p.tradingSymbol.toUpperCase()
-        : p.tradingSymbol.toUpperCase();
+      const appEpic = resolveDhanAppEpic(p.tradingSymbol, p.securityId);
       const sym = symbolsState[appEpic];
       const dir: 'BUY' | 'SELL' = p.side === 'sell' ? 'SELL' : 'BUY';
       const markPx = sym && sym.cmp > 0 ? sym.cmp : p.costPrice;
@@ -6904,7 +7030,7 @@ async function syncSingleMemberAccount(acct: LivePortfolio): Promise<{ ok: boole
       });
     }
     for (const o of snap.orders) {
-      const appEpic = o.tradingSymbol.toUpperCase();
+      const appEpic = resolveDhanAppEpic(o.tradingSymbol, o.securityId);
       const sym = symbolsState[appEpic];
       const isAutoOwned = isExplicitlyBotOwnedDeal(o.orderId, appEpic, 'AUTO');
       const isManualStratOwned = !isAutoOwned && isExplicitlyBotOwnedDeal(o.orderId, appEpic, 'MANUAL');
@@ -7305,12 +7431,16 @@ async function mirrorLimitOrderToSecondaryAccounts(
   },
   excludePortfolioId?: string
 ): Promise<void> {
-  const primaryId = excludePortfolioId || getActivePrimaryPortfolio()?.id || portfolios[0]?.id;
+  const ownerBroker = getSymbolOwnerBroker(params.epic);
+  const normalizeBt = (bt?: string): SupportedBrokerType =>
+    bt === 'EXNESS' ? 'EXNESS' : bt === 'DHAN' ? 'DHAN' : 'CAPITAL_COM';
+  const primaryId = excludePortfolioId || getPrimaryPortfolioForSymbol(params.epic)?.id || portfolios[0]?.id;
   const symCfg = symbolsState[params.epic]?.config;
   const targets = portfolios.filter(
     p =>
       p.id !== primaryId &&
       p.connected &&
+      normalizeBt(p.brokerType) === ownerBroker &&
       p.copyTradingEnabled !== false &&
       (!p.symbols?.length || p.symbols.includes(params.epic)) &&
       (!symCfg?.brokerAutoMode || isAutoEnabledForBroker(symCfg, p.brokerType))
@@ -7531,12 +7661,16 @@ async function mirrorMarketOrderToSecondaryAccounts(
   },
   excludePortfolioId?: string
 ): Promise<void> {
-  const primaryId = excludePortfolioId || getActivePrimaryPortfolio()?.id || portfolios[0]?.id;
+  const ownerBroker = getSymbolOwnerBroker(params.epic);
+  const normalizeBt = (bt?: string): SupportedBrokerType =>
+    bt === 'EXNESS' ? 'EXNESS' : bt === 'DHAN' ? 'DHAN' : 'CAPITAL_COM';
+  const primaryId = excludePortfolioId || getPrimaryPortfolioForSymbol(params.epic)?.id || portfolios[0]?.id;
   const symCfg = symbolsState[params.epic]?.config;
   const targets = portfolios.filter(
     p =>
       p.id !== primaryId &&
       p.connected &&
+      normalizeBt(p.brokerType) === ownerBroker &&
       p.copyTradingEnabled !== false &&
       (!p.symbols?.length || p.symbols.includes(params.epic)) &&
       (!symCfg?.brokerAutoMode || isAutoEnabledForBroker(symCfg, p.brokerType))
@@ -8328,8 +8462,8 @@ function snapQtyToStep(rawQty: number, step: number): number {
   return Math.round(steps * step * 10000) / 10000;
 }
 
-function getAvailableAccountFunds(): { balance: number; equity: number; availableMargin: number } {
-  const acct = getActivePrimaryPortfolio();
+function getAvailableAccountFunds(epic?: SymbolEpic): { balance: number; equity: number; availableMargin: number } {
+  const acct = epic ? getPrimaryPortfolioForSymbol(epic) || getActivePrimaryPortfolio() : getActivePrimaryPortfolio();
   if (!acct) return { balance: 0, equity: 0, availableMargin: 0 };
   const equity = Number(acct.equity ?? acct.balance ?? 0);
   const balance = Number(acct.balance ?? equity ?? 0);
@@ -8849,7 +8983,8 @@ export function calculateAutonomousPackageSizing(
   explicitRiskBudgetUsd?: number | null
 ): PackageSizingResult {
   const specs = getAuthoritativeBrokerSpecs(sym.epic);
-  const funds = getAvailableAccountFunds();
+  const ownerAcct = getPrimaryPortfolioForSymbol(sym.epic) || getActivePrimaryPortfolio();
+  const funds = getAvailableAccountFunds(sym.epic);
   const effectiveAvailable = computeEffectiveAvailableMargin(funds.availableMargin);
   const currentUsedBrokerMargin = Math.max(0, funds.equity - funds.availableMargin);
   const pendingReserved = computePendingAndReservedMarginUsd();
@@ -8885,10 +9020,10 @@ export function calculateAutonomousPackageSizing(
   });
 
   if (!specs || specs.marginFactorPct <= 0 || specs.lotSize <= 0) {
-    return baseFail('INSUFFICIENT_MARGIN', `Authoritative Capital.com marginFactor / dealingRules unavailable for ${sym.epic}`);
+    return baseFail('INSUFFICIENT_MARGIN', `Authoritative broker marginFactor / dealingRules unavailable for ${sym.epic}`);
   }
 
-  const acctCurrency = getActivePrimaryPortfolio()?.currency || 'USD';
+  const acctCurrency = ownerAcct?.currency || 'USD';
   const fxConv = isCurrencyConversionSupported(specs.currency, acctCurrency);
   if (!fxConv.valid || fxConv.rate <= 0) {
     return baseFail('INSUFFICIENT_MARGIN', fxConv.reason || `Authoritative FX conversion unavailable for ${sym.epic}`);
@@ -10726,13 +10861,21 @@ export async function brokerSubmitWorkingLimit(params: {
     return adapterRes;
   }
 
+  const ownerBroker = getSymbolOwnerBroker(params.epic);
   const capAcct = getPrimaryCapitalPortfolio();
-  const exAcct = !capAcct ? getPrimaryExnessPortfolio() : null;
+  const exAcct = getPrimaryExnessPortfolio();
   const dhanAcct = getPrimaryDhanPortfolio();
-  const routeToDhan = Boolean(dhanAcct && (isDhanInstrumentSymbol(params.epic) || (!capAcct && !exAcct)));
+  const routeToDhan = ownerBroker === 'DHAN';
+  const routeToExness = ownerBroker === 'EXNESS';
 
-  if (!capAcct && !exAcct && !dhanAcct) {
-    return { status: 'REJECTED', dealId: '', category: 'BROKER_REJECTED', reason: 'No connected broker account (Capital.com, Exness, or Dhan)' };
+  if (routeToDhan && !dhanAcct) {
+    return { status: 'REJECTED', dealId: '', category: 'BROKER_REJECTED', reason: 'Dhan LIVE account is not connected for this Indian Market instrument.' };
+  }
+  if (routeToExness && !exAcct) {
+    return { status: 'REJECTED', dealId: '', category: 'BROKER_REJECTED', reason: 'Exness LIVE account is not connected for this Exness instrument.' };
+  }
+  if (!routeToDhan && !routeToExness && !capAcct) {
+    return { status: 'REJECTED', dealId: '', category: 'BROKER_REJECTED', reason: 'Capital.com LIVE account is not connected for this Capital.com instrument.' };
   }
 
   // Dhan LIVE execution for Indian Market instruments (or when Dhan is sole primary broker)
@@ -10819,8 +10962,8 @@ export async function brokerSubmitWorkingLimit(params: {
     };
   }
 
-  // Standalone Exness LIVE primary execution when no Capital.com account is connected
-  if (!capAcct && exAcct) {
+  // Exness LIVE direct execution for Exness-owned instruments (even when Capital.com is also connected)
+  if (routeToExness && exAcct) {
     if (!isManual) {
       const boundaryCheck = await verifyExecutionLeaseAtBoundary(params.epic, 'WORKING_LIMIT');
       if (!boundaryCheck.ok) {
@@ -10885,7 +11028,11 @@ export async function brokerSubmitWorkingLimit(params: {
     );
     await mirrorLimitOrderToSecondaryAccounts(dealId, params, exAcct.id);
     setTimeout(() => {
-      void syncPrimaryExnessBrokerState(true);
+      if (capAcct) {
+        void syncSingleMemberAccount(exAcct).catch(() => {});
+      } else {
+        void syncPrimaryExnessBrokerState(true);
+      }
     }, 600);
     return {
       status: 'ACCEPTED',
@@ -11288,13 +11435,21 @@ export async function brokerSubmitMarketOrder(params: {
     return adapterRes;
   }
 
+  const ownerBroker = getSymbolOwnerBroker(params.epic);
   const capAcct = getPrimaryCapitalPortfolio();
-  const exAcct = !capAcct ? getPrimaryExnessPortfolio() : null;
+  const exAcct = getPrimaryExnessPortfolio();
   const dhanAcct = getPrimaryDhanPortfolio();
-  const routeToDhan = Boolean(dhanAcct && (isDhanInstrumentSymbol(params.epic) || (!capAcct && !exAcct)));
+  const routeToDhan = ownerBroker === 'DHAN';
+  const routeToExness = ownerBroker === 'EXNESS';
 
-  if (!capAcct && !exAcct && !dhanAcct) {
-    return { status: 'REJECTED', dealId: '', entryPrice: estPrice, category: 'BROKER_REJECTED', reason: 'No connected broker account (Capital.com, Exness, or Dhan)' };
+  if (routeToDhan && !dhanAcct) {
+    return { status: 'REJECTED', dealId: '', entryPrice: estPrice, category: 'BROKER_REJECTED', reason: 'Dhan LIVE account is not connected for this Indian Market instrument.' };
+  }
+  if (routeToExness && !exAcct) {
+    return { status: 'REJECTED', dealId: '', entryPrice: estPrice, category: 'BROKER_REJECTED', reason: 'Exness LIVE account is not connected for this Exness instrument.' };
+  }
+  if (!routeToDhan && !routeToExness && !capAcct) {
+    return { status: 'REJECTED', dealId: '', entryPrice: estPrice, category: 'BROKER_REJECTED', reason: 'Capital.com LIVE account is not connected for this Capital.com instrument.' };
   }
 
   // Dhan LIVE execution for Indian Market instruments (or when Dhan is sole primary broker)
@@ -11383,8 +11538,8 @@ export async function brokerSubmitMarketOrder(params: {
     };
   }
 
-  // Standalone Exness LIVE primary execution when no Capital.com account is connected
-  if (!capAcct && exAcct) {
+  // Exness LIVE direct execution for Exness-owned instruments (even when Capital.com is also connected)
+  if (routeToExness && exAcct) {
     if (!isManual) {
       const boundaryCheck = await verifyExecutionLeaseAtBoundary(params.epic, 'MARKET_ORDER');
       if (!boundaryCheck.ok) {
@@ -11450,7 +11605,11 @@ export async function brokerSubmitMarketOrder(params: {
     );
     await mirrorMarketOrderToSecondaryAccounts(dealId, params, exAcct.id);
     setTimeout(() => {
-      void syncPrimaryExnessBrokerState(true);
+      if (capAcct) {
+        void syncSingleMemberAccount(exAcct).catch(() => {});
+      } else {
+        void syncPrimaryExnessBrokerState(true);
+      }
     }, 600);
     return {
       status: 'ACCEPTED',
@@ -11798,11 +11957,15 @@ export async function brokerCancelWorkingOrder(
     await mirrorCancelWorkingOrderToSecondaryAccounts(dealId, epic);
     return true;
   }
+  const ownerBroker = getSymbolOwnerBroker(epic);
   const capAcct = getPrimaryCapitalPortfolio();
-  const exAcct = !capAcct ? getPrimaryExnessPortfolio() : null;
+  const exAcct = getPrimaryExnessPortfolio();
   const dhanAcct = getPrimaryDhanPortfolio();
-  const routeToDhan = Boolean(dhanAcct && (isDhanInstrumentSymbol(epic) || (!capAcct && !exAcct)));
-  if (!capAcct && !exAcct && !dhanAcct) return true;
+  const routeToDhan = ownerBroker === 'DHAN';
+  const routeToExness = ownerBroker === 'EXNESS';
+  if (routeToDhan && !dhanAcct) return false;
+  if (routeToExness && !exAcct) return false;
+  if (!routeToDhan && !routeToExness && !capAcct) return false;
   const origin = meta?.origin || 'AUTO';
   const isManual = origin === 'MANUAL';
 
@@ -11837,7 +12000,7 @@ export async function brokerCancelWorkingOrder(
     return true;
   }
 
-  if (!capAcct && exAcct) {
+  if (routeToExness && exAcct) {
     if (!isManual) {
       const boundaryCheck = await verifyExecutionLeaseAtBoundary(epic, 'CANCEL_WORKING_ORDER');
       if (!boundaryCheck.ok) {
@@ -11873,7 +12036,11 @@ export async function brokerCancelWorkingOrder(
     addLog('INFO', exAcct.name, epic, `[EXNESS CANCELLED] Cancelled pending order ${dealId}.`);
     await mirrorCancelWorkingOrderToSecondaryAccounts(dealId, epic);
     setTimeout(() => {
-      void syncPrimaryExnessBrokerState(true);
+      if (capAcct) {
+        void syncSingleMemberAccount(exAcct).catch(() => {});
+      } else {
+        void syncPrimaryExnessBrokerState(true);
+      }
     }, 500);
     return true;
   }
@@ -12167,11 +12334,15 @@ export async function brokerClosePosition(
     await mirrorClosePositionToSecondaryAccounts(dealId, epic);
     return true;
   }
+  const ownerBroker = getSymbolOwnerBroker(epic);
   const capAcct = getPrimaryCapitalPortfolio();
-  const exAcct = !capAcct ? getPrimaryExnessPortfolio() : null;
+  const exAcct = getPrimaryExnessPortfolio();
   const dhanAcct = getPrimaryDhanPortfolio();
-  const routeToDhan = Boolean(dhanAcct && (isDhanInstrumentSymbol(epic) || (!capAcct && !exAcct)));
-  if (!capAcct && !exAcct && !dhanAcct) return true;
+  const routeToDhan = ownerBroker === 'DHAN';
+  const routeToExness = ownerBroker === 'EXNESS';
+  if (routeToDhan && !dhanAcct) return false;
+  if (routeToExness && !exAcct) return false;
+  if (!routeToDhan && !routeToExness && !capAcct) return false;
   const origin = meta?.origin || 'AUTO';
   const isManual = origin === 'MANUAL';
 
@@ -12222,7 +12393,7 @@ export async function brokerClosePosition(
     return true;
   }
 
-  if (!capAcct && exAcct) {
+  if (routeToExness && exAcct) {
     if (!isManual) {
       const boundaryCheck = await verifyExecutionLeaseAtBoundary(epic, 'CLOSE_POSITION');
       if (!boundaryCheck.ok) {
@@ -12257,7 +12428,11 @@ export async function brokerClosePosition(
     addLog('INFO', exAcct.name, epic, `[EXNESS CLOSED] Closed position ${dealId}.`);
     await mirrorClosePositionToSecondaryAccounts(dealId, epic);
     setTimeout(() => {
-      void syncPrimaryExnessBrokerState(true);
+      if (capAcct) {
+        void syncSingleMemberAccount(exAcct).catch(() => {});
+      } else {
+        void syncPrimaryExnessBrokerState(true);
+      }
     }, 500);
     return true;
   }
@@ -12564,9 +12739,11 @@ export async function brokerUpdatePositionTakeProfit(
     });
     return modRes.ok;
   }
+  const ownerBrokerTp = getSymbolOwnerBroker(epic);
   const capAcctTp = getPrimaryCapitalPortfolio();
-  const exAcctTp = !capAcctTp ? getPrimaryExnessPortfolio() : null;
-  if (!capAcctTp && exAcctTp) {
+  const exAcctTp = getPrimaryExnessPortfolio();
+  if (ownerBrokerTp === 'DHAN') return true;
+  if (ownerBrokerTp === 'EXNESS' && exAcctTp) {
     const exCreds = getExnessCredsForPortfolio(exAcctTp);
     if (!exCreds) return false;
     const mapped = await resolveExnessInstrumentForOrder(exCreds, epic, BROKER_EPIC_MAP[epic] || epic);
@@ -12731,9 +12908,11 @@ export async function brokerUpdatePositionStopAndTp(
     });
     return { ok: modRes.ok, reason: modRes.reason };
   }
+  const ownerBrokerSlTp = getSymbolOwnerBroker(epic);
   const capAcctSlTp = getPrimaryCapitalPortfolio();
-  const exAcctSlTp = !capAcctSlTp ? getPrimaryExnessPortfolio() : null;
-  if (!capAcctSlTp && exAcctSlTp) {
+  const exAcctSlTp = getPrimaryExnessPortfolio();
+  if (ownerBrokerSlTp === 'DHAN') return { ok: true };
+  if (ownerBrokerSlTp === 'EXNESS' && exAcctSlTp) {
     const exCreds = getExnessCredsForPortfolio(exAcctSlTp);
     if (!exCreds) return { ok: false, reason: 'Exness credentials unavailable' };
     const mapped = await resolveExnessInstrumentForOrder(exCreds, epic, BROKER_EPIC_MAP[epic] || epic);
@@ -13809,10 +13988,14 @@ export async function submitAutonomousLeg1Order(
             tp: ws.leg1TargetTp || ws.leg2TargetTp || 0,
           };
 
+          const leg1OwnerAcct = getPrimaryPortfolioForSymbol(sym.epic) || portfolios[0];
           positions.push({
             id: res.dealId,
             dealId: res.dealId,
-            accountName: portfolios[0]?.name || 'Sanjay Jaiswal (Live)',
+            portfolioId: leg1OwnerAcct?.id,
+            accountId: leg1OwnerAcct?.accountId,
+            brokerType: getSymbolOwnerBroker(sym.epic),
+            accountName: leg1OwnerAcct?.name || 'Sanjay Jaiswal (Live)',
             epic: sym.epic,
             direction,
             lotIndex: 0,
@@ -13849,10 +14032,14 @@ export async function submitAutonomousLeg1Order(
             tp: ws.leg1TargetTp || ws.leg2TargetTp || 0,
           };
 
+          const leg1WorkOwnerAcct = getPrimaryPortfolioForSymbol(sym.epic) || portfolios[0];
           positions.push({
             id: res.dealId,
             dealId: res.dealId,
-            accountName: portfolios[0]?.name || 'Sanjay Jaiswal (Live)',
+            portfolioId: leg1WorkOwnerAcct?.id,
+            accountId: leg1WorkOwnerAcct?.accountId,
+            brokerType: getSymbolOwnerBroker(sym.epic),
+            accountName: leg1WorkOwnerAcct?.name || 'Sanjay Jaiswal (Live)',
             epic: sym.epic,
             direction,
             lotIndex: 0,
@@ -14519,10 +14706,15 @@ export async function submitAutonomousLeg2Order(
         bucket,
       });
 
+      const leg2OwnerAcct = getPrimaryPortfolioForSymbol(sym.epic);
+      const leg2OwnerBroker = getSymbolOwnerBroker(sym);
       positions.push({
         id: res.dealId,
         dealId: res.dealId,
-        accountName: portfolios[0]?.name || 'Sanjay Jaiswal (Live)',
+        portfolioId: leg2OwnerAcct?.id,
+        accountId: leg2OwnerAcct?.accountId,
+        brokerType: leg2OwnerBroker,
+        accountName: leg2OwnerAcct?.name || portfolios[0]?.name || 'Sanjay Jaiswal (Live)',
         epic: sym.epic,
         direction: ws.direction,
         lotIndex: 1,
@@ -14547,7 +14739,7 @@ export async function submitAutonomousLeg2Order(
 
       addLog(
         'SUCCESS',
-        portfolios[0]?.name || 'Strategy-Engine',
+        leg2OwnerAcct?.name || portfolios[0]?.name || 'Strategy-Engine',
         sym.epic,
         `[${ws.state}] Wave ${ws.waveId} (${bucket}): Confirmed ${ws.direction} 1 fill @ $${ws.leg1ActualEntryPrice} -> Submitted ${ws.direction} 2 Midpoint LIMIT (${size2} Lots @ $${ws.leg2MidpointPrice}, SL: ${targetStop ? `$${targetStop}` : 'None'}, TP: ${leg2PlannedTp ? `$${leg2PlannedTp}` : 'None'}) [Order ID: ${res.dealId}].`
       );
@@ -15051,7 +15243,8 @@ export async function initiateUnifiedStrategyExecution(params: {
     };
   }
 
-  const existingStrategyItems = positions.filter(
+  const liveBrokerItems = getAllLiveBrokerPositionsForEpic(epic);
+  const existingStrategyItems = liveBrokerItems.filter(
     p =>
       p.epic === epic &&
       (p.origin === 'AUTO' ||
@@ -15064,7 +15257,7 @@ export async function initiateUnifiedStrategyExecution(params: {
     return {
       ok: false,
       category: 'DUPLICATE_ORDER_RESPONSE',
-      reason: `Active strategy position or working order already exists on ${epic}.`,
+      reason: `Active strategy position or working order already exists on ${epic} (${getSymbolOwnerBroker(epic)}).`,
     };
   }
 
@@ -15297,11 +15490,12 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
     }
   }
 
-  // Filter STRICTLY explicitly owned positions and working orders for this instrument and bucket
-  const autoOpenPositions = positions.filter(
+  // Filter STRICTLY explicitly owned positions and working orders for this instrument and bucket across its owning broker
+  const brokerEpicPositions = getAllLiveBrokerPositionsForEpic(epic);
+  const autoOpenPositions = brokerEpicPositions.filter(
     p => p.epic === epic && p.origin === waveOrigin && isExplicitlyBotOwnedDeal(p.dealId || p.id, epic, bucket) && p.orderStatus === 'FILLED'
   );
-  const autoWorkingOrders = positions.filter(
+  const autoWorkingOrders = brokerEpicPositions.filter(
     p => p.epic === epic && p.origin === waveOrigin && isExplicitlyBotOwnedDeal(p.dealId || p.id, epic, bucket) && p.orderStatus === 'WORKING'
   );
 
@@ -15346,10 +15540,11 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
   }
 
   // Re-evaluate open positions after any stop-recovery action
-  const activeAutoOpen = positions.filter(
+  const brokerEpicPositionsPost = getAllLiveBrokerPositionsForEpic(epic);
+  const activeAutoOpen = brokerEpicPositionsPost.filter(
     p => p.epic === epic && p.origin === waveOrigin && isExplicitlyBotOwnedDeal(p.dealId || p.id, epic, bucket) && p.orderStatus === 'FILLED'
   );
-  const activeAutoWorking = positions.filter(
+  const activeAutoWorking = brokerEpicPositionsPost.filter(
     p => p.epic === epic && p.origin === waveOrigin && isExplicitlyBotOwnedDeal(p.dealId || p.id, epic, bucket) && p.orderStatus === 'WORKING'
   );
 
@@ -15366,7 +15561,7 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
       (!activeTestBrokerAdapter &&
         hasAuthoritativeBrokerPositions &&
         ws.state === 'MANUAL_REVIEW_REQUIRED' &&
-        !positions.some(p => p.epic === epic) &&
+        brokerEpicPositionsPost.length === 0 &&
         !manualExternalPositions.some(p => p.brokerEpic === epic)))
   ) {
     addLog(
@@ -16187,7 +16382,7 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
   };
 
   const hasAnyManualStrategyPosition = (): boolean =>
-    positions.some(
+    getAllLiveBrokerPositionsForEpic(epic).some(
       p =>
         p.epic === epic &&
         (p.origin === 'MANUAL' || isExplicitlyBotOwnedDeal(p.dealId || p.id, epic, 'MANUAL')) &&
@@ -16297,10 +16492,11 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
 
   // Re-evaluate post-submission wave status for accurate frozen state & diagnostics (strictly p.origin === 'AUTO')
   const postWaveIdle = ws.state === 'WAITING_FOR_SIGNAL' || ws.state === 'WAITING_FOR_NEXT_SIGNAL';
-  const postAutoOpen = positions.filter(
+  const postBrokerPositions = getAllLiveBrokerPositionsForEpic(epic);
+  const postAutoOpen = postBrokerPositions.filter(
     p => p.epic === epic && p.origin === 'AUTO' && isExplicitlyBotOwnedDeal(p.dealId || p.id, epic, 'AUTO') && p.orderStatus === 'FILLED'
   );
-  const postAutoWork = positions.filter(
+  const postAutoWork = postBrokerPositions.filter(
     p => p.epic === epic && p.origin === 'AUTO' && isExplicitlyBotOwnedDeal(p.dealId || p.id, epic, 'AUTO') && p.orderStatus === 'WORKING'
   );
 
@@ -16455,7 +16651,7 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
     sym.isFrozenSignal = true;
     sym.isQualified = false;
     sym.activeSide = ws.direction;
-    const wavePositions = positions.filter(
+    const wavePositions = getAllLiveBrokerPositionsForEpic(epic).filter(
       p => p.epic === epic && p.origin === 'AUTO' && isExplicitlyBotOwnedDeal(p.dealId || p.id, epic, 'AUTO')
     );
     sym.activeLots = Number(wavePositions.reduce((s, p) => s + p.size, 0).toFixed(4));
@@ -16657,10 +16853,11 @@ export function populateReadOnlyChartSignalLevelsForSymbol(sym: SymbolMarket): v
   }
 
   const currentSignalKey = computeSignalKeyForSymbol(sym);
-  const postAutoOpen = positions.filter(
+  const postBrokerPositionsRO = getAllLiveBrokerPositionsForEpic(epic);
+  const postAutoOpen = postBrokerPositionsRO.filter(
     p => p.epic === epic && p.origin === 'AUTO' && isExplicitlyBotOwnedDeal(p.dealId || p.id, epic, 'AUTO') && p.orderStatus === 'FILLED'
   );
-  const postAutoWork = positions.filter(
+  const postAutoWork = postBrokerPositionsRO.filter(
     p => p.epic === epic && p.origin === 'AUTO' && isExplicitlyBotOwnedDeal(p.dealId || p.id, epic, 'AUTO') && p.orderStatus === 'WORKING'
   );
   updateDiagnosticsForSymbol(sym, postAutoOpen.length, postAutoWork.length, currentSignalKey, isQualifiedByBricks);
@@ -17559,8 +17756,8 @@ export async function syncCapitalBrokerState(): Promise<boolean> {
       }
     }
 
-    // 2. Sync native Capital.com 15m candles (confirmed historical bars + forming current bar)
-    const allEpics: SymbolEpic[] = getActiveEpics();
+    // 2. Sync native Capital.com 15m candles strictly for Capital.com-owned instruments
+    const allEpics: SymbolEpic[] = getActiveEpics().filter(ep => getSymbolOwnerBroker(ep) === 'CAPITAL_COM');
     await Promise.all(allEpics.map(ep => syncCapitalCandlesForSymbol(acct, ep)));
 
     // 3. Fetch live Capital.com Account Balance (deposit), Equity (balance), & Available Margin + UTC Daily Loss Limit Check
@@ -18572,13 +18769,31 @@ function buildExnessBrokerSpecs(
 function resolveAppEpicFromExnessInstrument(exInstrument: string): SymbolEpic | null {
   const cleanUpper = String(exInstrument || '').trim().toUpperCase();
   if (!cleanUpper) return null;
-  if (symbolsState[cleanUpper]) return cleanUpper;
-  if (REVERSE_BROKER_EPIC_MAP[cleanUpper] && symbolsState[REVERSE_BROKER_EPIC_MAP[cleanUpper]]) {
-    return REVERSE_BROKER_EPIC_MAP[cleanUpper];
+  // 1. Prioritize symbols explicitly owned by Exness (matches epic or brokerEpic)
+  for (const ep of Object.keys(symbolsState)) {
+    const s = symbolsState[ep];
+    if (!s || getSymbolOwnerBroker(s) !== 'EXNESS') continue;
+    const bEpic = String(s.brokerEpic || BROKER_EPIC_MAP[ep] || ep).trim().toUpperCase();
+    if (ep.toUpperCase() === cleanUpper || bEpic === cleanUpper) {
+      return ep;
+    }
   }
   const stripped = cleanUpper.replace(/[MCRZ]$/, '');
-  if (symbolsState[stripped]) return stripped;
-  if (stripped === 'XTIUSD' && symbolsState.USOIL) return 'USOIL';
+  for (const ep of Object.keys(symbolsState)) {
+    const s = symbolsState[ep];
+    if (!s || getSymbolOwnerBroker(s) !== 'EXNESS') continue;
+    const bEpic = String(s.brokerEpic || BROKER_EPIC_MAP[ep] || ep).trim().toUpperCase().replace(/[MCRZ]$/, '');
+    if (bEpic === stripped) return ep;
+  }
+  // 2. Fallback when Exness is the sole connected broker (standalone mode)
+  if (!getPrimaryCapitalPortfolio()) {
+    if (symbolsState[cleanUpper]) return cleanUpper;
+    if (REVERSE_BROKER_EPIC_MAP[cleanUpper] && symbolsState[REVERSE_BROKER_EPIC_MAP[cleanUpper]]) {
+      return REVERSE_BROKER_EPIC_MAP[cleanUpper];
+    }
+    if (symbolsState[stripped]) return stripped;
+    if (stripped === 'XTIUSD' && symbolsState.USOIL) return 'USOIL';
+  }
   return null;
 }
 
@@ -19200,6 +19415,65 @@ async function syncDhanCandlesAndQuoteForSymbol(
   }
 }
 
+async function syncExnessInstrumentsForAllConnected(forceCandles = false): Promise<void> {
+  const exAcct = getPrimaryExnessPortfolio();
+  if (!exAcct) return;
+  const creds = getExnessCredsForPortfolio(exAcct);
+  if (!creds) return;
+  const exEpics = getActiveEpics().filter(ep => getSymbolOwnerBroker(ep) === 'EXNESS');
+  if (exEpics.length === 0) return;
+  await Promise.allSettled(
+    exEpics.map(async ep => {
+      const sym = symbolsState[ep];
+      if (!sym) return;
+      const targetInst = sym.brokerEpic || BROKER_EPIC_MAP[ep] || ep;
+      const mapped = await resolveExnessInstrumentForOrder(creds, ep, targetInst);
+      if (!mapped.supported) return;
+      const condRes = await getExnessInstrumentCondition(creds, mapped.instrument);
+      const cond: ExnessInstrumentCondition = condRes.ok
+        ? condRes.condition
+        : {
+            instrument: mapped.instrument,
+            volumeMin: sym.minDealSize || 0.01,
+            volumeMax: sym.maxDealSize || 100,
+            volumeStep: sym.dealSizeIncrement || 0.01,
+            pointDigits: Math.max(0, (String(sym.tick).split('.')[1] || '').length),
+            contractSize: ep.includes('XAU') ? 100 : ep.includes('BTC') || ep.includes('ETH') ? 1 : 100000,
+            tradeMode: 'enabled',
+            raw: {},
+          };
+      const specs = buildExnessBrokerSpecs(ep, mapped.instrument, cond, exAcct);
+      instrumentBrokerSpecs[ep] = specs;
+      sym.brokerSpecs = specs;
+      sym.minDealSize = specs.minDealSize;
+      sym.dealSizeIncrement = specs.minSizeIncrement;
+      sym.maxDealSize = specs.maxDealSize;
+
+      const candleOk = await syncExnessCandlesAndQuoteForSymbol(creds, ep, mapped.instrument, cond, forceCandles);
+      if (sym.bid > 0 && sym.ask > 0) {
+        const liveSpread = rnd(Math.max(sym.tick, sym.ask - sym.bid), sym.tick);
+        sym.spread = liveSpread;
+        spreadBaselineTracker.observe(ep, liveSpread, sym.tick);
+      }
+      if (candleOk && candleCache[ep]?.length > 0 && sym.cmp > 0) {
+        const oldBricks = sym.totalBricks;
+        sym.dataSource = 'EXNESS';
+        sym.dataSourceLabel = 'EXNESS LIVE DATA';
+        await recomputeRenkoForSymbol(sym, candleCache[ep], sym.cmp);
+        if (oldBricks > 0 && sym.totalBricks > oldBricks) {
+          const diff = sym.totalBricks - oldBricks;
+          addLog(
+            'INFO',
+            'Confirmed-Renko',
+            ep,
+            `+${diff} Confirmed ${sym.trend === 1 ? 'GREEN' : 'RED'} Renko Candle Closed @ $${sym.lastClose} (Exness Live CMP: $${sym.cmp})`
+          );
+        }
+      }
+    })
+  );
+}
+
 async function syncDhanInstrumentsForAllConnected(forceCandles = false): Promise<void> {
   const dhanAcct = getPrimaryDhanPortfolio();
   if (!dhanAcct) return;
@@ -19285,7 +19559,12 @@ async function syncAllLiveMarkets() {
     }
 
     const brokerSynced = await syncCapitalBrokerState();
-    if (!brokerSynced) {
+    if (brokerSynced) {
+      // Refresh secondary connected brokers (Exness & Dhan) positions BEFORE evaluating their Renko signals
+      // so duplicate-order & wave-reconciliation guards always read fresh live broker positions.
+      await syncSecondaryMemberAccounts(false).catch(() => {});
+      await syncExnessInstrumentsForAllConnected(false);
+    } else {
       const exnessSynced = await syncPrimaryExnessBrokerState(false);
       if (!exnessSynced) {
         const dhanSynced = await syncPrimaryDhanBrokerState(false);
@@ -20384,8 +20663,10 @@ export class ReadOnlyCapitalMarketDataService {
         }
       }
 
-      // 2. Sync incremental 15m candles (respects 30s cadence after initial load)
-      const allEpics: SymbolEpic[] = getActiveEpics();
+      // 2. Sync incremental 15m candles (strictly Capital.com-owned epics; respects 30s cadence after initial load)
+      const allEpics: SymbolEpic[] = getActiveEpics().filter(
+        ep => getSymbolOwnerBroker(ep) === 'CAPITAL_COM'
+      );
       for (const ep of allEpics) {
         await this.syncCandlesReadOnly(acct, ep);
       }
@@ -21792,8 +22073,8 @@ app.get('/api/bot/status', (req: Request, res: Response) => {
     const nowMs = Date.now();
     for (const ep of Object.keys(symbolsState) as SymbolEpic[]) {
       const src = candleCacheSource[ep];
-      const isGenuineLiveCapital = src === 'CAPITAL' && authStatus === 'CONNECTED';
-      const isGenuineLiveExness = src === 'EXNESS' && authStatus === 'CONNECTED';
+      const isGenuineLiveCapital = src === 'CAPITAL' && Boolean(getPrimaryCapitalPortfolio()?.connected || authStatus === 'CONNECTED');
+      const isGenuineLiveExness = src === 'EXNESS' && Boolean(getPrimaryExnessPortfolio()?.connected || authStatus === 'CONNECTED');
       const isGenuineLiveDhan = src === 'DHAN' && Boolean(getPrimaryDhanPortfolio()?.connected);
       const quoteTs = capitalQuoteTimestamps[ep] || 0;
       const quoteAgeMs = quoteTs > 0 ? nowMs - quoteTs : Number.POSITIVE_INFINITY;
@@ -21811,6 +22092,7 @@ app.get('/api/bot/status', (req: Request, res: Response) => {
           : src === 'CACHED_SEED' || ((src === 'CAPITAL' || src === 'EXNESS' || src === 'DHAN') && candleCache[ep].length > 0)
           ? 'CACHED_SEED'
           : 'NONE';
+      symbolsState[ep].ownerBroker = getSymbolOwnerBroker(symbolsState[ep]);
       symbolsState[ep].waveState = waveStates[ep];
       symbolsState[ep].manualWaveState = manualWaveStates[ep];
       symbolsState[ep].modeVersion = modeVersions[ep];
@@ -22254,7 +22536,12 @@ app.get('/api/markets/search', async (req: Request, res: Response) => {
           for (const m of rawList) {
             if (typeof m?.epic !== 'string' || !CUSTOM_EPIC_REGEX.test(m.epic.trim().toUpperCase())) continue;
             const brokerEpic = String(m.epic).trim().toUpperCase();
-            const existingAppEpic = REVERSE_BROKER_EPIC_MAP[brokerEpic] || (symbolsState[brokerEpic] ? brokerEpic : null);
+            const existingCapEpic = Object.keys(symbolsState).find(ep => {
+              const s = symbolsState[ep];
+              if (!s || getSymbolOwnerBroker(s) !== 'CAPITAL_COM') return false;
+              const bEp = String(s.brokerEpic || BROKER_EPIC_MAP[ep] || ep).trim().toUpperCase();
+              return ep.toUpperCase() === brokerEpic || bEp === brokerEpic;
+            }) || null;
             combinedMarkets.push({
               broker: 'CAPITAL_COM',
               brokerEpic,
@@ -22266,9 +22553,9 @@ app.get('/api/markets/search', async (req: Request, res: Response) => {
               offer: Number.isFinite(Number(m.offer)) ? Number(m.offer) : null,
               percentageChange: Number.isFinite(Number(m.percentageChange)) ? Number(m.percentageChange) : null,
               marketStatus: String(m.marketStatus || 'UNKNOWN'),
-              alreadyAdded: Boolean(existingAppEpic && symbolsState[existingAppEpic]),
-              existingAppEpic: existingAppEpic && symbolsState[existingAppEpic] ? existingAppEpic : null,
-              isCore: Boolean(existingAppEpic && isCoreEpic(existingAppEpic)),
+              alreadyAdded: Boolean(existingCapEpic),
+              existingAppEpic: existingCapEpic,
+              isCore: Boolean(existingCapEpic && isCoreEpic(existingCapEpic)),
             });
             if (combinedMarkets.length >= 25) break;
           }
@@ -22287,12 +22574,13 @@ app.get('/api/markets/search', async (req: Request, res: Response) => {
             .slice(0, 20);
           for (const inst of matchedEx) {
             const cleanUpper = inst.toUpperCase();
-            const stripped = cleanUpper.replace(/[MCRZ]$/, '');
-            const existingAppEpic = symbolsState[cleanUpper]
-              ? cleanUpper
-              : symbolsState[stripped]
-                ? stripped
-                : null;
+            // Strictly check ONLY instruments already owned by EXNESS (never collide with Capital.com Core 5)
+            const existingExEpic = Object.keys(symbolsState).find(ep => {
+              const s = symbolsState[ep];
+              if (!s || getSymbolOwnerBroker(s) !== 'EXNESS') return false;
+              const bEp = String(s.brokerEpic || BROKER_EPIC_MAP[ep] || ep).trim().toUpperCase();
+              return ep.toUpperCase() === cleanUpper || bEp === cleanUpper;
+            }) || null;
             combinedMarkets.push({
               broker: 'EXNESS',
               brokerEpic: inst,
@@ -22308,9 +22596,9 @@ app.get('/api/markets/search', async (req: Request, res: Response) => {
               offer: null,
               percentageChange: null,
               marketStatus: 'TRADEABLE',
-              alreadyAdded: Boolean(existingAppEpic && symbolsState[existingAppEpic]),
-              existingAppEpic,
-              isCore: Boolean(existingAppEpic && isCoreEpic(existingAppEpic)),
+              alreadyAdded: Boolean(existingExEpic),
+              existingAppEpic: existingExEpic,
+              isCore: false,
             });
           }
         }
@@ -22321,13 +22609,22 @@ app.get('/api/markets/search', async (req: Request, res: Response) => {
       const matchedDhan = await searchDhanInstruments(rawQuery, 20);
       for (const inst of matchedDhan) {
         const cleanSym = inst.tradingSymbol.toUpperCase();
-        const existingAppEpic = symbolsState[cleanSym] ? cleanSym : null;
+        const existingDhanEpic = Object.keys(symbolsState).find(ep => {
+          const s = symbolsState[ep];
+          if (!s || getSymbolOwnerBroker(s) !== 'DHAN') return false;
+          if (s.dhanSecurityId && s.dhanSecurityId === inst.securityId && s.dhanExchangeSegment === inst.exchangeSegment) {
+            return true;
+          }
+          return ep.toUpperCase() === cleanSym;
+        }) || null;
         combinedMarkets.push({
           broker: 'DHAN',
           brokerEpic: cleanSym,
           dhanSecurityId: inst.securityId,
           dhanExchangeSegment: inst.exchangeSegment,
           dhanInstrumentType: inst.instrument,
+          lotSize: inst.lotSize || 1,
+          minDealSize: inst.lotSize || 1,
           name: `${inst.displayName} · ${inst.exchangeSegment}`,
           instrumentType: `${inst.exchangeSegment} · ${inst.instrument}`,
           category: inst.category,
@@ -22336,8 +22633,8 @@ app.get('/api/markets/search', async (req: Request, res: Response) => {
           offer: null,
           percentageChange: null,
           marketStatus: 'TRADEABLE',
-          alreadyAdded: Boolean(existingAppEpic && symbolsState[existingAppEpic]),
-          existingAppEpic,
+          alreadyAdded: Boolean(existingDhanEpic),
+          existingAppEpic: existingDhanEpic,
           isCore: false,
         });
       }
@@ -22368,15 +22665,6 @@ app.post('/api/instruments/add', async (req: Request, res: Response) => {
     return res.status(400).json({
       ok: false,
       error: 'Invalid broker symbol code. Use 2–32 letters, numbers, dots, underscores, or hyphens.',
-    });
-  }
-
-  const existingMapped = REVERSE_BROKER_EPIC_MAP[rawBrokerEpic] || (symbolsState[rawBrokerEpic] ? rawBrokerEpic : null);
-  if (existingMapped && symbolsState[existingMapped]) {
-    return res.status(409).json({
-      ok: false,
-      error: `${rawBrokerEpic} is already added to your terminal as ${existingMapped}.`,
-      epic: existingMapped,
     });
   }
 
@@ -22417,19 +22705,38 @@ app.post('/api/instruments/add', async (req: Request, res: Response) => {
         });
       }
 
-      const appEpic = resolved.tradingSymbol.toUpperCase().replace(/[^A-Z0-9._-]/g, '').slice(0, 32);
-      if (!appEpic || isCoreEpic(appEpic) || symbolsState[appEpic]) {
+      const baseEpic = resolved.tradingSymbol.toUpperCase().replace(/[^A-Z0-9._-]/g, '').slice(0, 32);
+      const existingDhan = Object.keys(symbolsState).find(ep => {
+        const s = symbolsState[ep];
+        if (!s || getSymbolOwnerBroker(s) !== 'DHAN') return false;
+        return (
+          (s.dhanSecurityId === resolved.securityId && s.dhanExchangeSegment === resolved.exchangeSegment) ||
+          ep.toUpperCase() === baseEpic
+        );
+      });
+      if (existingDhan) {
         return res.status(409).json({
           ok: false,
-          error: `${resolved.tradingSymbol} is already active in your terminal as ${appEpic}.`,
+          error: `${resolved.tradingSymbol} is already in your Dhan Watchlist as ${existingDhan}.`,
+          epic: existingDhan,
+        });
+      }
+      const appEpic = !baseEpic || isCoreEpic(baseEpic) || symbolsState[baseEpic]
+        ? `DHAN_${baseEpic || resolved.securityId}`.slice(0, 32)
+        : baseEpic;
+      if (!appEpic || symbolsState[appEpic]) {
+        return res.status(409).json({
+          ok: false,
+          error: `${resolved.tradingSymbol} is already active in your Dhan terminal as ${appEpic}.`,
           epic: appEpic,
         });
       }
 
-      const shortTag = appEpic.replace(/[^A-Z0-9]/g, '').slice(0, 4) || 'NSE';
+      const shortTag = baseEpic.replace(/[^A-Z0-9]/g, '').slice(0, 4) || 'NSE';
       const meta: CustomInstrumentMetadata = {
         epic: appEpic,
         brokerEpic: `DHAN:${resolved.exchangeSegment}:${resolved.securityId}`,
+        ownerBroker: 'DHAN',
         name: `${resolved.displayName} (${resolved.exchangeSegment})`,
         shortTag,
         category: resolved.category,
@@ -22453,6 +22760,7 @@ app.post('/api/instruments/add', async (req: Request, res: Response) => {
       const specs = buildDhanBrokerSpecs(resolved);
       instrumentBrokerSpecs[appEpic] = specs;
       sym.brokerSpecs = specs;
+      sym.ownerBroker = 'DHAN';
       sym.dataSource = 'DHAN';
       sym.dataSourceLabel = 'DHAN LIVE DATA';
 
@@ -22545,11 +22853,27 @@ app.post('/api/instruments/add', async (req: Request, res: Response) => {
         });
       }
 
-      const appEpic = matchedInstrument.toUpperCase();
-      if (isCoreEpic(appEpic) || symbolsState[appEpic]) {
+      const baseExEpic = matchedInstrument.toUpperCase();
+      const existingEx = Object.keys(symbolsState).find(ep => {
+        const s = symbolsState[ep];
+        if (!s || getSymbolOwnerBroker(s) !== 'EXNESS') return false;
+        const bEp = String(s.brokerEpic || BROKER_EPIC_MAP[ep] || ep).trim().toUpperCase();
+        return ep.toUpperCase() === baseExEpic || bEp === baseExEpic;
+      });
+      if (existingEx) {
         return res.status(409).json({
           ok: false,
-          error: `${matchedInstrument} is already active in your terminal as ${appEpic}.`,
+          error: `${matchedInstrument} is already in your Exness Watchlist as ${existingEx}.`,
+          epic: existingEx,
+        });
+      }
+      const appEpic = isCoreEpic(baseExEpic) || symbolsState[baseExEpic]
+        ? `EXN_${baseExEpic}`.slice(0, 32)
+        : baseExEpic;
+      if (symbolsState[appEpic]) {
+        return res.status(409).json({
+          ok: false,
+          error: `${matchedInstrument} is already active in your Exness terminal as ${appEpic}.`,
           epic: appEpic,
         });
       }
@@ -22563,38 +22887,48 @@ app.post('/api/instruments/add', async (req: Request, res: Response) => {
             volumeMax: 100,
             volumeStep: 0.01,
             pointDigits: 2,
-            contractSize: appEpic.startsWith('XAU') ? 100 : appEpic.startsWith('BTC') || appEpic.startsWith('ETH') ? 1 : 100000,
+            contractSize: baseExEpic.startsWith('XAU') ? 100 : baseExEpic.startsWith('BTC') || baseExEpic.startsWith('ETH') ? 1 : 100000,
             tradeMode: 'enabled',
             raw: {},
           };
 
       const tick = Number((10 ** -(cond.pointDigits || 2)).toFixed(Math.min(8, cond.pointDigits || 2))) || 0.01;
       const category: SymbolMarket['category'] =
-        appEpic.startsWith('XAU') || appEpic.startsWith('XAG') || appEpic.includes('OIL')
+        baseExEpic.startsWith('XAU') || baseExEpic.startsWith('XAG') || baseExEpic.includes('OIL')
           ? 'Commodities'
-          : appEpic.startsWith('BTC') || appEpic.startsWith('ETH') || appEpic.startsWith('SOL')
+          : baseExEpic.startsWith('BTC') || baseExEpic.startsWith('ETH') || baseExEpic.startsWith('SOL')
             ? 'Crypto'
             : 'Forex';
-      const shortTag = appEpic.replace(/[^A-Z0-9]/g, '').slice(0, 4) || 'MKT';
+      const shortTag = baseExEpic.replace(/[^A-Z0-9]/g, '').slice(0, 4) || 'MKT';
+      const minVol = cond.volumeMin > 0 ? cond.volumeMin : 0.01;
+      const stepVol = cond.volumeStep > 0 ? cond.volumeStep : 0.01;
       const meta: CustomInstrumentMetadata = {
         epic: appEpic,
         brokerEpic: matchedInstrument,
+        ownerBroker: 'EXNESS',
         name: `${matchedInstrument} · Exness`,
         shortTag,
         category,
         tick,
-        minDealSize: cond.volumeMin > 0 ? cond.volumeMin : 0.01,
-        dealSizeIncrement: cond.volumeStep > 0 ? cond.volumeStep : 0.01,
+        minDealSize: minVol,
+        dealSizeIncrement: stepVol,
         maxDealSize: cond.volumeMax > 0 ? cond.volumeMax : 100,
-        unitDescription: `Exness ${matchedInstrument} (Min ${cond.volumeMin}, Step ${cond.volumeStep})`,
+        unitDescription: `Exness ${matchedInstrument} (Min ${minVol}, Step ${stepVol})`,
         addedAt: new Date().toISOString(),
         addedBy: operatorId,
       };
 
-      const sym = registerCustomInstrumentInMemory(meta, { autoMode: false });
+      const sym = registerCustomInstrumentInMemory(meta, {
+        autoMode: false,
+        lot1Size: minVol,
+        lot2Size: minVol,
+      });
       const specs = buildExnessBrokerSpecs(appEpic, matchedInstrument, cond, exAcct);
       instrumentBrokerSpecs[appEpic] = specs;
       sym.brokerSpecs = specs;
+      sym.ownerBroker = 'EXNESS';
+      sym.dataSource = 'EXNESS';
+      sym.dataSourceLabel = 'EXNESS LIVE DATA';
 
       try {
         const candleOk = await syncExnessCandlesAndQuoteForSymbol(exCreds, appEpic, matchedInstrument, cond, true);
@@ -22705,13 +23039,27 @@ app.post('/api/instruments/add', async (req: Request, res: Response) => {
 
     const detail = detailRes.data;
     const verifiedBrokerEpic = String(detail.instrument.epic).trim().toUpperCase();
-    const appEpic = verifiedBrokerEpic;
-    if (isCoreEpic(appEpic) || symbolsState[appEpic] || REVERSE_BROKER_EPIC_MAP[verifiedBrokerEpic]) {
-      const mapped = REVERSE_BROKER_EPIC_MAP[verifiedBrokerEpic] || appEpic;
+    const existingCap = Object.keys(symbolsState).find(ep => {
+      const s = symbolsState[ep];
+      if (!s || getSymbolOwnerBroker(s) !== 'CAPITAL_COM') return false;
+      const bEp = String(s.brokerEpic || BROKER_EPIC_MAP[ep] || ep).trim().toUpperCase();
+      return ep.toUpperCase() === verifiedBrokerEpic || bEp === verifiedBrokerEpic;
+    });
+    if (existingCap) {
       return res.status(409).json({
         ok: false,
-        error: `${verifiedBrokerEpic} is already active in your terminal as ${mapped}.`,
-        epic: mapped,
+        error: `${verifiedBrokerEpic} is already in your Capital.com Watchlist as ${existingCap}.`,
+        epic: existingCap,
+      });
+    }
+    const appEpic = isCoreEpic(verifiedBrokerEpic) || symbolsState[verifiedBrokerEpic]
+      ? `CAP_${verifiedBrokerEpic}`.slice(0, 32)
+      : verifiedBrokerEpic;
+    if (symbolsState[appEpic]) {
+      return res.status(409).json({
+        ok: false,
+        error: `${verifiedBrokerEpic} is already active in your Capital.com terminal as ${appEpic}.`,
+        epic: appEpic,
       });
     }
 
@@ -22738,6 +23086,7 @@ app.post('/api/instruments/add', async (req: Request, res: Response) => {
     const meta: CustomInstrumentMetadata = {
       epic: appEpic,
       brokerEpic: verifiedBrokerEpic,
+      ownerBroker: 'CAPITAL_COM',
       name: instrumentName,
       shortTag,
       category,
@@ -22750,7 +23099,12 @@ app.post('/api/instruments/add', async (req: Request, res: Response) => {
       addedBy: operatorId,
     };
 
-    const sym = registerCustomInstrumentInMemory(meta, { autoMode: false }, detail);
+    const sym = registerCustomInstrumentInMemory(
+      meta,
+      { autoMode: false, lot1Size: minDealSize, lot2Size: minDealSize },
+      detail
+    );
+    sym.ownerBroker = 'CAPITAL_COM';
 
     // Immediately pull 15m Capital.com candles and build initial Renko bricks (read-only chart build, MANUAL mode)
     try {
@@ -23956,15 +24310,20 @@ export async function brokerModifyManualOrder(params: {
     return activeTestBrokerAdapter.modifyManualOrder(params);
   }
   const capAcctMod = getPrimaryCapitalPortfolio();
-  const exAcctMod = !capAcctMod ? getPrimaryExnessPortfolio() : null;
-  if (!capAcctMod && !exAcctMod) {
-    return { ok: false, reason: 'No connected broker account (Capital.com or Exness)' };
-  }
-  const matchedPos = positions.find(p => p.dealId === params.dealId || p.id === params.dealId);
+  const exAcctMod = getPrimaryExnessPortfolio();
+  const matchedPos =
+    positions.find(p => p.dealId === params.dealId || p.id === params.dealId) ||
+    Object.values(memberPositionsByPortfolioId)
+      .flat()
+      .find(p => p.dealId === params.dealId || p.id === params.dealId);
   const effEpic: SymbolEpic =
     params.epic || matchedPos?.epic || manualDealRegistry[params.dealId]?.epic || 'XAUUSD';
+  const ownerBrokerMod = getSymbolOwnerBroker(effEpic);
 
-  if (!capAcctMod && exAcctMod) {
+  if (ownerBrokerMod === 'EXNESS') {
+    if (!exAcctMod) {
+      return { ok: false, reason: 'Exness LIVE account is not connected.' };
+    }
     if (params.isWorking) {
       return { ok: false, reason: 'Cancel and re-place pending limit order on Exness to modify entry price.' };
     }
@@ -23995,6 +24354,9 @@ export async function brokerModifyManualOrder(params: {
       matchedPos.brokerTpVerified = Boolean(params.tp && params.tp > 0);
     }
     return { ok: true };
+  }
+  if (!capAcctMod) {
+    return { ok: false, reason: 'Capital.com LIVE account is not connected.' };
   }
 
   const acct = capAcctMod!;

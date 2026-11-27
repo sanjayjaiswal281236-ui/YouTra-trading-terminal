@@ -18,12 +18,21 @@ import {
   PortfolioAccount,
   SymbolMarket,
   SymbolEpic,
+  SupportedBrokerType,
   ProtectionSettings,
   ProtectionStatusSnapshot,
 } from '../types/trading';
 import { useTheme, NavTabId } from '../context/ThemeContext';
 import { useAnimatedNumber } from '../hooks/usePriceFlash';
 import { apiFetch } from '../utils/nativeBridge';
+import {
+  getBrokerCurrencySymbol,
+  getBrokerDisplayLabel,
+  getBrokerLiveLabel,
+  getCleanTicker,
+  getSymbolBroker,
+  resolvePortfolioBroker,
+} from '../utils/brokerScope';
 
 function formatDigitalCountdown(ms: number): string {
   const totalSec = Math.max(0, Math.floor(ms / 1000));
@@ -37,7 +46,7 @@ function formatDigitalCountdown(ms: number): string {
 }
 
 interface BrokerSearchMarket {
-  broker?: string;
+  broker?: SupportedBrokerType;
   brokerEpic: string;
   name: string;
   instrumentType: string;
@@ -50,21 +59,27 @@ interface BrokerSearchMarket {
   alreadyAdded: boolean;
   existingAppEpic: string | null;
   isCore: boolean;
+  lotSize?: number;
+  minDealSize?: number;
   dhanSecurityId?: string;
   dhanExchangeSegment?: string;
   dhanInstrumentType?: string;
 }
 
-type BrokerSearchFilter = 'EXNESS' | 'CAPITAL_COM' | 'DHAN' | 'ALL';
-
 interface YouTraProHeaderProps {
   portfolios: PortfolioAccount[];
   symbols: SymbolMarket[];
+  activeBroker: SupportedBrokerType;
+  onChangeActiveBroker: (broker: SupportedBrokerType) => void;
   searchQuery: string;
   onSearchChange: (q: string) => void;
   onLogoClick: () => void;
   activeTab: NavTabId;
-  onInstrumentAdded: (epic: SymbolEpic, openInChart: boolean) => Promise<void> | void;
+  onInstrumentAdded: (
+    epic: SymbolEpic,
+    openInChart: boolean,
+    broker?: SupportedBrokerType
+  ) => Promise<void> | void;
   onOpenChartForEpic: (epic: SymbolEpic) => void;
   onOpenWatchlistForEpic: (epic: SymbolEpic) => void;
   onOpenBrokerTab: () => void;
@@ -78,6 +93,8 @@ interface YouTraProHeaderProps {
 export const YouTraProHeader: React.FC<YouTraProHeaderProps> = ({
   portfolios,
   symbols,
+  activeBroker,
+  onChangeActiveBroker,
   searchQuery,
   onSearchChange,
   onLogoClick,
@@ -118,79 +135,32 @@ export const YouTraProHeader: React.FC<YouTraProHeaderProps> = ({
     ? `Bot starts in ${countdownText} (${protectionStatus?.nextStartDubaiLabel || 'Mon 02:25 GST'}) · Click to view schedule`
     : `Auto-Close in ${countdownText} (${protectionStatus?.nextStopDubaiLabel || 'Sat 01:30 GST'}) · Bot Start: ${protectionStatus?.nextStartDubaiLabel || 'Mon 02:25 GST'} · Click to view schedule`;
 
-  const rawBalance = portfolios.reduce((s, p) => s + (p.availableMargin || p.balance || p.equity || 0), 0);
+  // Show balance strictly for the currently selected broker workspace (prevents mixing USD and INR)
+  const activeBrokerPortfolios = useMemo(
+    () => portfolios.filter(p => resolvePortfolioBroker(p.brokerType) === activeBroker),
+    [portfolios, activeBroker]
+  );
+  const rawBalance = activeBrokerPortfolios.reduce(
+    (s, p) => s + (p.availableMargin || p.balance || p.equity || 0),
+    0
+  );
   const animBalance = useAnimatedNumber(rawBalance);
-  const onlyInrPortfolios =
-    portfolios.length > 0 &&
-    portfolios.every(p => p.brokerType === 'DHAN' || String(p.currency || '').toUpperCase() === 'INR');
-  const balancePrefix = onlyInrPortfolios ? '₹' : '$';
+  const isDhanActive = activeBroker === 'DHAN';
+  const balancePrefix = getBrokerCurrencySymbol(activeBroker);
   const hasCapConnected = portfolios.some(
     p => p.brokerType !== 'EXNESS' && p.brokerType !== 'DHAN' && p.connected
   );
   const hasExnConnected = portfolios.some(p => p.brokerType === 'EXNESS' && p.connected);
   const hasDhanConnected = portfolios.some(p => p.brokerType === 'DHAN' && p.connected);
-  const connectedBrokerNames = [
-    hasCapConnected ? 'Capital.com' : null,
-    hasExnConnected ? 'Exness' : null,
-    hasDhanConnected ? 'Dhan' : null,
-  ].filter(Boolean) as string[];
-  const connectedBrokerLabel =
-    connectedBrokerNames.length === 0
-      ? 'Connected Broker'
-      : connectedBrokerNames.length === 1
-      ? `${connectedBrokerNames[0]} LIVE`
-      : `${connectedBrokerNames.join(' & ')} LIVE`;
 
-  const [selectedBroker, setSelectedBroker] = useState<BrokerSearchFilter>(() => {
-    try {
-      const saved = window.localStorage.getItem('youtra_search_broker') as BrokerSearchFilter | null;
-      if (saved === 'EXNESS' || saved === 'CAPITAL_COM' || saved === 'DHAN' || saved === 'ALL') return saved;
-    } catch {
-      // Ignore storage access errors
-    }
-    return 'ALL';
-  });
-  const userPickedBrokerRef = useRef<boolean>(false);
-
-  // Auto-select connected broker on initial portfolio load unless user explicitly changed it
-  useEffect(() => {
-    if (userPickedBrokerRef.current) return;
-    if (hasDhanConnected && !hasCapConnected && !hasExnConnected && selectedBroker !== 'DHAN') {
-      setSelectedBroker('DHAN');
-    } else if (hasExnConnected && !hasCapConnected && !hasDhanConnected && selectedBroker !== 'EXNESS') {
-      setSelectedBroker('EXNESS');
-    } else if (hasCapConnected && !hasExnConnected && !hasDhanConnected && selectedBroker !== 'CAPITAL_COM') {
-      setSelectedBroker('CAPITAL_COM');
-    }
-  }, [hasExnConnected, hasCapConnected, hasDhanConnected, selectedBroker]);
-
-  const handleSelectBroker = (next: BrokerSearchFilter) => {
-    userPickedBrokerRef.current = true;
-    setSelectedBroker(next);
-    setActionNotice(null);
-    try {
-      window.localStorage.setItem('youtra_search_broker', next);
-    } catch {
-      // Ignore storage errors
-    }
-  };
-
-  const activeSearchBrokerLabel =
-    selectedBroker === 'DHAN'
-      ? 'Dhan LIVE'
-      : selectedBroker === 'EXNESS'
-      ? 'Exness LIVE'
-      : selectedBroker === 'CAPITAL_COM'
-      ? 'Capital.com LIVE'
-      : connectedBrokerLabel;
+  const selectedBroker = activeBroker;
+  const activeSearchBrokerLabel = getBrokerLiveLabel(selectedBroker);
   const selectedBrokerConnected =
     selectedBroker === 'DHAN'
       ? hasDhanConnected
       : selectedBroker === 'EXNESS'
       ? hasExnConnected
-      : selectedBroker === 'CAPITAL_COM'
-      ? hasCapConnected
-      : hasExnConnected || hasCapConnected || hasDhanConnected;
+      : hasCapConnected;
 
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [searching, setSearching] = useState(false);
@@ -203,17 +173,28 @@ export const YouTraProHeader: React.FC<YouTraProHeaderProps> = ({
   const searchContainerRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
-  // Local matches already in Watchlist & Chart
+  const handleSelectBroker = (next: SupportedBrokerType) => {
+    onChangeActiveBroker(next);
+    setActionNotice(null);
+    setBrokerMarkets([]);
+    setSearchError(null);
+  };
+
+  // Local matches strictly scoped to the active broker's Watchlist & Chart
   const localMatches = useMemo(() => {
+    const brokerSymbols = symbols.filter(s => getSymbolBroker(s) === selectedBroker);
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return symbols.slice(0, 6);
-    return symbols.filter(
-      s =>
+    if (!q) return brokerSymbols.slice(0, 6);
+    return brokerSymbols.filter(s => {
+      const clean = getCleanTicker(s).toLowerCase();
+      return (
         s.epic.toLowerCase().includes(q) ||
+        clean.includes(q) ||
         (s.name || '').toLowerCase().includes(q) ||
         (s.shortTag || '').toLowerCase().includes(q)
-    );
-  }, [symbols, searchQuery]);
+      );
+    });
+  }, [symbols, searchQuery, selectedBroker]);
 
   // Close dropdown when clicking outside or pressing Escape
   useEffect(() => {
@@ -255,7 +236,7 @@ export const YouTraProHeader: React.FC<YouTraProHeaderProps> = ({
 
     const timer = setTimeout(async () => {
       try {
-        const brokerParam = selectedBroker === 'ALL' ? '' : `&broker=${encodeURIComponent(selectedBroker)}`;
+        const brokerParam = `&broker=${encodeURIComponent(selectedBroker)}`;
         const res = await apiFetch(`/api/markets/search?q=${encodeURIComponent(trimmed)}${brokerParam}`, {
           headers: { Accept: 'application/json' },
         });
@@ -288,6 +269,7 @@ export const YouTraProHeader: React.FC<YouTraProHeaderProps> = ({
 
   const handleAddBrokerScript = async (market: BrokerSearchMarket, openInChart: boolean) => {
     const busyId = `${market.brokerEpic}:${openInChart ? 'chart' : 'watchlist'}`;
+    const targetBroker: SupportedBrokerType = market.broker || selectedBroker;
     setAddingKey(busyId);
     setActionNotice(null);
     try {
@@ -296,7 +278,7 @@ export const YouTraProHeader: React.FC<YouTraProHeaderProps> = ({
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify({
           brokerEpic: market.brokerEpic,
-          broker: market.broker,
+          broker: targetBroker,
           dhanSecurityId: market.dhanSecurityId,
           dhanExchangeSegment: market.dhanExchangeSegment,
           dhanInstrumentType: market.dhanInstrumentType,
@@ -305,8 +287,8 @@ export const YouTraProHeader: React.FC<YouTraProHeaderProps> = ({
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.ok) {
         if (res.status === 409 && data.epic) {
-          // Already added — jump straight to requested destination
-          await onInstrumentAdded(data.epic, openInChart);
+          // Already added for this broker — jump straight to requested destination
+          await onInstrumentAdded(data.epic, openInChart, targetBroker);
           setDropdownOpen(false);
           onSearchChange('');
           return;
@@ -327,7 +309,7 @@ export const YouTraProHeader: React.FC<YouTraProHeaderProps> = ({
             : m
         )
       );
-      await onInstrumentAdded(addedEpic, openInChart);
+      await onInstrumentAdded(addedEpic, openInChart, targetBroker);
 
       if (openInChart) {
         setDropdownOpen(false);
@@ -335,7 +317,7 @@ export const YouTraProHeader: React.FC<YouTraProHeaderProps> = ({
       } else {
         setActionNotice({
           ok: true,
-          text: `${addedEpic} added to Watchlist & Chart (MANUAL mode).`,
+          text: `${market.brokerEpic} added to ${getBrokerDisplayLabel(targetBroker)} Watchlist & Chart (MANUAL mode).`,
         });
       }
     } catch {
@@ -394,21 +376,20 @@ export const YouTraProHeader: React.FC<YouTraProHeaderProps> = ({
               <select
                 value={selectedBroker}
                 onChange={e => {
-                  handleSelectBroker(e.target.value as BrokerSearchFilter);
+                  handleSelectBroker(e.target.value as SupportedBrokerType);
                   setDropdownOpen(true);
                 }}
                 aria-label="Select broker for script search"
-                title="Select broker to search live scripts"
+                title="Select broker workspace & live script search"
                 className={`appearance-none h-7 pl-2 pr-5 rounded-full text-[11px] font-bold tracking-tight cursor-pointer focus:outline-none transition-colors ${
                   isLight
                     ? 'bg-white border border-slate-200/90 text-slate-800 hover:border-slate-300'
                     : 'bg-[#1a2333] border border-[#2d3a50] text-slate-100 hover:border-slate-500'
                 }`}
               >
-                <option value="EXNESS">Exness</option>
                 <option value="CAPITAL_COM">Capital</option>
+                <option value="EXNESS">Exness</option>
                 <option value="DHAN">Dhan</option>
-                <option value="ALL">All</option>
               </select>
               <ChevronDown className="w-3 h-3 text-slate-400 pointer-events-none absolute right-1.5" />
             </div>
@@ -615,6 +596,11 @@ export const YouTraProHeader: React.FC<YouTraProHeaderProps> = ({
                                 )}
                                 <span className="text-[10.5px] font-medium text-slate-400 dark:text-slate-500">
                                   {market.category} · {market.currency}
+                                  {market.lotSize && market.lotSize > 0
+                                    ? ` · Lot ${market.lotSize}`
+                                    : market.minDealSize && market.minDealSize > 0
+                                    ? ` · Min ${market.minDealSize}`
+                                    : ''}
                                 </span>
                               </div>
                               <div className="text-[11.5px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
@@ -704,15 +690,19 @@ export const YouTraProHeader: React.FC<YouTraProHeaderProps> = ({
                 </div>
               )}
 
-              {/* Section 2: Active Scripts Already in Watchlist & Chart */}
+              {/* Section 2: Active Scripts Already in Selected Broker Watchlist & Chart */}
               <div className="p-2.5">
                 <div className="px-1.5 pb-1.5 text-[10.5px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
-                  In Your Watchlist &amp; Chart ({localMatches.length})
+                  In {getBrokerDisplayLabel(selectedBroker)} Watchlist &amp; Chart ({localMatches.length})
                 </div>
 
                 {localMatches.length === 0 ? (
                   <div className="px-2 py-2 text-xs text-slate-500 dark:text-slate-400">
-                    Type any {activeSearchBrokerLabel} symbol above (e.g. XAUUSD, BTCUSD, EURUSD, US30) to search &amp; add it.
+                    Type any {activeSearchBrokerLabel} symbol above (
+                    {selectedBroker === 'DHAN'
+                      ? 'e.g. RELIANCE, TCS, HDFCBANK, NIFTY'
+                      : 'e.g. XAUUSD, BTCUSD, EURUSD, US30'}
+                    ) to search &amp; add it strictly to {getBrokerDisplayLabel(selectedBroker)}.
                   </div>
                 ) : (
                   <div className="divide-y divide-slate-100 dark:divide-[#1a2230]">
@@ -724,10 +714,13 @@ export const YouTraProHeader: React.FC<YouTraProHeaderProps> = ({
                           <div className="min-w-0">
                             <div className="flex items-center gap-2">
                               <span className="text-[13px] font-bold text-slate-900 dark:text-white">
-                                {sym.epic}
+                                {getCleanTicker(sym)}
                               </span>
                               <span className="text-[11.5px] font-semibold tabular-nums text-slate-600 dark:text-slate-300">
                                 {sym.cmp > 0 ? sym.cmp.toFixed(sym.tick < 0.01 ? 4 : 2) : '--'}
+                              </span>
+                              <span className="text-[10px] font-medium text-slate-400 dark:text-slate-500 tabular-nums">
+                                Min {sym.brokerSpecs?.minDealSize ?? sym.minDealSize ?? 0.01}
                               </span>
                             </div>
                             <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
@@ -907,7 +900,7 @@ export const YouTraProHeader: React.FC<YouTraProHeaderProps> = ({
           </button>
 
           <div
-            title="Available Broker Balance"
+            title={`Available ${getBrokerDisplayLabel(activeBroker)} Balance`}
             className={`h-[30px] px-2.5 rounded-full flex items-center justify-center text-[12.5px] font-bold tabular-nums whitespace-nowrap border ${
               isLight
                 ? 'bg-slate-100/95 border-slate-200/80 text-slate-900'
@@ -921,7 +914,7 @@ export const YouTraProHeader: React.FC<YouTraProHeaderProps> = ({
             }`}
           >
             {balancePrefix}
-            {animBalance.displayValue.toLocaleString(onlyInrPortfolios ? 'en-IN' : 'en-US', {
+            {animBalance.displayValue.toLocaleString(isDhanActive ? 'en-IN' : 'en-US', {
               minimumFractionDigits: 2,
               maximumFractionDigits: 2,
             })}

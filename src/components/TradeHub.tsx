@@ -15,12 +15,23 @@ import {
   PortfolioAccount,
   LogEntry,
   SymbolEpic,
+  SupportedBrokerType,
   SymbolStrategyConfig,
   ProtectionSettings,
 } from '../types/trading';
 import { PublicAppUser } from '../types/users';
 import { formatDubaiDateTime } from '../utils/dubaiTime';
 import { FALLBACK_PROTECTION_SETTINGS } from './ProtectionSettingsModal';
+import {
+  ALL_BROKERS,
+  getBrokerCurrencyCode,
+  getBrokerCurrencySymbol,
+  getBrokerDisplayLabel,
+  getBrokerLiveLabel,
+  getCleanTicker,
+  getSymbolBroker,
+  resolvePortfolioBroker,
+} from '../utils/brokerScope';
 
 function inferClientContractSize(epic: string): number {
   const clean = String(epic || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
@@ -66,43 +77,22 @@ function estimatePositionPnlUsd(
 
 type TradeSubTab = 'watchlists' | 'positions' | 'orders' | 'history';
 type CategoryFilter = 'ALL' | 'AUTO' | 'MANUAL' | 'CHART';
-type BrokerScopeFilter = 'ALL' | 'CAPITAL_COM' | 'EXNESS' | 'DHAN';
 
 function isAutoActiveForScope(
   cfg: SymbolStrategyConfig | undefined,
-  scope: BrokerScopeFilter
+  scope: SupportedBrokerType
 ): boolean {
   if (!cfg) return false;
-  if (scope === 'CAPITAL_COM' || scope === 'EXNESS' || scope === 'DHAN') {
-    if (cfg.brokerAutoMode && typeof cfg.brokerAutoMode[scope] === 'boolean') {
-      return Boolean(cfg.brokerAutoMode[scope]);
-    }
+  if (cfg.brokerAutoMode && typeof cfg.brokerAutoMode[scope] === 'boolean') {
+    return Boolean(cfg.brokerAutoMode[scope]);
   }
   return Boolean(cfg.autoMode);
 }
 
-function resolveBrokerType(raw?: string): 'CAPITAL_COM' | 'EXNESS' | 'DHAN' {
-  if (raw === 'EXNESS') return 'EXNESS';
-  if (raw === 'DHAN') return 'DHAN';
-  return 'CAPITAL_COM';
-}
-
-function brokerDisplayName(b: 'CAPITAL_COM' | 'EXNESS' | 'DHAN'): string {
-  if (b === 'EXNESS') return 'Exness';
-  if (b === 'DHAN') return 'Dhan';
-  return 'Capital.com';
-}
-
-function brokerCurrencyCode(b: 'CAPITAL_COM' | 'EXNESS' | 'DHAN'): string {
-  return b === 'DHAN' ? 'INR' : 'USD';
-}
-
-function isDhanSymbol(sym: SymbolMarket): boolean {
-  return sym.dataSource === 'DHAN' || Boolean(sym.dhanSecurityId);
-}
-
 interface TradeHubProps {
   currentUser: PublicAppUser | null;
+  activeBroker: SupportedBrokerType;
+  onChangeActiveBroker: (broker: SupportedBrokerType) => void;
   symbols: Record<string, SymbolMarket>;
   portfolios: PortfolioAccount[];
   positions: Position[];
@@ -114,9 +104,13 @@ interface TradeHubProps {
   onSwitchExecutionMode: (
     epic: SymbolEpic,
     nextMode: 'AUTO' | 'MANUAL',
-    brokerScope?: BrokerScopeFilter
+    brokerScope?: SupportedBrokerType
   ) => Promise<{ ok: boolean; error?: string }>;
-  onUpdateSymbolConfig: (epic: SymbolEpic, updates: Partial<SymbolStrategyConfig>) => Promise<void> | void;
+  onUpdateSymbolConfig: (
+    epic: SymbolEpic,
+    updates: Partial<SymbolStrategyConfig>,
+    brokerScope?: SupportedBrokerType
+  ) => Promise<void> | void;
   onDeployPackage: (
     epic: SymbolEpic,
     direction: 'BUY' | 'SELL',
@@ -135,6 +129,7 @@ function fmtPrice(val: number, tick: number = 0.01): string {
 }
 
 function displayShortName(sym: SymbolMarket): { primary: string; secondary: string } {
+  const cleanTicker = getCleanTicker(sym);
   const map: Record<string, { primary: string; secondary: string }> = {
     XAUUSD: { primary: 'GOLD', secondary: 'XAUUSD' },
     US100: { primary: 'US100', secondary: 'NASDAQ 100' },
@@ -142,7 +137,10 @@ function displayShortName(sym: SymbolMarket): { primary: string; secondary: stri
     BTCUSD: { primary: 'BTCUSD', secondary: 'BTC/USD' },
     ETHUSD: { primary: 'ETHUSD', secondary: 'ETH/USD' },
   };
-  return map[sym.epic] || { primary: sym.epic, secondary: sym.name || sym.shortTag };
+  if (getSymbolBroker(sym) === 'CAPITAL_COM' && map[sym.epic]) {
+    return map[sym.epic];
+  }
+  return { primary: cleanTicker, secondary: sym.name || sym.shortTag || cleanTicker };
 }
 
 /** Crisp SVG Mini Renko Brick Sparkline matching screenshot 1 */
@@ -202,6 +200,8 @@ const MiniRenkoSparkline: React.FC<{ bricks: SymbolMarket['bricksHistory'] }> = 
 
 export const TradeHub: React.FC<TradeHubProps> = ({
   currentUser,
+  activeBroker,
+  onChangeActiveBroker,
   symbols,
   portfolios,
   positions,
@@ -218,7 +218,6 @@ export const TradeHub: React.FC<TradeHubProps> = ({
 }) => {
   const [subTab, setSubTab] = useState<TradeSubTab>('watchlists');
   const [filterCat, setFilterCat] = useState<CategoryFilter>('ALL');
-  const [brokerFilter, setBrokerFilter] = useState<BrokerScopeFilter>('ALL');
   const [accountFilter, setAccountFilter] = useState<string>('ALL');
   const [refreshing, setRefreshing] = useState(false);
   const [switchingEpic, setSwitchingEpic] = useState<string | null>(null);
@@ -233,85 +232,86 @@ export const TradeHub: React.FC<TradeHubProps> = ({
   const hardSlBricks = activeProtection.hardSlBricks || 3.5;
   const hardSlEnabled = activeProtection.hardSlEnabled !== false;
 
-  const isAdminUser = currentUser?.role === 'admin';
-  const hasCapAccounts = portfolios.some(p => p.brokerType !== 'EXNESS' && p.brokerType !== 'DHAN');
-  const hasExnAccounts = portfolios.some(p => p.brokerType === 'EXNESS');
-  const hasDhanAccounts = portfolios.some(p => p.brokerType === 'DHAN');
-  const connectedBrokerTypeCount =
-    (hasCapAccounts ? 1 : 0) + (hasExnAccounts ? 1 : 0) + (hasDhanAccounts ? 1 : 0);
-  const showBrokerSelector = isAdminUser || connectedBrokerTypeCount > 1;
-  const effectiveBrokerScope: BrokerScopeFilter = showBrokerSelector
-    ? brokerFilter
-    : hasDhanAccounts && !hasCapAccounts && !hasExnAccounts
-    ? 'DHAN'
-    : hasExnAccounts && !hasCapAccounts && !hasDhanAccounts
-    ? 'EXNESS'
-    : hasCapAccounts && !hasExnAccounts && !hasDhanAccounts
-    ? 'CAPITAL_COM'
-    : 'ALL';
+  const effectiveBrokerScope: SupportedBrokerType = activeBroker;
 
-  const availBalanceUsd = useMemo(() => {
-    const connected = portfolios.filter(p => p.connected && !p.manuallyDisconnected);
-    const list = connected.length > 0 ? connected : portfolios;
+  const hasCapLive = portfolios.some(
+    p => p.brokerType !== 'EXNESS' && p.brokerType !== 'DHAN' && p.connected
+  );
+  const hasExnLive = portfolios.some(p => p.brokerType === 'EXNESS' && p.connected);
+  const hasDhanLive = portfolios.some(p => p.brokerType === 'DHAN' && p.connected);
+
+  const isBrokerLive = (b: SupportedBrokerType): boolean =>
+    b === 'DHAN' ? hasDhanLive : b === 'EXNESS' ? hasExnLive : hasCapLive;
+
+  const brokerScriptCounts = useMemo(() => {
+    const counts: Record<SupportedBrokerType, number> = { CAPITAL_COM: 0, EXNESS: 0, DHAN: 0 };
+    for (const sym of Object.values(symbols)) {
+      counts[getSymbolBroker(sym)] += 1;
+    }
+    return counts;
+  }, [symbols]);
+
+  // Available balance strictly for the selected broker workspace (prevents mixing USD and INR)
+  const availBalanceBroker = useMemo(() => {
+    const brokerPortfolios = portfolios.filter(
+      p => resolvePortfolioBroker(p.brokerType) === effectiveBrokerScope
+    );
+    const connected = brokerPortfolios.filter(p => p.connected && !p.manuallyDisconnected);
+    const list = connected.length > 0 ? connected : brokerPortfolios;
     return list.reduce((sum, p) => sum + Number(p.availableMargin || p.balance || p.equity || 0), 0);
-  }, [portfolios]);
+  }, [portfolios, effectiveBrokerScope]);
 
   const query = searchQuery.trim().toLowerCase();
 
-  // Separate Filled Open Positions vs Working Limit Orders
+  // Separate Filled Open Positions vs Working Limit Orders (full set + active broker counts)
   const filledPositions = useMemo(() => {
     const internal = positions.filter(
       p => p.orderStatus === 'FILLED' || p.lotType === 'EDGE_STOP' || p.lotType === 'MANUAL_POSITION'
     );
     const external = manualExternalPositions.filter(e => e.orderStatus === 'FILLED');
-    return { internal, external, total: internal.length + external.length };
-  }, [positions, manualExternalPositions]);
+    const brokerTotal =
+      internal.filter(p => resolvePortfolioBroker(p.brokerType) === effectiveBrokerScope).length +
+      external.filter(e => resolvePortfolioBroker(e.brokerType) === effectiveBrokerScope).length;
+    return { internal, external, total: brokerTotal, allTotal: internal.length + external.length };
+  }, [positions, manualExternalPositions, effectiveBrokerScope]);
 
   const workingOrders = useMemo(() => {
     const internal = positions.filter(
       p => p.orderStatus === 'WORKING' || p.lotType === 'PULLBACK_50' || p.lotType === 'MANUAL_LIMIT'
     );
     const external = manualExternalPositions.filter(e => e.orderStatus === 'WORKING');
-    return { internal, external, total: internal.length + external.length };
-  }, [positions, manualExternalPositions]);
+    const brokerTotal =
+      internal.filter(p => resolvePortfolioBroker(p.brokerType) === effectiveBrokerScope).length +
+      external.filter(e => resolvePortfolioBroker(e.brokerType) === effectiveBrokerScope).length;
+    return { internal, external, total: brokerTotal, allTotal: internal.length + external.length };
+  }, [positions, manualExternalPositions, effectiveBrokerScope]);
 
+  // Strict Option A: Watchlist shows ONLY instruments owned by the active broker
   const symbolList = useMemo(() => {
-    let list = Object.values(symbols);
-    if (effectiveBrokerScope === 'DHAN') {
-      list = list.filter(s => isDhanSymbol(s));
-    } else if (effectiveBrokerScope === 'CAPITAL_COM') {
-      list = list.filter(s => !isDhanSymbol(s));
-    } else if (effectiveBrokerScope === 'EXNESS') {
-      // When scoped to Exness, hide Dhan Indian scripts & Capital.com-only index scripts (US100) unless an open position exists on it
-      list = list.filter(s => {
-        if (isDhanSymbol(s)) return false;
-        if (s.epic === 'US100') {
-          return positions.some(p => p.epic === 'US100' && p.brokerType === 'EXNESS');
-        }
-        return true;
-      });
-    }
+    const list = Object.values(symbols).filter(s => getSymbolBroker(s) === effectiveBrokerScope);
     if (!query) return list;
     return list.filter(s => {
       const names = displayShortName(s);
+      const clean = getCleanTicker(s).toLowerCase();
       return (
         s.epic.toLowerCase().includes(query) ||
+        clean.includes(query) ||
         s.name.toLowerCase().includes(query) ||
         names.primary.toLowerCase().includes(query) ||
         names.secondary.toLowerCase().includes(query)
       );
     });
-  }, [symbols, query, effectiveBrokerScope, positions]);
+  }, [symbols, query, effectiveBrokerScope]);
 
   const accountFilterOptions = useMemo(() => {
-    const map = new Map<string, { id: string; label: string; brokerType: 'CAPITAL_COM' | 'EXNESS' | 'DHAN' }>();
+    const map = new Map<string, { id: string; label: string; brokerType: SupportedBrokerType }>();
     for (const p of portfolios) {
-      const bType = resolveBrokerType(p.brokerType);
-      if (effectiveBrokerScope !== 'ALL' && bType !== effectiveBrokerScope) continue;
+      const bType = resolvePortfolioBroker(p.brokerType);
+      if (bType !== effectiveBrokerScope) continue;
       const acctSuffix = p.accountId ? ` (#${p.accountId})` : '';
       map.set(p.id, {
         id: p.id,
-        label: `${brokerDisplayName(bType)} · ${p.name}${acctSuffix}`,
+        label: `${getBrokerDisplayLabel(bType)} · ${p.name}${acctSuffix}`,
         brokerType: bType,
       });
     }
@@ -344,6 +344,17 @@ export const TradeHub: React.FC<TradeHubProps> = ({
           msg.includes('LIMIT') ||
           msg.includes('MARKET');
         if (!isTradeEvent) return false;
+        // Scope execution history to active broker
+        const sym = symbols[l.epic];
+        if (sym) {
+          if (getSymbolBroker(sym) !== effectiveBrokerScope) return false;
+        } else {
+          const acctUpper = (l.account || '').toUpperCase();
+          const isDhanLog = acctUpper.includes('DHAN') || msg.includes('DHAN');
+          const isExnLog = acctUpper.includes('EXNESS') || msg.includes('EXNESS');
+          const logBroker: SupportedBrokerType = isDhanLog ? 'DHAN' : isExnLog ? 'EXNESS' : 'CAPITAL_COM';
+          if (logBroker !== effectiveBrokerScope) return false;
+        }
         if (query && !l.epic.toLowerCase().includes(query) && !l.message.toLowerCase().includes(query)) {
           return false;
         }
@@ -355,26 +366,21 @@ export const TradeHub: React.FC<TradeHubProps> = ({
         return true;
       })
       .slice(0, 80);
-  }, [logs, query, filterCat]);
+  }, [logs, query, filterCat, symbols, effectiveBrokerScope]);
 
-  const primaryPortfolio = portfolios[0];
-  const accountDisplayName = currentUser?.fullName || primaryPortfolio?.name || 'Admin Account';
-  const hasCapLive = portfolios.some(
-    p => p.brokerType !== 'EXNESS' && p.brokerType !== 'DHAN' && p.connected
+  const activeBrokerPortfolios = portfolios.filter(
+    p => resolvePortfolioBroker(p.brokerType) === effectiveBrokerScope
   );
-  const hasExnLive = portfolios.some(p => p.brokerType === 'EXNESS' && p.connected);
-  const hasDhanLive = portfolios.some(p => p.brokerType === 'DHAN' && p.connected);
-  const liveBrokerNames = [
-    hasCapLive ? 'Capital.com' : null,
-    hasExnLive ? 'Exness' : null,
-    hasDhanLive ? 'Dhan' : null,
-  ].filter(Boolean) as string[];
-  const brokerStatusText =
-    liveBrokerNames.length === 0
-      ? 'No Broker Connected'
-      : `${liveBrokerNames.join(' & ')} LIVE`;
-  const activeBrokerName =
-    liveBrokerNames.length === 1 ? `${liveBrokerNames[0]} LIVE` : 'Broker';
+  const primaryBrokerPortfolio =
+    activeBrokerPortfolios.find(p => p.connected && !p.manuallyDisconnected) ||
+    activeBrokerPortfolios[0];
+  const accountDisplayName =
+    primaryBrokerPortfolio?.name || currentUser?.fullName || `${getBrokerDisplayLabel(effectiveBrokerScope)} Workspace`;
+  const activeBrokerConnected = isBrokerLive(effectiveBrokerScope);
+  const brokerStatusText = activeBrokerConnected
+    ? getBrokerLiveLabel(effectiveBrokerScope)
+    : `${getBrokerDisplayLabel(effectiveBrokerScope)} Offline`;
+  const activeBrokerName = getBrokerLiveLabel(effectiveBrokerScope);
 
   const triggerRefresh = async () => {
     setRefreshing(true);
@@ -386,14 +392,18 @@ export const TradeHub: React.FC<TradeHubProps> = ({
   };
 
   const handleModeSwitch = async (sym: SymbolMarket, nextMode: 'AUTO' | 'MANUAL') => {
-    const currentlyAuto = isAutoActiveForScope(sym.config, effectiveBrokerScope);
+    const symBroker = getSymbolBroker(sym);
+    const currentlyAuto = isAutoActiveForScope(sym.config, symBroker);
     if ((nextMode === 'AUTO' && currentlyAuto) || (nextMode === 'MANUAL' && !currentlyAuto)) return;
     setSwitchingEpic(sym.epic);
     setFeedbackBanner(null);
     try {
-      const res = await onSwitchExecutionMode(sym.epic, nextMode, effectiveBrokerScope);
+      const res = await onSwitchExecutionMode(sym.epic, nextMode, symBroker);
       if (!res.ok) {
-        setFeedbackBanner({ ok: false, text: res.error || `Could not switch ${sym.epic} to ${nextMode}.` });
+        setFeedbackBanner({
+          ok: false,
+          text: res.error || `Could not switch ${getCleanTicker(sym)} to ${nextMode}.`,
+        });
       }
     } finally {
       setSwitchingEpic(null);
@@ -516,46 +526,54 @@ export const TradeHub: React.FC<TradeHubProps> = ({
         {/* ==================== WATCHLISTS TAB ==================== */}
         {subTab === 'watchlists' && (
           <>
-            {/* Account & Broker Strip + Multi-Broker Roaming Switcher */}
+            {/* Account & Broker Workspace Strip (Strict Option A Per-Broker Isolation) */}
             <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200/80 dark:border-[#1f2937]">
               <div className="flex items-center gap-2 min-w-0">
                 <span className="text-[15px] font-bold text-slate-900 dark:text-white truncate">
                   {accountDisplayName}
                 </span>
                 <span className="text-slate-300 dark:text-slate-600">·</span>
-                <span className="text-[12.5px] font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                <span className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${
+                      activeBrokerConnected ? 'bg-emerald-500' : 'bg-slate-400'
+                    }`}
+                  />
                   {brokerStatusText}
                 </span>
               </div>
               <div className="flex items-center gap-2">
-                {showBrokerSelector && (
-                  <div className="inline-flex p-0.5 rounded-lg bg-slate-100 dark:bg-[#131924] border border-slate-200/80 dark:border-[#1f2937]">
-                    {(
-                      [
-                        { id: 'ALL', label: 'All Brokers' },
-                        { id: 'CAPITAL_COM', label: 'Capital.com' },
-                        { id: 'EXNESS', label: 'Exness' },
-                        { id: 'DHAN', label: 'Dhan India' },
-                      ] as Array<{ id: BrokerScopeFilter; label: string }>
-                    ).map(opt => (
+                <div className="inline-flex p-0.5 rounded-lg bg-slate-100 dark:bg-[#131924] border border-slate-200/80 dark:border-[#1f2937]">
+                  {ALL_BROKERS.map(b => {
+                    const active = effectiveBrokerScope === b;
+                    const live = isBrokerLive(b);
+                    return (
                       <button
-                        key={opt.id}
+                        key={b}
                         type="button"
                         onClick={() => {
-                          setBrokerFilter(opt.id);
+                          onChangeActiveBroker(b);
                           setAccountFilter('ALL');
                         }}
-                        className={`h-7 px-2.5 rounded-md text-[11.5px] font-semibold transition-colors cursor-pointer ${
-                          effectiveBrokerScope === opt.id
+                        className={`h-7 px-2.5 rounded-md text-[11.5px] font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                          active
                             ? 'bg-white dark:bg-[#1e293b] text-slate-950 dark:text-white shadow-2xs'
                             : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
                         }`}
                       >
-                        {opt.label}
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                            live ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-slate-600'
+                          }`}
+                        />
+                        <span>{getBrokerDisplayLabel(b)}</span>
+                        <span className="text-[10.5px] tabular-nums opacity-65">
+                          ({brokerScriptCounts[b]})
+                        </span>
                       </button>
-                    ))}
-                  </div>
-                )}
+                    );
+                  })}
+                </div>
                 <button
                   type="button"
                   onClick={triggerRefresh}
@@ -570,14 +588,16 @@ export const TradeHub: React.FC<TradeHubProps> = ({
             {symbolList.length === 0 && (
               <div className="rounded-2xl bg-white dark:bg-[#0e131b] border border-slate-200/90 dark:border-[#1f2937] p-8 text-center space-y-2">
                 <div className="text-[14px] font-bold text-slate-900 dark:text-white">
-                  {effectiveBrokerScope === 'DHAN'
-                    ? 'No Dhan Indian Market scripts in your Watchlist yet'
-                    : 'No matching scripts found'}
+                  {query
+                    ? `No ${getBrokerDisplayLabel(effectiveBrokerScope)} scripts match "${searchQuery.trim()}"`
+                    : `No ${getBrokerDisplayLabel(effectiveBrokerScope)} scripts in Watchlist yet`}
                 </div>
                 <p className="text-[12px] text-slate-500 dark:text-slate-400 max-w-md mx-auto leading-relaxed">
                   {effectiveBrokerScope === 'DHAN'
-                    ? 'Select "Dhan" in the top search bar and add NSE/BSE/MCX scripts like RELIANCE, TCS, HDFCBANK, NIFTY, or BANKNIFTY. Renko & Supertrend will stream live on every added Indian script.'
-                    : 'Try clearing your search filter or adding scripts from the top broker search bar.'}
+                    ? 'Search NSE, BSE, or MCX scripts in the top search bar (e.g. RELIANCE, TCS, HDFCBANK, NIFTY) to add them strictly to your Dhan India Watchlist & Chart with live INR lot rules.'
+                    : effectiveBrokerScope === 'EXNESS'
+                    ? 'Search Exness live scripts in the top search bar (e.g. XAUUSD, BTCUSD, EURUSD, US30) to add them strictly to your Exness Watchlist & Chart with live Exness lot sizing.'
+                    : 'Search Capital.com live scripts in the top search bar to add them to your Capital.com Watchlist & Chart.'}
                 </p>
               </div>
             )}
@@ -588,13 +608,9 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                 const names = displayShortName(sym);
                 const spread = Math.max(sym.tick, (sym.ask || sym.cmp) - (sym.bid || sym.cmp));
                 const leverage = Math.round(sym.brokerSpecs?.effectiveLeverage || 100);
-                const symIsDhan = isDhanSymbol(sym);
-                const isAuto = isAutoActiveForScope(sym.config, effectiveBrokerScope);
-                const capAuto = isAutoActiveForScope(sym.config, 'CAPITAL_COM');
-                const exnAuto = isAutoActiveForScope(sym.config, 'EXNESS');
-                const dhanAuto = isAutoActiveForScope(sym.config, 'DHAN');
-                const splitBrokerModes =
-                  showBrokerSelector && (capAuto !== exnAuto || (symIsDhan && dhanAuto !== capAuto));
+                const symBroker = getSymbolBroker(sym);
+                const currencySym = getBrokerCurrencySymbol(symBroker);
+                const isAuto = isAutoActiveForScope(sym.config, symBroker);
                 const allocMode = sym.config?.allocationMode === 'margin' ? 'margin' : 'lot';
                 const minLot = Math.max(0.0001, sym.brokerSpecs?.minDealSize ?? sym.minDealSize ?? 0.01);
                 const stepLot = Math.max(0.0001, sym.brokerSpecs?.minSizeIncrement ?? sym.dealSizeIncrement ?? minLot);
@@ -687,7 +703,9 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                         </div>
                         <div className="w-full flex items-center justify-between text-[11px] font-medium text-slate-500 dark:text-slate-400 tabular-nums">
                           <span>Unit: {fmtPrice(sym.brickSize, sym.tick)}</span>
-                          <span>{leverage}x Real</span>
+                          <span>
+                            Min {minLot} · {leverage}x
+                          </span>
                         </div>
                       </div>
                     </div>
@@ -696,13 +714,7 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                     <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-[#1c2432]">
                       <div className="flex items-center gap-2 flex-wrap">
                         <span className="text-[12px] font-medium text-slate-500 dark:text-slate-400">
-                          {effectiveBrokerScope === 'CAPITAL_COM'
-                            ? 'Cap Mode'
-                            : effectiveBrokerScope === 'EXNESS'
-                            ? 'Exn Mode'
-                            : effectiveBrokerScope === 'DHAN'
-                            ? 'Dhan Mode'
-                            : 'Mode'}
+                          Mode
                         </span>
                         <div className="inline-flex p-0.5 rounded-lg bg-slate-100 dark:bg-[#090d14] border border-slate-200/80 dark:border-[#1f2937]">
                           <button
@@ -730,13 +742,6 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                             AUTO
                           </button>
                         </div>
-                        {splitBrokerModes && effectiveBrokerScope === 'ALL' && (
-                          <span className="text-[10.5px] font-semibold text-slate-500 dark:text-slate-400">
-                            {symIsDhan
-                              ? `Dhan: ${dhanAuto ? 'AUTO' : 'MAN'}`
-                              : `Cap: ${capAuto ? 'AUTO' : 'MAN'} · Exn: ${exnAuto ? 'AUTO' : 'MAN'}`}
-                          </span>
-                        )}
                       </div>
 
                       <div className="flex items-center gap-2">
@@ -824,7 +829,7 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                       const symAvail =
                         sym.diagnostics?.availableMargin && sym.diagnostics.availableMargin > 0
                           ? sym.diagnostics.availableMargin
-                          : availBalanceUsd;
+                          : availBalanceBroker;
                       const riskPerLotUnitUsd =
                         sym.brickSize > 0 ? sym.brickSize * hardSlBricks * lotMult : 0;
                       const activeTotalLots =
@@ -863,7 +868,7 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                                   : 'text-slate-900 dark:text-white'
                               }
                             >
-                              {symIsDhan ? '₹' : '$'}
+                              {currencySym}
                               {estRiskUsd.toFixed(2)}
                             </strong>
                             {symAvail > 0 && (
@@ -1021,17 +1026,17 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                         p.size,
                         sym?.brokerSpecs?.lotSize
                       );
-                const bType = resolveBrokerType(p.brokerType);
+                const bType = resolvePortfolioBroker(p.brokerType);
                 const pKey = p.portfolioId || `${bType}:${p.accountId || p.accountName || 'primary'}`;
                 return {
                   id: p.id,
                   portfolioId: p.portfolioId,
                   accountId: p.accountId,
-                  accountName: p.accountName || `${brokerDisplayName(bType)} Account`,
+                  accountName: p.accountName || `${getBrokerDisplayLabel(bType)} Account`,
                   brokerType: bType,
                   groupKey: pKey,
                   epic: p.epic,
-                  displayName: sym ? displayShortName(sym).primary : p.epic,
+                  displayName: sym ? displayShortName(sym).primary : getCleanTicker(null, p.epic),
                   direction: p.direction,
                   tag: p.executionCategory || p.origin || 'MANUAL',
                   size: p.size,
@@ -1058,13 +1063,13 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                         e.currentPrice,
                         e.size
                       );
-                const bType = resolveBrokerType(e.brokerType);
+                const bType = resolvePortfolioBroker(e.brokerType);
                 const pKey = e.portfolioId || `${bType}:${e.accountId || e.accountName || 'primary'}`;
                 return {
                   id: e.id,
                   portfolioId: e.portfolioId,
                   accountId: e.accountId,
-                  accountName: e.accountName || `${brokerDisplayName(bType)} Account`,
+                  accountName: e.accountName || `${getBrokerDisplayLabel(bType)} Account`,
                   brokerType: bType,
                   groupKey: pKey,
                   epic: e.brokerEpic,
@@ -1083,7 +1088,7 @@ export const TradeHub: React.FC<TradeHubProps> = ({
           ];
 
           const positionRows = allPositionRows.filter(row => {
-            if (effectiveBrokerScope !== 'ALL' && row.brokerType !== effectiveBrokerScope) return false;
+            if (row.brokerType !== effectiveBrokerScope) return false;
             if (accountFilter !== 'ALL' && row.portfolioId !== accountFilter && row.groupKey !== accountFilter) return false;
             return true;
           });
@@ -1169,66 +1174,46 @@ export const TradeHub: React.FC<TradeHubProps> = ({
             </div>
 
             {/* Broker & Account-Wise Segregation Bar */}
-            {(showBrokerSelector || accountFilterOptions.length > 1) && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50/90 dark:bg-[#0c1118] border border-slate-200/80 dark:border-[#1f2937] px-3 py-2">
-                {showBrokerSelector && (
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 pr-1">Broker:</span>
-                    {(
-                      [
-                        { id: 'ALL', label: `All (${allPositionRows.length})` },
-                        {
-                          id: 'CAPITAL_COM',
-                          label: `Capital.com (${allPositionRows.filter(r => r.brokerType === 'CAPITAL_COM').length})`,
-                        },
-                        {
-                          id: 'EXNESS',
-                          label: `Exness (${allPositionRows.filter(r => r.brokerType === 'EXNESS').length})`,
-                        },
-                        {
-                          id: 'DHAN',
-                          label: `Dhan (${allPositionRows.filter(r => r.brokerType === 'DHAN').length})`,
-                        },
-                      ] as Array<{ id: BrokerScopeFilter; label: string }>
-                    ).map(opt => (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => {
-                          setBrokerFilter(opt.id);
-                          setAccountFilter('ALL');
-                        }}
-                        className={`h-7 px-2.5 rounded-lg text-[11.5px] font-semibold transition-colors cursor-pointer ${
-                          effectiveBrokerScope === opt.id
-                            ? 'bg-slate-900 dark:bg-emerald-600 text-white'
-                            : 'bg-white dark:bg-[#131a26] border border-slate-200 dark:border-[#243043] text-slate-600 dark:text-slate-300'
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
-                  </div>
-                )}
-
-                {accountFilterOptions.length > 1 && (
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">Account:</span>
-                    <select
-                      value={accountFilter}
-                      onChange={e => setAccountFilter(e.target.value)}
-                      className="h-7 px-2.5 rounded-lg bg-white dark:bg-[#131a26] border border-slate-200 dark:border-[#243043] text-[11.5px] font-semibold text-slate-800 dark:text-slate-100 focus:outline-none focus:border-emerald-500 cursor-pointer"
-                    >
-                      <option value="ALL">All Accounts ({accountFilterOptions.length})</option>
-                      {accountFilterOptions.map(opt => (
-                        <option key={opt.id} value={opt.id}>
-                          {opt.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                )}
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50/90 dark:bg-[#0c1118] border border-slate-200/80 dark:border-[#1f2937] px-3 py-2">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 pr-1">Broker:</span>
+                {ALL_BROKERS.map(b => (
+                  <button
+                    key={b}
+                    type="button"
+                    onClick={() => {
+                      onChangeActiveBroker(b);
+                      setAccountFilter('ALL');
+                    }}
+                    className={`h-7 px-2.5 rounded-lg text-[11.5px] font-semibold transition-colors cursor-pointer ${
+                      effectiveBrokerScope === b
+                        ? 'bg-slate-900 dark:bg-emerald-600 text-white'
+                        : 'bg-white dark:bg-[#131a26] border border-slate-200 dark:border-[#243043] text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    {getBrokerDisplayLabel(b)} ({allPositionRows.filter(r => r.brokerType === b).length})
+                  </button>
+                ))}
               </div>
-            )}
+
+              {accountFilterOptions.length > 1 && (
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">Account:</span>
+                  <select
+                    value={accountFilter}
+                    onChange={e => setAccountFilter(e.target.value)}
+                    className="h-7 px-2.5 rounded-lg bg-white dark:bg-[#131a26] border border-slate-200 dark:border-[#243043] text-[11.5px] font-semibold text-slate-800 dark:text-slate-100 focus:outline-none focus:border-emerald-500 cursor-pointer"
+                  >
+                    <option value="ALL">All Accounts ({accountFilterOptions.length})</option>
+                    {accountFilterOptions.map(opt => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+            </div>
 
             {groupedPositions.length > 0 ? (
               <div className="space-y-3">
@@ -1275,7 +1260,7 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                           }`}
                         >
                           {gPos ? '+' : '-'}
-                          {Math.abs(group.totalPnl).toFixed(2)} {brokerCurrencyCode(group.brokerType)}
+                          {Math.abs(group.totalPnl).toFixed(2)} {getBrokerCurrencyCode(group.brokerType)}
                         </span>
                       </div>
 
@@ -1323,7 +1308,7 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                                   }`}
                                 >
                                   {pnlPos ? '+' : '-'}
-                                  {Math.abs(row.pnl).toFixed(2)} {brokerCurrencyCode(row.brokerType)}
+                                  {Math.abs(row.pnl).toFixed(2)} {getBrokerCurrencyCode(row.brokerType)}
                                 </div>
                                 <button
                                   type="button"
@@ -1366,16 +1351,16 @@ export const TradeHub: React.FC<TradeHubProps> = ({
               .filter(o => matchesCategory(o.origin, o.executionCategory, false))
               .filter(o => !query || o.epic.toLowerCase().includes(query) || (o.accountName || '').toLowerCase().includes(query))
               .map(o => {
-                const bType = resolveBrokerType(o.brokerType);
+                const bType = resolvePortfolioBroker(o.brokerType);
                 const pKey = o.portfolioId || `${bType}:${o.accountId || o.accountName || 'primary'}`;
                 return {
                   id: o.id,
                   portfolioId: o.portfolioId,
                   accountId: o.accountId,
-                  accountName: o.accountName || `${brokerDisplayName(bType)} Account`,
+                  accountName: o.accountName || `${getBrokerDisplayLabel(bType)} Account`,
                   brokerType: bType,
                   groupKey: pKey,
-                  displayName: symbols[o.epic] ? displayShortName(symbols[o.epic]).primary : o.epic,
+                  displayName: symbols[o.epic] ? displayShortName(symbols[o.epic]).primary : getCleanTicker(null, o.epic),
                   direction: o.direction,
                   tag: o.executionCategory || o.origin || 'AUTO',
                   level: o.entryPrice,
@@ -1389,13 +1374,13 @@ export const TradeHub: React.FC<TradeHubProps> = ({
               .filter(e => matchesCategory(e.origin, e.executionCategory, true))
               .filter(e => !query || e.brokerEpic.toLowerCase().includes(query))
               .map(e => {
-                const bType = resolveBrokerType(e.brokerType);
+                const bType = resolvePortfolioBroker(e.brokerType);
                 const pKey = e.portfolioId || `${bType}:${e.accountId || e.accountName || 'primary'}`;
                 return {
                   id: e.id,
                   portfolioId: e.portfolioId,
                   accountId: e.accountId,
-                  accountName: e.accountName || `${brokerDisplayName(bType)} Account`,
+                  accountName: e.accountName || `${getBrokerDisplayLabel(bType)} Account`,
                   brokerType: bType,
                   groupKey: pKey,
                   displayName: e.instrumentName || e.brokerEpic,
@@ -1411,7 +1396,7 @@ export const TradeHub: React.FC<TradeHubProps> = ({
           ];
 
           const orderRows = allOrderRows.filter(row => {
-            if (effectiveBrokerScope !== 'ALL' && row.brokerType !== effectiveBrokerScope) return false;
+            if (row.brokerType !== effectiveBrokerScope) return false;
             if (accountFilter !== 'ALL' && row.portfolioId !== accountFilter && row.groupKey !== accountFilter) return false;
             return true;
           });
@@ -1471,66 +1456,46 @@ export const TradeHub: React.FC<TradeHubProps> = ({
               </div>
             </div>
 
-            {(showBrokerSelector || accountFilterOptions.length > 1) && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50/90 dark:bg-[#0c1118] border border-slate-200/80 dark:border-[#1f2937] px-3 py-2">
-                {showBrokerSelector && (
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 pr-1">Broker:</span>
-                    {(
-                      [
-                        { id: 'ALL', label: `All (${allOrderRows.length})` },
-                        {
-                          id: 'CAPITAL_COM',
-                          label: `Capital.com (${allOrderRows.filter(r => r.brokerType === 'CAPITAL_COM').length})`,
-                        },
-                        {
-                          id: 'EXNESS',
-                          label: `Exness (${allOrderRows.filter(r => r.brokerType === 'EXNESS').length})`,
-                        },
-                        {
-                          id: 'DHAN',
-                          label: `Dhan (${allOrderRows.filter(r => r.brokerType === 'DHAN').length})`,
-                        },
-                      ] as Array<{ id: BrokerScopeFilter; label: string }>
-                    ).map(opt => (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => {
-                          setBrokerFilter(opt.id);
-                          setAccountFilter('ALL');
-                        }}
-                        className={`h-7 px-2.5 rounded-lg text-[11.5px] font-semibold transition-colors cursor-pointer ${
-                          effectiveBrokerScope === opt.id
-                            ? 'bg-slate-900 dark:bg-emerald-600 text-white'
-                            : 'bg-white dark:bg-[#131a26] border border-slate-200 dark:border-[#243043] text-slate-600 dark:text-slate-300'
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
-                  </div>
-                )}
-
-                {accountFilterOptions.length > 1 && (
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">Account:</span>
-                    <select
-                      value={accountFilter}
-                      onChange={e => setAccountFilter(e.target.value)}
-                      className="h-7 px-2.5 rounded-lg bg-white dark:bg-[#131a26] border border-slate-200 dark:border-[#243043] text-[11.5px] font-semibold text-slate-800 dark:text-slate-100 focus:outline-none focus:border-emerald-500 cursor-pointer"
-                    >
-                      <option value="ALL">All Accounts ({accountFilterOptions.length})</option>
-                      {accountFilterOptions.map(opt => (
-                        <option key={opt.id} value={opt.id}>
-                          {opt.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                )}
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50/90 dark:bg-[#0c1118] border border-slate-200/80 dark:border-[#1f2937] px-3 py-2">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 pr-1">Broker:</span>
+                {ALL_BROKERS.map(b => (
+                  <button
+                    key={b}
+                    type="button"
+                    onClick={() => {
+                      onChangeActiveBroker(b);
+                      setAccountFilter('ALL');
+                    }}
+                    className={`h-7 px-2.5 rounded-lg text-[11.5px] font-semibold transition-colors cursor-pointer ${
+                      effectiveBrokerScope === b
+                        ? 'bg-slate-900 dark:bg-emerald-600 text-white'
+                        : 'bg-white dark:bg-[#131a26] border border-slate-200 dark:border-[#243043] text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    {getBrokerDisplayLabel(b)} ({allOrderRows.filter(r => r.brokerType === b).length})
+                  </button>
+                ))}
               </div>
-            )}
+
+              {accountFilterOptions.length > 1 && (
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">Account:</span>
+                  <select
+                    value={accountFilter}
+                    onChange={e => setAccountFilter(e.target.value)}
+                    className="h-7 px-2.5 rounded-lg bg-white dark:bg-[#131a26] border border-slate-200 dark:border-[#243043] text-[11.5px] font-semibold text-slate-800 dark:text-slate-100 focus:outline-none focus:border-emerald-500 cursor-pointer"
+                  >
+                    <option value="ALL">All Accounts ({accountFilterOptions.length})</option>
+                    {accountFilterOptions.map(opt => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+            </div>
 
             {groupedOrders.length > 0 ? (
               <div className="space-y-3">

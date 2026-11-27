@@ -1150,13 +1150,14 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
                             type="button"
                             disabled={isBusy}
                             onClick={() => handleToggleExnessAutoMirror(acct)}
+                            title="Same-Broker Copy Mirror: copies orders from your primary Exness account to this secondary Exness account. Independent Exness scripts execute directly from the Exness Watchlist & Chart."
                             className={`h-8 px-3 rounded-lg text-[11.5px] font-semibold border transition-colors cursor-pointer disabled:opacity-50 ${
                               mirrorOn
                                 ? 'bg-emerald-50 dark:bg-emerald-950/35 border-emerald-200 dark:border-emerald-500/40 text-emerald-700 dark:text-emerald-300'
                                 : 'bg-slate-50 dark:bg-[#131a26] border-slate-200 dark:border-[#243043] text-slate-600 dark:text-slate-300'
                             }`}
                           >
-                            Auto-Mirror: {mirrorOn ? 'ON' : 'OFF'}
+                            Same-Broker Mirror: {mirrorOn ? 'ON' : 'OFF'}
                           </button>
 
                           <button
@@ -1374,14 +1375,17 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
                     />
                   </div>
 
-                  <label className="flex items-center gap-2.5 pt-4 sm:pt-5 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer select-none">
+                  <label
+                    className="flex items-center gap-2.5 pt-4 sm:pt-5 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer select-none"
+                    title="Copies orders only from your primary Exness account to additional Exness accounts."
+                  >
                     <input
                       type="checkbox"
                       checked={exnessAutoMirror}
                       onChange={e => setExnessAutoMirror(e.target.checked)}
                       className="w-4 h-4 rounded accent-emerald-600 cursor-pointer"
                     />
-                    <span>Enable Live Auto-Mirror Execution</span>
+                    <span>Mirror Primary Exness Orders (Same-Broker Copy)</span>
                   </label>
                 </div>
 
@@ -1584,13 +1588,14 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
                             type="button"
                             disabled={isBusy}
                             onClick={() => handleToggleDhanAutoMirror(acct)}
+                            title="Same-Broker Copy Mirror: copies orders from your primary Dhan account to this secondary Dhan account. Independent Dhan scripts execute directly from the Dhan Watchlist & Chart."
                             className={`h-8 px-3 rounded-lg text-[11.5px] font-semibold border transition-colors cursor-pointer disabled:opacity-50 ${
                               mirrorOn
                                 ? 'bg-emerald-50 dark:bg-emerald-950/35 border-emerald-200 dark:border-emerald-500/40 text-emerald-700 dark:text-emerald-300'
                                 : 'bg-slate-50 dark:bg-[#131a26] border-slate-200 dark:border-[#243043] text-slate-600 dark:text-slate-300'
                             }`}
                           >
-                            Auto-Mirror: {mirrorOn ? 'ON' : 'OFF'}
+                            Same-Broker Mirror: {mirrorOn ? 'ON' : 'OFF'}
                           </button>
 
                           <button
@@ -1945,14 +1950,17 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
                     />
                   </div>
 
-                  <label className="flex items-center gap-2.5 pt-2 sm:pt-5 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer select-none">
+                  <label
+                    className="flex items-center gap-2.5 pt-2 sm:pt-5 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer select-none"
+                    title="Copies orders only from your primary Dhan account to additional Dhan accounts."
+                  >
                     <input
                       type="checkbox"
                       checked={dhanAutoMirror}
                       onChange={e => setDhanAutoMirror(e.target.checked)}
                       className="w-4 h-4 rounded accent-emerald-600 cursor-pointer"
                     />
-                    <span>Enable Live Auto-Mirror</span>
+                    <span>Mirror Primary Dhan Orders (Same-Broker Copy)</span>
                   </label>
                 </div>
 

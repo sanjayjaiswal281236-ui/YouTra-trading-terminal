@@ -20,11 +20,13 @@ import {
   SymbolMarket,
   LogEntry,
   SymbolEpic,
+  SupportedBrokerType,
   SymbolStrategyConfig,
   ExternalManualPosition,
   ProtectionSettings,
   ProtectionStatusSnapshot,
 } from './types/trading';
+import { getSymbolBroker, resolvePortfolioBroker } from './utils/brokerScope';
 import { PublicAppUser, SubscriptionSettings } from './types/users';
 import { AlertOctagon } from 'lucide-react';
 import { NativeAppInstallerModal } from './components/NativeAppInstallerModal';
@@ -95,6 +97,21 @@ function TerminalWorkspace({
     return 'trade';
   });
 
+  const [activeBroker, setActiveBrokerState] = useState<SupportedBrokerType>(() => {
+    try {
+      const saved = window.localStorage.getItem('youtra_active_broker');
+      if (saved === 'CAPITAL_COM' || saved === 'EXNESS' || saved === 'DHAN') {
+        return saved;
+      }
+    } catch {
+      // Ignore storage access errors
+    }
+    return 'CAPITAL_COM';
+  });
+  const activeBrokerRef = useRef<SupportedBrokerType>(activeBroker);
+  activeBrokerRef.current = activeBroker;
+  const userPickedBrokerRef = useRef<boolean>(false);
+
   const [selectedEpic, setSelectedEpicState] = useState<SymbolEpic>(() => {
     try {
       const saved = window.localStorage.getItem('youtra_device_selected_epic');
@@ -112,6 +129,16 @@ function TerminalWorkspace({
   const [showProtectionModal, setShowProtectionModal] = useState<boolean>(false);
   const initialSyncDone = useRef<boolean>(false);
 
+  const persistActiveBroker = (next: SupportedBrokerType) => {
+    activeBrokerRef.current = next;
+    setActiveBrokerState(next);
+    try {
+      window.localStorage.setItem('youtra_active_broker', next);
+    } catch {
+      // Ignore storage errors
+    }
+  };
+
   const fetchBotStatus = async () => {
     try {
       const res = await apiFetch('/api/bot/status', {
@@ -126,23 +153,59 @@ function TerminalWorkspace({
         setWorkerLeaseIsLeader(Boolean(data.workerLease?.isLeader));
         setWorkerLeaseDenialReason(data.workerLease?.lastDeniedReason ?? null);
         if (data.authStatus) setAuthStatus(data.authStatus);
-        setPortfolios(data.portfolios || []);
-        setSymbols(data.symbols || {});
+        const nextPortfolios: PortfolioAccount[] = data.portfolios || [];
+        const nextSymbols: Record<string, SymbolMarket> = data.symbols || {};
+        setPortfolios(nextPortfolios);
+        setSymbols(nextSymbols);
         setPositions(data.positions || []);
         setManualExternalPositions(data.manualExternalPositions || []);
         setLogs(data.logs || []);
         if (data.protectionSettings) setProtectionSettings(data.protectionSettings);
         if (data.protectionStatus) setProtectionStatus(data.protectionStatus);
+
+        let effectiveBroker = activeBrokerRef.current;
         if (!initialSyncDone.current) {
           initialSyncDone.current = true;
+          if (!userPickedBrokerRef.current && nextPortfolios.length > 0) {
+            const connectedBrokers = new Set(
+              nextPortfolios
+                .filter(p => p.connected && !p.manuallyDisconnected)
+                .map(p => resolvePortfolioBroker(p.brokerType))
+            );
+            if (connectedBrokers.size > 0 && !connectedBrokers.has(effectiveBroker)) {
+              const autoPick: SupportedBrokerType = connectedBrokers.has('CAPITAL_COM')
+                ? 'CAPITAL_COM'
+                : connectedBrokers.has('EXNESS')
+                ? 'EXNESS'
+                : 'DHAN';
+              effectiveBroker = autoPick;
+              persistActiveBroker(autoPick);
+            }
+          }
         }
-        if (data.symbols && Object.keys(data.symbols).length > 0) {
+
+        if (Object.keys(nextSymbols).length > 0) {
+          const brokerEpics = Object.values(nextSymbols)
+            .filter(s => getSymbolBroker(s) === effectiveBroker)
+            .map(s => s.epic);
           setSelectedEpicState(prev => {
-            if (data.symbols[prev]) return prev;
+            if (nextSymbols[prev] && getSymbolBroker(nextSymbols[prev]) === effectiveBroker) {
+              return prev;
+            }
+            if (brokerEpics.length > 0) {
+              const fallback = brokerEpics[0];
+              try {
+                window.localStorage.setItem('youtra_device_selected_epic', fallback);
+              } catch {
+                // Ignore
+              }
+              return fallback;
+            }
+            if (nextSymbols[prev]) return prev;
             const fallback =
-              data.selectedEpic && data.symbols[data.selectedEpic]
+              data.selectedEpic && nextSymbols[data.selectedEpic]
                 ? (data.selectedEpic as SymbolEpic)
-                : (Object.keys(data.symbols)[0] as SymbolEpic);
+                : (Object.keys(nextSymbols)[0] as SymbolEpic);
             try {
               window.localStorage.setItem('youtra_device_selected_epic', fallback);
             } catch {
@@ -173,8 +236,33 @@ function TerminalWorkspace({
     }
   };
 
+  const handleChangeActiveBroker = (nextBroker: SupportedBrokerType) => {
+    userPickedBrokerRef.current = true;
+    persistActiveBroker(nextBroker);
+    const currentSym = symbols[selectedEpic];
+    if (!currentSym || getSymbolBroker(currentSym) !== nextBroker) {
+      const firstMatch = Object.values(symbols).find(s => getSymbolBroker(s) === nextBroker);
+      if (firstMatch) {
+        setSelectedEpicState(firstMatch.epic);
+        try {
+          window.localStorage.setItem('youtra_device_selected_epic', firstMatch.epic);
+        } catch {
+          // Ignore
+        }
+      }
+    }
+  };
+
   const handleSelectEpic = (epic: SymbolEpic) => {
     setSelectedEpicState(epic);
+    const sym = symbols[epic];
+    if (sym) {
+      const symBroker = getSymbolBroker(sym);
+      if (symBroker !== activeBrokerRef.current) {
+        userPickedBrokerRef.current = true;
+        persistActiveBroker(symBroker);
+      }
+    }
     try {
       window.localStorage.setItem('youtra_device_selected_epic', epic);
     } catch {
@@ -491,13 +579,24 @@ function TerminalWorkspace({
       <YouTraProHeader
         portfolios={portfolios}
         symbols={Object.values(symbols)}
+        activeBroker={activeBroker}
+        onChangeActiveBroker={handleChangeActiveBroker}
         searchQuery={searchQuery}
         onSearchChange={setSearchQuery}
         onLogoClick={() => setActiveTab('trade')}
         activeTab={activeTab}
-        onInstrumentAdded={async (epic, openInChart) => {
+        onInstrumentAdded={async (epic, openInChart, addedBroker) => {
+          if (addedBroker) {
+            userPickedBrokerRef.current = true;
+            persistActiveBroker(addedBroker);
+          }
           await fetchBotStatus();
-          handleSelectEpic(epic);
+          setSelectedEpicState(epic);
+          try {
+            window.localStorage.setItem('youtra_device_selected_epic', epic);
+          } catch {
+            // Ignore
+          }
           if (openInChart) {
             setActiveTab('chart');
           } else {
@@ -511,7 +610,7 @@ function TerminalWorkspace({
         onOpenWatchlistForEpic={epic => {
           handleSelectEpic(epic);
           setActiveTab('trade');
-          setSearchQuery(epic);
+          setSearchQuery('');
         }}
         onOpenBrokerTab={() => setActiveTab('broker')}
         protectionSettings={protectionSettings}
@@ -531,6 +630,8 @@ function TerminalWorkspace({
         {activeTab === 'trade' && (
           <TradeHub
             currentUser={currentUser}
+            activeBroker={activeBroker}
+            onChangeActiveBroker={handleChangeActiveBroker}
             symbols={symbols}
             portfolios={portfolios}
             positions={positions}
@@ -552,6 +653,8 @@ function TerminalWorkspace({
 
         {activeTab === 'chart' && (
           <RenkoMonitor
+            activeBroker={activeBroker}
+            onChangeActiveBroker={handleChangeActiveBroker}
             symbols={symbols}
             portfolios={portfolios}
             positions={positions}

@@ -6,11 +6,22 @@ import {
   Position,
   LogEntry,
   SymbolEpic,
+  SupportedBrokerType,
   SymbolStrategyConfig,
   ProtectionSettings,
 } from '../types/trading';
 import { usePriceFlashes, useConfirmedBrickTracker } from '../hooks/usePriceFlash';
 import { apiFetch } from '../utils/nativeBridge';
+import {
+  ALL_BROKERS,
+  getBrokerCurrencySymbol,
+  getBrokerDisplayLabel,
+  getBrokerLiveLabel,
+  getBrokerShortLabel,
+  getCleanTicker,
+  getSymbolBroker,
+  resolvePortfolioBroker,
+} from '../utils/brokerScope';
 import {
   Shield,
   Zap,
@@ -59,6 +70,8 @@ import {
 } from './chart/types';
 
 interface RenkoMonitorProps {
+  activeBroker: SupportedBrokerType;
+  onChangeActiveBroker: (broker: SupportedBrokerType) => void;
   symbols: Record<string, SymbolMarket>;
   portfolios?: PortfolioAccount[];
   positions: Position[];
@@ -131,6 +144,7 @@ const INSTRUMENT_LABELS: Record<
 };
 
 function displayChartShortName(sym: SymbolMarket): { primary: string; secondary: string } {
+  const cleanTicker = getCleanTicker(sym);
   const map: Record<string, { primary: string; secondary: string }> = {
     XAUUSD: { primary: 'GOLD', secondary: 'XAUUSD' },
     US100: { primary: 'US100', secondary: 'NASDAQ 100' },
@@ -138,16 +152,35 @@ function displayChartShortName(sym: SymbolMarket): { primary: string; secondary:
     BTCUSD: { primary: 'BTCUSD', secondary: 'BTC/USD' },
     ETHUSD: { primary: 'ETHUSD', secondary: 'ETH/USD' },
   };
-  return map[sym.epic] || { primary: sym.epic, secondary: sym.name || sym.epic };
+  if (getSymbolBroker(sym) === 'CAPITAL_COM' && map[sym.epic]) {
+    return map[sym.epic];
+  }
+  return { primary: cleanTicker, secondary: sym.name || cleanTicker };
 }
 
 export const RenkoMonitor: React.FC<RenkoMonitorProps> = props => {
-  const { symbols, selectedEpic } = props;
+  const {
+    activeBroker,
+    onChangeActiveBroker,
+    symbols,
+    portfolios = [],
+    positions,
+    selectedEpic,
+    onSelectEpic,
+    onRefresh,
+  } = props;
   const priceFlashes = usePriceFlashes(symbols);
   const confirmedBrickTracker = useConfirmedBrickTracker(symbols);
-  const activeSymbol = symbols[selectedEpic] || symbols['XAUUSD'] || Object.values(symbols)[0];
+  const [emptyAddModalOpen, setEmptyAddModalOpen] = useState(false);
 
-  if (!activeSymbol) {
+  const brokerSymbols = Object.values(symbols).filter(s => getSymbolBroker(s) === activeBroker);
+  const selectedMatchesBroker =
+    symbols[selectedEpic] && getSymbolBroker(symbols[selectedEpic]) === activeBroker
+      ? symbols[selectedEpic]
+      : undefined;
+  const activeSymbol = selectedMatchesBroker || brokerSymbols[0];
+
+  if (Object.keys(symbols).length === 0) {
     return (
       <div className="p-8 text-center text-gray-500 dark:text-slate-400 font-sans text-sm">
         Connecting to 24x7 live market feeds...
@@ -155,9 +188,89 @@ export const RenkoMonitor: React.FC<RenkoMonitorProps> = props => {
     );
   }
 
+  if (!activeSymbol) {
+    const brokerName = getBrokerDisplayLabel(activeBroker);
+    return (
+      <div className="flex-1 min-h-0 w-full flex flex-col">
+        <div className="bg-white dark:bg-[#0b0d11] border border-gray-200 dark:border-[#1f242d] rounded-lg shadow-sm flex-1 min-h-0 flex flex-col overflow-hidden">
+          <div className="bg-gray-50 dark:bg-[#050608] border-b border-gray-200 dark:border-[#1f242d] px-3 py-2 flex items-center justify-between gap-2 flex-wrap">
+            <div className="inline-flex p-0.5 rounded-md bg-gray-200/80 dark:bg-[#111622] border border-gray-300/80 dark:border-[#1f2937]">
+              {ALL_BROKERS.map(b => (
+                <button
+                  key={b}
+                  type="button"
+                  onClick={() => onChangeActiveBroker(b)}
+                  className={`h-6 px-2.5 rounded text-[11px] font-bold transition cursor-pointer ${
+                    activeBroker === b
+                      ? 'bg-white dark:bg-[#1e293b] text-gray-900 dark:text-white shadow-2xs'
+                      : 'text-gray-500 dark:text-slate-400 hover:text-gray-900 dark:hover:text-white'
+                  }`}
+                >
+                  {getBrokerShortLabel(b)}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={() => setEmptyAddModalOpen(true)}
+              className="h-7 px-3 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Add {brokerName} Script</span>
+            </button>
+          </div>
+          <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-3">
+            <div className="text-sm font-extrabold text-gray-900 dark:text-white">
+              No {brokerName} scripts in Chart yet
+            </div>
+            <p className="text-xs text-gray-500 dark:text-slate-400 max-w-md leading-relaxed">
+              {activeBroker === 'DHAN'
+                ? 'Add NSE, BSE, or MCX scripts (e.g. RELIANCE, TCS, HDFCBANK, NIFTY) to launch live Renko & Supertrend charts with verified Dhan INR lot sizing.'
+                : activeBroker === 'EXNESS'
+                ? 'Add Exness instruments (e.g. XAUUSD, BTCUSD, EURUSD, US30) to launch live Renko & Supertrend charts with verified Exness lot rules.'
+                : 'Add Capital.com instruments to view live Renko & Supertrend charts.'}
+            </p>
+            <button
+              type="button"
+              onClick={() => setEmptyAddModalOpen(true)}
+              className="h-9 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Search &amp; Add {brokerName} Script</span>
+            </button>
+          </div>
+        </div>
+
+        <AddInstrumentModal
+          open={emptyAddModalOpen}
+          onClose={() => setEmptyAddModalOpen(false)}
+          activeBroker={activeBroker}
+          onChangeActiveBroker={onChangeActiveBroker}
+          symbols={symbols}
+          positions={positions}
+          portfolios={portfolios}
+          onSelectEpic={onSelectEpic}
+          onInstrumentAdded={(newEpic, addedBroker) => {
+            if (addedBroker) onChangeActiveBroker(addedBroker);
+            onRefresh();
+            onSelectEpic(newEpic);
+            setEmptyAddModalOpen(false);
+          }}
+          onInstrumentRemoved={(removedEpic, nextSelected) => {
+            onRefresh();
+            if (selectedEpic === removedEpic && nextSelected) {
+              onSelectEpic(nextSelected);
+            }
+          }}
+        />
+      </div>
+    );
+  }
+
   return (
     <RenkoMonitorWorkspace
       {...props}
+      selectedEpic={activeSymbol.epic}
       activeSymbol={activeSymbol}
       priceFlashes={priceFlashes}
       confirmedBrickTracker={confirmedBrickTracker}
@@ -172,6 +285,8 @@ interface RenkoMonitorWorkspaceProps extends RenkoMonitorProps {
 }
 
 const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
+  activeBroker,
+  onChangeActiveBroker,
   symbols,
   portfolios = [],
   positions,
@@ -203,9 +318,10 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
   const executeModeSwitch = async (targetAuto: boolean) => {
     if (switchingMode) return;
     setSwitchingMode(true);
+    const symBroker = getSymbolBroker(activeSymbol);
     try {
       if (onSwitchExecutionMode) {
-        await onSwitchExecutionMode(activeSymbol.epic, targetAuto);
+        await onSwitchExecutionMode(activeSymbol.epic, targetAuto, symBroker);
       } else {
         await onUpdateSymbolConfig(activeSymbol.epic, { autoMode: targetAuto });
       }
@@ -322,23 +438,12 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
     value: string;
   } | null>(null);
 
-  // Dynamic connected broker label for all user-facing chart messages
-  const hasExnConnected = portfolios.some(p => p.brokerType === 'EXNESS' && p.connected);
-  const hasDhanConnected = portfolios.some(p => p.brokerType === 'DHAN' && p.connected);
-  const hasCapConnected = portfolios.some(
-    p => p.brokerType !== 'EXNESS' && p.brokerType !== 'DHAN' && p.connected
-  );
-  const connectedCount = (hasCapConnected ? 1 : 0) + (hasExnConnected ? 1 : 0) + (hasDhanConnected ? 1 : 0);
-  const activeBrokerLabel =
-    connectedCount > 1
-      ? 'Broker LIVE'
-      : hasDhanConnected
-      ? 'Dhan LIVE'
-      : hasExnConnected
-      ? 'Exness LIVE'
-      : hasCapConnected
-      ? 'Capital.com LIVE'
-      : 'Broker';
+  // Dynamic owning broker label & currency strictly scoped to activeBroker (Option A)
+  const activeBrokerLabel = getBrokerLiveLabel(activeBroker);
+  const activeBrokerCurrencySym = getBrokerCurrencySymbol(activeBroker);
+  const activeBrokerPortfolio =
+    portfolios.find(p => resolvePortfolioBroker(p.brokerType) === activeBroker && p.connected && !p.manuallyDisconnected) ||
+    portfolios.find(p => resolvePortfolioBroker(p.brokerType) === activeBroker);
 
   // Per-instrument Zoom, Horizontal Pan, Vertical Price Pan & Follow Latest state (ON by default for all charts)
   const DEFAULT_VISIBLE_BRICKS = 50;
@@ -455,9 +560,12 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
     if (sym.config?.lot1Size && sym.config.lot1Size > 0) {
       return sym.config.lot1Size;
     }
-    const avail = portfolios[0]?.availableMargin ?? 0;
+    const avail = activeBrokerPortfolio?.availableMargin ?? portfolios[0]?.availableMargin ?? 0;
     const maxCapUsd =
-      sym.diagnostics?.maxMarginAllocationUsd ?? portfolios[0]?.maxMarginAllocationUsd ?? 100;
+      sym.diagnostics?.maxMarginAllocationUsd ??
+      activeBrokerPortfolio?.maxMarginAllocationUsd ??
+      portfolios[0]?.maxMarginAllocationUsd ??
+      100;
     const specs = sym.brokerSpecs;
     const minLot = specs?.minDealSize || sym.minDealSize || 0.01;
     const step = specs?.minSizeIncrement || sym.dealSizeIncrement || minLot;
@@ -565,25 +673,21 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
   const [showAddInstrumentModal, setShowAddInstrumentModal] = useState<boolean>(false);
   const chartCanvasRef = useRef<HTMLDivElement | null>(null);
 
+  // Strict Option A: Chart symbol tabs belong exclusively to activeBroker
   const orderedEpics: SymbolEpic[] = useMemo(() => {
     const coreSet = new Set<string>(CORE_EPICS);
-    const corePresent = (CORE_EPICS as readonly string[]).filter(ep => Boolean(symbols[ep]));
-    const customPresent = Object.keys(symbols)
-      .filter(ep => !coreSet.has(ep))
-      .sort((a, b) => a.localeCompare(b));
-    const all = [...corePresent, ...customPresent];
-    if (hasDhanConnected && !hasCapConnected && !hasExnConnected) {
-      const dhanOnly = all.filter(ep => {
-        const s = symbols[ep];
-        return s && (s.dataSource === 'DHAN' || Boolean(s.dhanSecurityId));
-      });
-      if (dhanOnly.length > 0) return dhanOnly;
+    const brokerKeys = Object.keys(symbols).filter(ep => getSymbolBroker(symbols[ep]) === activeBroker);
+    if (activeBroker === 'CAPITAL_COM') {
+      const corePresent = (CORE_EPICS as readonly string[]).filter(ep => brokerKeys.includes(ep));
+      const customPresent = brokerKeys
+        .filter(ep => !coreSet.has(ep))
+        .sort((a, b) => getCleanTicker(symbols[a], a).localeCompare(getCleanTicker(symbols[b], b)));
+      return [...corePresent, ...customPresent];
     }
-    if (hasExnConnected && !hasCapConnected && !hasDhanConnected) {
-      return all.filter(ep => ep !== 'US100' || positions.some(p => p.epic === 'US100' && p.brokerType === 'EXNESS'));
-    }
-    return all;
-  }, [symbols, hasExnConnected, hasCapConnected, hasDhanConnected, positions]);
+    return brokerKeys.sort((a, b) =>
+      getCleanTicker(symbols[a], a).localeCompare(getCleanTicker(symbols[b], b))
+    );
+  }, [symbols, activeBroker]);
   const currentIndex = Math.max(0, orderedEpics.indexOf(selectedEpic));
 
   // Persist chart drawings per instrument cleanly in localStorage
@@ -3080,14 +3184,33 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
       >
         {/* CHART TOOLBAR: Instrument Selector · Data-Source · CMP · Renko Direction · Brick Size · ATR Config · Wave/Signal Status · Chart & Panel Controls */}
         <div className="relative bg-gray-50 dark:bg-[#050608] border-b border-gray-200 dark:border-[#1f242d] px-2 py-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 shrink-0">
-          {/* Left: 5 Instrument Tabs */}
+          {/* Left: Per-Broker Switcher + Isolated Broker Instrument Tabs */}
           <div className="flex items-center gap-1 overflow-x-auto no-scrollbar max-w-full">
+            <div className="inline-flex p-0.5 rounded-md bg-gray-200/80 dark:bg-[#111622] border border-gray-300/80 dark:border-[#1f2937] shrink-0 mr-0.5">
+              {ALL_BROKERS.map(b => (
+                <button
+                  key={b}
+                  type="button"
+                  onClick={() => onChangeActiveBroker(b)}
+                  title={`Switch Chart workspace to ${getBrokerDisplayLabel(b)}`}
+                  className={`h-6 px-2 rounded text-[10.5px] font-bold transition cursor-pointer whitespace-nowrap ${
+                    activeBroker === b
+                      ? 'bg-white dark:bg-[#1e293b] text-gray-900 dark:text-white shadow-2xs'
+                      : 'text-gray-500 dark:text-slate-400 hover:text-gray-900 dark:hover:text-white'
+                  }`}
+                >
+                  {getBrokerShortLabel(b)}
+                </button>
+              ))}
+            </div>
             {orderedEpics.map(epic => {
               const s = symbols[epic];
               if (!s) return null;
               const isSelected = selectedEpic === epic;
               const isGreen = s.trend === 1;
-              const hasSymDeal = positions.some(p => p.epic === epic);
+              const hasSymDeal = positions.some(
+                p => p.epic === epic && resolvePortfolioBroker(p.brokerType) === activeBroker
+              );
               return (
                 <button
                   key={epic}
@@ -3099,7 +3222,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                       : 'bg-white dark:bg-[#0b0d11] text-gray-600 dark:text-slate-400 border-gray-200 dark:border-[#1f242d] hover:text-gray-900 dark:hover:text-slate-200 hover:border-gray-300 dark:hover:border-slate-700'
                   }`}
                 >
-                  <span className="font-bold tracking-tight">{epic}</span>
+                  <span className="font-bold tracking-tight">{getCleanTicker(s)}</span>
                   <span className={`text-[10px] font-extrabold ${isGreen ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
                     {isGreen ? `▲${s.greenRun}G` : `▼${s.redRun}R`}
                   </span>
@@ -3110,7 +3233,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
             <button
               type="button"
               onClick={() => setShowAddInstrumentModal(true)}
-              title={`Search and add ${activeBrokerLabel} instruments (e.g. XAUUSD, BTCUSD, EURUSD)`}
+              title={`Search and add ${activeBrokerLabel} instruments`}
               className="h-7 px-2 rounded-md font-sans text-[11px] font-bold transition flex items-center gap-1 shrink-0 border border-dashed border-gray-300 dark:border-slate-700 bg-white dark:bg-[#0b0d11] text-emerald-700 dark:text-emerald-400 hover:text-emerald-800 dark:hover:text-emerald-300 hover:border-emerald-500 hover:bg-emerald-50 dark:hover:bg-emerald-500/10 whitespace-nowrap"
             >
               <Plus className="w-3 h-3" />
@@ -3132,7 +3255,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                     type="button"
                     disabled={submittingManualOrder || emergencyStop}
                     onClick={() => void submitChartLimitOrderDirect('SELL', undefined, 'MARKET', quickQty)}
-                    title={`Instant SELL MARKET ${quickQty} Lots @ $${fmtPrice(activeSymbol.bid || activeSymbol.cmp, activeSymbol.tick)} on ${activeBrokerLabel}`}
+                    title={`Instant SELL MARKET ${quickQty} Lots @ ${activeBrokerCurrencySym}${fmtPrice(activeSymbol.bid || activeSymbol.cmp, activeSymbol.tick)} on ${activeBrokerLabel}`}
                     className="h-7 px-2 rounded-md font-sans text-[10.5px] font-extrabold flex items-center gap-1 bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white shadow-xs transition whitespace-nowrap shrink-0 cursor-pointer tabular-nums"
                   >
                     <span>SELL MKT</span>
@@ -3144,7 +3267,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                     type="button"
                     disabled={submittingManualOrder || emergencyStop}
                     onClick={() => void submitChartLimitOrderDirect('BUY', undefined, 'MARKET', quickQty)}
-                    title={`Instant BUY MARKET ${quickQty} Lots @ $${fmtPrice(activeSymbol.ask || activeSymbol.cmp, activeSymbol.tick)} on ${activeBrokerLabel}`}
+                    title={`Instant BUY MARKET ${quickQty} Lots @ ${activeBrokerCurrencySym}${fmtPrice(activeSymbol.ask || activeSymbol.cmp, activeSymbol.tick)} on ${activeBrokerLabel}`}
                     className="h-7 px-2 rounded-md font-sans text-[10.5px] font-extrabold flex items-center gap-1 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white shadow-xs transition whitespace-nowrap shrink-0 cursor-pointer tabular-nums"
                   >
                     <span>BUY MKT</span>
@@ -5600,18 +5723,21 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
       <AddInstrumentModal
         open={showAddInstrumentModal}
         onClose={() => setShowAddInstrumentModal(false)}
+        activeBroker={activeBroker}
+        onChangeActiveBroker={onChangeActiveBroker}
         symbols={symbols}
         positions={positions}
         portfolios={portfolios}
         onSelectEpic={onSelectEpic}
-        onInstrumentAdded={newEpic => {
+        onInstrumentAdded={(newEpic, addedBroker) => {
+          if (addedBroker) onChangeActiveBroker(addedBroker);
           onRefresh();
           onSelectEpic(newEpic);
         }}
         onInstrumentRemoved={(removedEpic, nextSelected) => {
           onRefresh();
           if (selectedEpic === removedEpic) {
-            onSelectEpic(nextSelected || 'XAUUSD');
+            onSelectEpic(nextSelected || orderedEpics.find(e => e !== removedEpic) || 'XAUUSD');
           }
         }}
       />

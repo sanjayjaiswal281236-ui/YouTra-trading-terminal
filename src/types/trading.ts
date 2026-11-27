@@ -275,9 +275,12 @@ export interface ExecutionDiagnostics {
   supertrendGatePassed?: boolean;
 }
 
+export type SupportedBrokerType = 'CAPITAL_COM' | 'EXNESS' | 'DHAN';
+
 export interface SymbolMarket {
   epic: SymbolEpic;
   brokerEpic?: string;
+  ownerBroker?: SupportedBrokerType;
   isCustom?: boolean;
   shortTag: string;
   name: string;

@@ -244,6 +244,7 @@ export interface DurableIntentLinkRecord {
 export interface CustomInstrumentMetadata {
   epic: string;
   brokerEpic: string;
+  ownerBroker?: 'CAPITAL_COM' | 'EXNESS' | 'DHAN';
   name: string;
   shortTag: string;
   category: 'Commodities' | 'Indices' | 'Crypto' | 'Forex' | 'Shares' | 'Other';
