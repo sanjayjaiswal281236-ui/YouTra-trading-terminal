@@ -21,6 +21,7 @@ import { apiFetch, setUserAuthToken } from '../utils/nativeBridge';
 import { formatDubaiDateTime } from '../utils/dubaiTime';
 import { isGoogleLoginAvailable, signInWithGooglePopup } from '../firebase';
 import { NativeAppInstallerModal } from './NativeAppInstallerModal';
+import { SubscriptionPaymentGateway } from './SubscriptionPaymentGateway';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -241,8 +242,8 @@ export const UserAuthScreen: React.FC<UserAuthScreenProps> = ({
   if (mode === 'locked' && lockedUser) {
     const isDeactivated = lockedUser.lockReason === 'DEACTIVATED';
     return (
-      <div className="min-h-terminal-viewport flex flex-col bg-slate-50 dark:bg-[#070a0f] text-slate-900 dark:text-white px-4 py-6">
-        <div className="max-w-md w-full mx-auto flex items-center justify-between mb-6">
+      <div className="min-h-terminal-viewport flex flex-col bg-white dark:bg-[#070a0f] text-slate-900 dark:text-white px-3.5 sm:px-5 py-6">
+        <div className="max-w-5xl w-full mx-auto flex items-center justify-between mb-5">
           <div className="flex items-center gap-2.5">
             <img
               src="/pwa-192x192.png?v=3"
@@ -251,17 +252,17 @@ export const UserAuthScreen: React.FC<UserAuthScreenProps> = ({
               className="w-9 h-9 rounded-xl border border-slate-200 dark:border-slate-800 object-cover"
             />
             <div>
-              <div className="text-[16px] font-bold leading-none">YouTra Pro</div>
+              <div className="text-[15px] font-bold leading-none">YouTra Pro</div>
               <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Multi Portfolio Bot</div>
             </div>
           </div>
-          <div className="inline-flex items-center p-0.5 rounded-full border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0e131b]">
+          <div className="inline-flex items-center p-0.5 rounded-full border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0e131b]">
             <button
               type="button"
               onClick={() => setTheme('light')}
               aria-label="Light mode"
               className={`w-7 h-7 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
-                isLight ? 'bg-amber-50 text-amber-500 shadow-2xs' : 'text-slate-400 hover:text-slate-200'
+                isLight ? 'bg-white text-amber-500 shadow-2xs' : 'text-slate-400 hover:text-slate-200'
               }`}
             >
               <Sun className="w-3.5 h-3.5" />
@@ -279,68 +280,72 @@ export const UserAuthScreen: React.FC<UserAuthScreenProps> = ({
           </div>
         </div>
 
-        <div className="max-w-md w-full mx-auto rounded-2xl bg-white dark:bg-[#0e131b] border border-slate-200 dark:border-[#1f2937] p-6 shadow-xs space-y-5 my-auto">
-          <div className="flex items-center gap-3">
-            <div className="w-12 h-12 rounded-2xl bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/30 flex items-center justify-center shrink-0">
-              <Clock className="w-6 h-6 text-rose-600 dark:text-rose-400" />
-            </div>
-            <div>
-              <h1 className="text-lg font-bold tracking-tight">
-                {isDeactivated ? 'Account Deactivated' : 'Access Timer Expired'}
-              </h1>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                {lockedUser.fullName} · {lockedUser.email}
-              </p>
-            </div>
-          </div>
-
-          <div className="rounded-xl bg-slate-50 dark:bg-[#090d14] border border-slate-200 dark:border-[#1f2937] p-4 text-center space-y-1">
-            <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Remaining Access Time</div>
-            <div className="text-2xl font-bold tabular-nums tracking-tight text-rose-600 dark:text-rose-400">
-              00d 00h 00m 00s
-            </div>
-            {lockedUser.expiresAt && !isDeactivated && (
-              <div className="text-[11.5px] text-slate-500 dark:text-slate-400">
-                Expired on {formatDubaiDateTime(lockedUser.expiresAt)}
+        <div className="max-w-5xl w-full mx-auto space-y-4 my-auto">
+          <div className="rounded-2xl bg-white dark:bg-[#0e131b] border border-slate-200/90 dark:border-[#1f2937] p-5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="w-11 h-11 rounded-2xl bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/30 flex items-center justify-center shrink-0">
+                  <Clock className="w-5 h-5 text-rose-600 dark:text-rose-400" />
+                </div>
+                <div>
+                  <h1 className="text-[20px] font-bold tracking-tight text-slate-900 dark:text-white leading-tight">
+                    {isDeactivated ? 'Account Deactivated' : 'Access Timer Expired'}
+                  </h1>
+                  <p className="text-[12.5px] text-slate-500 dark:text-slate-400 mt-0.5">
+                    {lockedUser.fullName} · {lockedUser.email}
+                  </p>
+                </div>
               </div>
-            )}
-          </div>
 
-          <div className="space-y-2.5 text-[13px] leading-relaxed text-slate-600 dark:text-slate-300">
-            <p>
-              {isDeactivated
-                ? 'Your YouTra Pro account has been deactivated by the administrator.'
-                : `Your ${settings.trialDays}-day free trial or ${settings.subscriptionDays}-day subscription period has ended.`}
-            </p>
-            <div className="rounded-xl bg-emerald-50/70 dark:bg-emerald-950/25 border border-emerald-200 dark:border-emerald-500/30 p-3.5 space-y-1.5">
-              <div className="text-xs font-bold text-emerald-800 dark:text-emerald-300">
-                Monthly Subscription: ${settings.monthlyFeeUsd} / {settings.subscriptionDays} Days
+              <div className="text-right">
+                <div className="text-[11.5px] font-medium text-slate-500 dark:text-slate-400">
+                  Remaining Access Time
+                </div>
+                <div className="text-[24px] font-bold tabular-nums tracking-tight text-rose-600 dark:text-rose-400 leading-tight">
+                  00d 00h 00m 00s
+                </div>
+                {lockedUser.expiresAt && !isDeactivated && (
+                  <div className="text-[11.5px] text-slate-500 dark:text-slate-400">
+                    Expired on {formatDubaiDateTime(lockedUser.expiresAt)}
+                  </div>
+                )}
               </div>
-              <p className="text-xs text-slate-700 dark:text-slate-300">
-                Send your registered Email ID (<strong>{lockedUser.email}</strong>) and payment receipt to{' '}
-                <strong className="text-slate-900 dark:text-white">{settings.adminContactEmail}</strong>. Your account unlocks immediately for {settings.subscriptionDays} days once Admin confirms.
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2.5 pt-3 border-t border-slate-100 dark:border-[#1c2432]">
+              <p className="text-[13px] text-slate-600 dark:text-slate-300">
+                {isDeactivated
+                  ? 'Your YouTra Pro account has been deactivated by the administrator.'
+                  : 'Complete your monthly bank transfer below and upload your receipt screenshot. Tap Check Activation once Admin confirms.'}
               </p>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => onRefreshStatus?.()}
+                  className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[13px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <RefreshCw className="w-4 h-4" />
+                  Check Activation
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onLogout?.()}
+                  className="h-10 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-[#141b26] dark:hover:bg-[#1c2635] text-slate-800 dark:text-slate-200 text-[13px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <LogOut className="w-4 h-4" />
+                  Sign Out
+                </button>
+              </div>
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-2.5 pt-1">
-            <button
-              type="button"
-              onClick={() => onRefreshStatus?.()}
-              className="h-11 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
-            >
-              <RefreshCw className="w-4 h-4" />
-              Check Activation
-            </button>
-            <button
-              type="button"
-              onClick={() => onLogout?.()}
-              className="h-11 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-[#141b26] dark:hover:bg-[#1c2635] text-slate-800 dark:text-slate-200 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
-            >
-              <LogOut className="w-4 h-4" />
-              Sign Out
-            </button>
-          </div>
+          {!isDeactivated && (
+            <SubscriptionPaymentGateway
+              userEmail={lockedUser.email}
+              settings={settings}
+              onPaymentSubmitted={() => void onRefreshStatus?.()}
+            />
+          )}
         </div>
       </div>
     );

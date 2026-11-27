@@ -432,7 +432,7 @@ export const TradeHub: React.FC<TradeHubProps> = ({
     <div className="w-full min-h-full flex flex-col">
       {/* Horizontal Sub-Tab Bar matching screenshots */}
       <div className="sticky top-0 z-20 bg-white/95 dark:bg-[#090c12]/95 backdrop-blur-md border-b border-slate-200 dark:border-[#1f2937]">
-        <div className="max-w-5xl mx-auto grid grid-cols-4 text-[13px] font-medium">
+        <div className="max-w-5xl w-full mx-auto px-3.5 sm:px-5 grid grid-cols-4 text-[13px] font-medium">
           {(
             [
               { id: 'watchlists', label: 'Watchlists' },
@@ -464,7 +464,7 @@ export const TradeHub: React.FC<TradeHubProps> = ({
       </div>
 
       {/* Main Content Container */}
-      <div className="max-w-5xl w-full mx-auto px-3 sm:px-4 py-3.5 space-y-3.5 pb-6">
+      <div className="max-w-5xl w-full mx-auto px-3.5 sm:px-5 py-4 space-y-3.5 pb-8">
         {feedbackBanner && (
           <div
             className={`rounded-xl px-3.5 py-2.5 text-xs font-medium flex items-center justify-between gap-2 border ${

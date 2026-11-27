@@ -328,7 +328,7 @@ export const YouTraProHeader: React.FC<YouTraProHeaderProps> = ({
           : 'bg-[#090c12]/95 backdrop-blur-md border-[#1f2937] text-white'
       }`}
     >
-      <div className="max-w-5xl mx-auto h-[54px] px-3 sm:px-4 flex items-center justify-between gap-2 sm:gap-2.5">
+      <div className="max-w-5xl w-full mx-auto h-[54px] px-3.5 sm:px-5 flex items-center justify-between gap-2 sm:gap-2.5">
         {/* Left: Crisp Logo + YouTra Pro + Multi Portfolio Bot */}
         <button
           type="button"

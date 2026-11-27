@@ -12,6 +12,18 @@ import {
   loadUsersStateFromFirestore,
   scheduleUsersStateFirestoreWrite,
 } from './firestorePersistence';
+import {
+  loadPaymentStore,
+  hydratePaymentStoreFromFirestore,
+  validateScreenshotDataUrl,
+  createPaymentSubmission,
+  getPaymentsForUser,
+  getAllPaymentsSummaries,
+  getPaymentById,
+  getUserPaymentOverviewMap,
+  markPaymentReviewed,
+  SubscriptionPaymentSummary,
+} from './paymentStore';
 
 export type AppUserRole = 'admin' | 'user';
 export type StoredUserStatus = 'trial' | 'active' | 'deactivated';
@@ -47,12 +59,24 @@ export interface UserSessionRecord {
   userAgent: string;
 }
 
+export interface BankTransferDetails {
+  accountHolderName: string;
+  bankName: string;
+  accountNumber: string;
+  ibanOrRouting: string;
+  swiftOrIfsc: string;
+  currency: string;
+  paymentNote: string;
+  updatedAt?: string | null;
+}
+
 export interface SubscriptionSettings {
   monthlyFeeUsd: number;
   trialDays: number;
   subscriptionDays: number;
   adminContactEmail: string;
   renewalInstructions: string;
+  bankTransfer: BankTransferDetails;
 }
 
 export interface PublicAppUser {
@@ -106,6 +130,11 @@ export interface AdminUserView extends PublicAppUser {
   pnl: number;
   unrealizedPnl: number;
   realizedPnl: number;
+  latestPayment: SubscriptionPaymentSummary | null;
+  pendingPaymentsCount: number;
+  approvedPaymentsCount: number;
+  totalPaymentsCount: number;
+  recentPayments: SubscriptionPaymentSummary[];
 }
 
 interface PersistedUserStoreState {
@@ -124,14 +153,47 @@ const PRIMARY_ADMIN_EMAIL = (process.env.YOUTRA_ADMIN_EMAIL || 'sanjayjaiswal281
   .trim()
   .toLowerCase();
 
+const DEFAULT_BANK_TRANSFER: BankTransferDetails = {
+  accountHolderName: 'Sanjay Jaiswal',
+  bankName: '',
+  accountNumber: '',
+  ibanOrRouting: '',
+  swiftOrIfsc: '',
+  currency: 'USD',
+  paymentNote:
+    'Transfer the monthly subscription amount to the predefined bank account above, include your registered email in the transfer reference, and attach your payment receipt screenshot below.',
+  updatedAt: null,
+};
+
 const DEFAULT_SETTINGS: SubscriptionSettings = {
   monthlyFeeUsd: 49,
   trialDays: 3,
   subscriptionDays: 30,
   adminContactEmail: PRIMARY_ADMIN_EMAIL,
   renewalInstructions:
-    'Send your registered Email ID and payment receipt to confirm renewal. Your account unlocks immediately for 30 days once confirmed by Admin.',
+    'Transfer your monthly subscription via Bank Transfer below and attach your payment screenshot. Your account unlocks immediately for 30 days once confirmed by Admin.',
+  bankTransfer: { ...DEFAULT_BANK_TRANSFER },
 };
+
+function mergeSettings(raw?: Partial<SubscriptionSettings> | null): SubscriptionSettings {
+  const safe = raw && typeof raw === 'object' ? raw : {};
+  const bt = safe.bankTransfer && typeof safe.bankTransfer === 'object' ? safe.bankTransfer : {};
+  return {
+    ...DEFAULT_SETTINGS,
+    ...safe,
+    monthlyFeeUsd:
+      Number(safe.monthlyFeeUsd) > 0 ? Number(safe.monthlyFeeUsd) : DEFAULT_SETTINGS.monthlyFeeUsd,
+    trialDays: Number(safe.trialDays) > 0 ? Number(safe.trialDays) : DEFAULT_SETTINGS.trialDays,
+    subscriptionDays:
+      Number(safe.subscriptionDays) > 0
+        ? Number(safe.subscriptionDays)
+        : DEFAULT_SETTINGS.subscriptionDays,
+    bankTransfer: {
+      ...DEFAULT_BANK_TRANSFER,
+      ...bt,
+    },
+  };
+}
 
 interface RateLimitEntry {
   count: number;
@@ -301,18 +363,13 @@ export function loadUserAuthStore(): void {
         sessionsList = parsed.sessions.filter(s => s && typeof s.expiresAtMs === 'number' && s.expiresAtMs > now);
       }
       if (parsed.settings && typeof parsed.settings === 'object') {
-        subscriptionSettings = {
-          ...DEFAULT_SETTINGS,
-          ...parsed.settings,
-          monthlyFeeUsd: Number(parsed.settings.monthlyFeeUsd) > 0 ? Number(parsed.settings.monthlyFeeUsd) : DEFAULT_SETTINGS.monthlyFeeUsd,
-          trialDays: Number(parsed.settings.trialDays) > 0 ? Number(parsed.settings.trialDays) : DEFAULT_SETTINGS.trialDays,
-          subscriptionDays: Number(parsed.settings.subscriptionDays) > 0 ? Number(parsed.settings.subscriptionDays) : DEFAULT_SETTINGS.subscriptionDays,
-        };
+        subscriptionSettings = mergeSettings(parsed.settings);
       }
     }
   } catch (err) {
     console.warn('[UserAuthStore] Could not read existing youtra_users_state.json, initializing fresh:', err);
   }
+  loadPaymentStore();
   ensureAdminSeeded();
 }
 
@@ -362,17 +419,12 @@ export async function hydrateUserAuthStoreFromFirestore(): Promise<{ hydrated: b
   }
 
   if (remote.settings && typeof remote.settings === 'object') {
-    subscriptionSettings = {
-      ...DEFAULT_SETTINGS,
-      ...remote.settings,
-      monthlyFeeUsd: Number(remote.settings.monthlyFeeUsd) > 0 ? Number(remote.settings.monthlyFeeUsd) : DEFAULT_SETTINGS.monthlyFeeUsd,
-      trialDays: Number(remote.settings.trialDays) > 0 ? Number(remote.settings.trialDays) : DEFAULT_SETTINGS.trialDays,
-      subscriptionDays: Number(remote.settings.subscriptionDays) > 0 ? Number(remote.settings.subscriptionDays) : DEFAULT_SETTINGS.subscriptionDays,
-    };
+    subscriptionSettings = mergeSettings(remote.settings);
   }
 
   ensureAdminSeeded();
   persistStore(true);
+  await hydratePaymentStoreFromFirestore().catch(() => {});
   console.log(`[UserAuthStore] Hydrated ${usersList.length} user(s) & ${sessionsList.length} active session(s) from Firestore.`);
   return { hydrated: true, userCount: usersList.length };
 }
@@ -1052,10 +1104,11 @@ export function createUserAuthRouter(deps: {
     next();
   };
 
-  // Admin: List all users enriched with live broker status, balance & P&L
+  // Admin: List all users enriched with live broker status, balance, P&L & payment receipts
   router.get('/admin/users', requireAdmin, (_req: Request, res: Response) => {
     const portfolios = deps.getPortfolios();
     const now = Date.now();
+    const paymentOverview = getUserPaymentOverviewMap();
 
     const rows: AdminUserView[] = usersList.map(u => {
       const pub = toPublicAppUser(u, now);
@@ -1083,6 +1136,7 @@ export function createUserAuthRouter(deps: {
           ? 'Exness LIVE'
           : 'Capital.com LIVE'
         : u.brokerName || 'Not Connected';
+      const payInfo = paymentOverview.get(u.id);
       return {
         ...pub,
         brokerConnected: connected,
@@ -1093,6 +1147,11 @@ export function createUserAuthRouter(deps: {
         pnl: Number((matched?.totalPnl ?? matched?.unrealizedPnl ?? 0).toFixed(2)),
         unrealizedPnl: Number((matched?.unrealizedPnl ?? 0).toFixed(2)),
         realizedPnl: Number((matched?.realizedPnl ?? 0).toFixed(2)),
+        latestPayment: payInfo?.latestPayment ?? null,
+        pendingPaymentsCount: payInfo?.pendingPaymentsCount ?? 0,
+        approvedPaymentsCount: payInfo?.approvedPaymentsCount ?? 0,
+        totalPaymentsCount: payInfo?.totalPaymentsCount ?? 0,
+        recentPayments: payInfo?.recentPayments ?? [],
       };
     });
 
@@ -1101,6 +1160,7 @@ export function createUserAuthRouter(deps: {
       activeSubscribers: rows.filter(r => r.status === 'active').length,
       onTrial: rows.filter(r => r.status === 'trial').length,
       expiredOrDeactivated: rows.filter(r => r.status === 'expired' || r.status === 'deactivated').length,
+      pendingPaymentsCount: rows.reduce((s, r) => s + r.pendingPaymentsCount, 0),
       totalBrokerBalance: Number(portfolios.reduce((s, p) => s + (p.availableMargin || p.balance || 0), 0).toFixed(2)),
       totalBrokerEquity: Number(portfolios.reduce((s, p) => s + (p.equity || 0), 0).toFixed(2)),
       totalBrokerPnl: Number(portfolios.reduce((s, p) => s + (p.totalPnl ?? p.unrealizedPnl ?? 0), 0).toFixed(2)),
@@ -1210,7 +1270,7 @@ export function createUserAuthRouter(deps: {
     return res.json({ success: true, removedId: targetId });
   });
 
-  // Admin: Update monthly subscription fee & renewal settings
+  // Admin: Update monthly subscription fee, renewal instructions & predefined bank transfer account
   router.patch('/admin/settings', requireAdmin, (req: Request, res: Response) => {
     if (req.body?.monthlyFeeUsd !== undefined) {
       const fee = Number(req.body.monthlyFeeUsd);
@@ -1229,8 +1289,215 @@ export function createUserAuthRouter(deps: {
       const text = String(req.body.renewalInstructions || '').trim().slice(0, 400);
       if (text) subscriptionSettings.renewalInstructions = text;
     }
+    if (req.body?.bankTransfer && typeof req.body.bankTransfer === 'object') {
+      const bt = req.body.bankTransfer as Partial<BankTransferDetails>;
+      const cleanStr = (v: unknown, maxLen: number) =>
+        String(v ?? '')
+          .trim()
+          .replace(/[\r\n]+/g, ' ')
+          .slice(0, maxLen);
+      const nextCurrency = cleanStr(bt.currency ?? subscriptionSettings.bankTransfer.currency, 8)
+        .toUpperCase()
+        .replace(/[^A-Z]/g, '');
+
+      subscriptionSettings.bankTransfer = {
+        accountHolderName:
+          bt.accountHolderName !== undefined
+            ? cleanStr(bt.accountHolderName, 100)
+            : subscriptionSettings.bankTransfer.accountHolderName,
+        bankName:
+          bt.bankName !== undefined
+            ? cleanStr(bt.bankName, 100)
+            : subscriptionSettings.bankTransfer.bankName,
+        accountNumber:
+          bt.accountNumber !== undefined
+            ? cleanStr(bt.accountNumber, 64)
+            : subscriptionSettings.bankTransfer.accountNumber,
+        ibanOrRouting:
+          bt.ibanOrRouting !== undefined
+            ? cleanStr(bt.ibanOrRouting, 64)
+            : subscriptionSettings.bankTransfer.ibanOrRouting,
+        swiftOrIfsc:
+          bt.swiftOrIfsc !== undefined
+            ? cleanStr(bt.swiftOrIfsc, 40)
+            : subscriptionSettings.bankTransfer.swiftOrIfsc,
+        currency: nextCurrency.length >= 3 ? nextCurrency : subscriptionSettings.bankTransfer.currency || 'USD',
+        paymentNote:
+          bt.paymentNote !== undefined
+            ? String(bt.paymentNote || '').trim().slice(0, 320)
+            : subscriptionSettings.bankTransfer.paymentNote,
+        updatedAt: new Date().toISOString(),
+      };
+    }
     persistStore();
     return res.json({ success: true, settings: subscriptionSettings });
+  });
+
+  // =========================================================================
+  // SUBSCRIBER MONTHLY BANK TRANSFER PAYMENT GATEWAY ROUTES
+  // =========================================================================
+
+  // Authenticated Subscriber: Fetch predefined bank account details + own payment history
+  router.get('/payments/my', (req: Request, res: Response) => {
+    loadUserAuthStore();
+    const authUser = resolveRequestAppUser(req);
+    if (!authUser) {
+      return res.status(401).json({ error: 'Sign in required.' });
+    }
+    const myPayments = getPaymentsForUser(authUser.id);
+    return res.json({
+      bankTransfer: subscriptionSettings.bankTransfer,
+      settings: subscriptionSettings,
+      payments: myPayments,
+    });
+  });
+
+  // Authenticated Subscriber: Submit monthly bank transfer receipt screenshot
+  router.post('/payments/submit', (req: Request, res: Response) => {
+    loadUserAuthStore();
+    if (!verifyMutationCsrf(req)) {
+      return res.status(403).json({ error: 'Forbidden request origin.' });
+    }
+    const authUser = resolveRequestAppUser(req);
+    if (!authUser) {
+      return res.status(401).json({ error: 'Sign in required.' });
+    }
+    if (authUser.rawStatus === 'deactivated') {
+      return res.status(403).json({ error: 'This account is deactivated. Contact Admin for assistance.' });
+    }
+
+    const screenshotCheck = validateScreenshotDataUrl(req.body?.screenshotDataUrl);
+    if (screenshotCheck.ok === false) {
+      return res.status(400).json({ error: screenshotCheck.error });
+    }
+
+    const rawAmount =
+      req.body?.amount !== undefined && req.body?.amount !== ''
+        ? Number(req.body.amount)
+        : subscriptionSettings.monthlyFeeUsd;
+    if (!Number.isFinite(rawAmount) || rawAmount <= 0 || rawAmount > 100000) {
+      return res.status(400).json({ error: 'Please enter a valid payment amount.' });
+    }
+
+    const rawCurrency = String(req.body?.currency || subscriptionSettings.bankTransfer.currency || 'USD')
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z]/g, '')
+      .slice(0, 6);
+    const currency = rawCurrency.length >= 3 ? rawCurrency : 'USD';
+
+    const transactionRef = String(req.body?.transactionRef || '')
+      .trim()
+      .replace(/[\r\n]+/g, ' ')
+      .slice(0, 80);
+    const note = String(req.body?.note || '')
+      .trim()
+      .slice(0, 240);
+
+    const created = createPaymentSubmission({
+      userId: authUser.id,
+      userEmail: authUser.email,
+      userFullName: authUser.fullName,
+      amount: rawAmount,
+      currency,
+      transactionRef,
+      note,
+      screenshotDataUrl: screenshotCheck.value,
+      planDays: subscriptionSettings.subscriptionDays || 30,
+    });
+
+    if (created.ok === false) {
+      return res.status(created.statusCode || 400).json({ error: created.error });
+    }
+
+    return res.status(201).json({
+      success: true,
+      payment: created.payment,
+    });
+  });
+
+  // Admin: List all payment summaries
+  router.get('/admin/payments', requireAdmin, (_req: Request, res: Response) => {
+    const payments = getAllPaymentsSummaries();
+    return res.json({
+      payments,
+      counts: {
+        total: payments.length,
+        pending: payments.filter(p => p.status === 'PENDING').length,
+        approved: payments.filter(p => p.status === 'APPROVED').length,
+        rejected: payments.filter(p => p.status === 'REJECTED').length,
+      },
+    });
+  });
+
+  // Admin: Fetch single full payment proof (including validated image screenshot)
+  router.get('/admin/payments/:id', requireAdmin, (req: Request, res: Response) => {
+    const paymentId = String(req.params.id || '').trim();
+    const record = getPaymentById(paymentId);
+    if (!record) {
+      return res.status(404).json({ error: 'Payment record not found.' });
+    }
+    return res.json({ payment: record });
+  });
+
+  // Admin: Approve (+30 days automatic timer extension) or Reject subscriber payment proof
+  router.post('/admin/payments/:id/review', requireAdmin, (req: Request, res: Response) => {
+    const adminUser = resolveRequestAppUser(req)!;
+    const paymentId = String(req.params.id || '').trim();
+    const action = String(req.body?.action || '').trim().toLowerCase();
+    if (action !== 'approve' && action !== 'reject') {
+      return res.status(400).json({ error: 'Review action must be approve or reject.' });
+    }
+
+    const existing = getPaymentById(paymentId);
+    if (!existing) {
+      return res.status(404).json({ error: 'Payment record not found.' });
+    }
+
+    const reviewNote = req.body?.reviewNote
+      ? String(req.body.reviewNote).trim().slice(0, 240)
+      : null;
+
+    const requestedDays = Number(req.body?.planDays);
+    const planDays =
+      Number.isFinite(requestedDays) && requestedDays >= 1 && requestedDays <= 365
+        ? Math.round(requestedDays)
+        : existing.planDays || subscriptionSettings.subscriptionDays || 30;
+
+    let updatedPublicUser: PublicAppUser | null = null;
+    if (action === 'approve') {
+      const targetUser = usersList.find(u => u.id === existing.userId);
+      if (targetUser && targetUser.role !== 'admin') {
+        const now = Date.now();
+        // Only extend subscription if this payment wasn't already approved previously
+        if (existing.status !== 'APPROVED') {
+          const baseMs =
+            targetUser.status === 'active' && targetUser.expiresAtMs && targetUser.expiresAtMs > now
+              ? targetUser.expiresAtMs
+              : now;
+          targetUser.status = 'active';
+          targetUser.subscriptionStartedAtMs = targetUser.subscriptionStartedAtMs || now;
+          targetUser.lastPaymentConfirmedAtMs = now;
+          targetUser.expiresAtMs = baseMs + planDays * DAY_MS;
+          persistStore();
+        }
+        updatedPublicUser = toPublicAppUser(targetUser, now);
+      }
+    }
+
+    const updatedPayment = markPaymentReviewed({
+      paymentId,
+      status: action === 'approve' ? 'APPROVED' : 'REJECTED',
+      reviewedBy: adminUser.email,
+      reviewNote,
+      planDays,
+    });
+
+    return res.json({
+      success: true,
+      payment: updatedPayment,
+      user: updatedPublicUser,
+    });
   });
 
   return router;

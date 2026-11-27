@@ -616,14 +616,14 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
   };
 
   return (
-    <div className="max-w-xl w-full mx-auto px-3.5 sm:px-4 py-5 pb-10 space-y-4">
+    <div className="max-w-5xl w-full mx-auto px-3.5 sm:px-5 py-5 pb-10 space-y-4">
       {/* Top Page Title + Refresh Button */}
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <h1 className="text-[20px] sm:text-[22px] font-bold tracking-tight text-slate-900 dark:text-white leading-tight">
+          <h1 className="text-[20px] font-bold tracking-tight text-slate-900 dark:text-white leading-tight">
             {brokerMeta.label} Broker
           </h1>
-          <p className="text-[12px] text-slate-500 dark:text-slate-400 mt-1">
+          <p className="text-[12.5px] text-slate-500 dark:text-slate-400 mt-0.5">
             {brokerMeta.tagline}
           </p>
         </div>

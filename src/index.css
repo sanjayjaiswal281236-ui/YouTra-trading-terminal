@@ -9,9 +9,9 @@
 
 :root,
 [data-theme="light"] {
-  --bg-canvas: #f8fafc;
+  --bg-canvas: #ffffff;
   --bg-surface: #ffffff;
-  --bg-elevated: #f1f5f9;
+  --bg-elevated: #f8fafc;
   --bg-inset: #f1f5f9;
   --bg-header: #ffffff;
   --bg-sidebar: #ffffff;

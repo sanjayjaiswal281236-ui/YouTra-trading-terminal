@@ -16,6 +16,7 @@ const USERS_STATE_DOC_ID = 'primary';
 const BROKER_ACCOUNTS_COLLECTION = 'youtra_broker_accounts';
 const OPERATOR_PREFS_COLLECTION = 'youtra_operator_prefs';
 const OPERATOR_PREFS_DOC_ID = 'primary';
+const SUBSCRIPTION_PAYMENTS_COLLECTION = 'youtra_subscription_payments';
 
 export type SupportedBrokerType = 'CAPITAL_COM' | 'EXNESS';
 
@@ -354,4 +355,58 @@ export function saveOperatorPrefsToFirestoreAsync(payload: PersistedOperatorPref
     }
   }, 300);
 }
+
+/**
+ * Loads all subscriber bank-transfer payment receipts from Firestore on startup.
+ */
+export async function loadSubscriptionPaymentsFromFirestore<T = Record<string, any>>(): Promise<T[]> {
+  const db = getPersistenceFirestoreDb();
+  if (!db) return [];
+  try {
+    const snap = await Promise.race([
+      db.collection(SUBSCRIPTION_PAYMENTS_COLLECTION).get(),
+      new Promise<null>(resolve => setTimeout(() => resolve(null), 4000)),
+    ]);
+    if (!snap) {
+      lastFirestoreError = 'Subscription payments hydration timed out';
+      return [];
+    }
+    firestoreConnectedFlag = true;
+    lastFirestoreError = null;
+    lastFirestoreSyncAt = new Date().toISOString();
+    return snap.docs.map(d => d.data() as T);
+  } catch (err: any) {
+    lastFirestoreError = err?.message || 'Subscription payments Firestore read unavailable';
+    return [];
+  }
+}
+
+/**
+ * Async write-behind save for a single subscriber payment receipt document.
+ */
+export function saveSubscriptionPaymentToFirestoreAsync(doc: Record<string, any>): void {
+  const db = getPersistenceFirestoreDb();
+  if (!db) return;
+  const id = String(doc?.id || '').trim();
+  if (!id || !/^[a-zA-Z0-9_-]{3,80}$/.test(id)) return;
+  void db
+    .collection(SUBSCRIPTION_PAYMENTS_COLLECTION)
+    .doc(id)
+    .set(
+      {
+        ...doc,
+        updatedByRevision: process.env.K_REVISION || 'node-server',
+      },
+      { merge: true }
+    )
+    .then(() => {
+      firestoreConnectedFlag = true;
+      lastFirestoreError = null;
+      lastFirestoreSyncAt = new Date().toISOString();
+    })
+    .catch((err: any) => {
+      lastFirestoreError = err?.message || 'Subscription payment Firestore write skipped';
+    });
+}
+
 

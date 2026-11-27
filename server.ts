@@ -367,7 +367,7 @@ function isOriginAllowed(origin: string | undefined, req: Request): boolean {
   return false;
 }
 
-app.use(express.json());
+app.use(express.json({ limit: '2mb' }));
 
 // Explicit CORS Allowlist (CORS never grants authentication; every protected /api/* route still requires a verified server session)
 app.use((req: Request, res: Response, next: NextFunction) => {
@@ -918,7 +918,9 @@ async function requireAuth(req: Request, res: Response, next: NextFunction): Pro
     req.path === '/setup/status' ||
     req.path === '/health' ||
     req.path.startsWith('/users/') ||
+    req.path.startsWith('/payments/') ||
     req.path.startsWith('/admin/users') ||
+    req.path.startsWith('/admin/payments') ||
     req.path === '/admin/settings'
   ) {
     next();

@@ -40,7 +40,7 @@ export const YouTraBottomNav: React.FC<YouTraBottomNavProps> = ({
       }`}
     >
       <div
-        className={`max-w-5xl mx-auto grid ${
+        className={`max-w-5xl w-full mx-auto px-3.5 sm:px-5 grid ${
           isAdmin ? 'grid-cols-5' : 'grid-cols-4'
         } h-[56px]`}
       >

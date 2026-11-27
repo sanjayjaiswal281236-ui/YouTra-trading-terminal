@@ -1,5 +1,41 @@
 export type AppUserRole = 'admin' | 'user';
 export type EffectiveUserStatus = 'admin' | 'trial' | 'active' | 'expired' | 'deactivated';
+export type PaymentReviewStatus = 'PENDING' | 'APPROVED' | 'REJECTED';
+
+export interface BankTransferDetails {
+  accountHolderName: string;
+  bankName: string;
+  accountNumber: string;
+  ibanOrRouting: string;
+  swiftOrIfsc: string;
+  currency: string;
+  paymentNote: string;
+  updatedAt?: string | null;
+}
+
+export interface SubscriptionPaymentSummary {
+  id: string;
+  userId: string;
+  userEmail: string;
+  userFullName: string;
+  amount: number;
+  currency: string;
+  transactionRef: string;
+  note: string;
+  hasScreenshot: boolean;
+  status: PaymentReviewStatus;
+  planDays: number;
+  submittedAtMs: number;
+  submittedAt: string;
+  reviewedAtMs: number | null;
+  reviewedAt: string | null;
+  reviewedBy: string | null;
+  reviewNote: string | null;
+}
+
+export interface SubscriptionPaymentRecord extends SubscriptionPaymentSummary {
+  screenshotDataUrl: string;
+}
 
 export interface PublicAppUser {
   id: string;
@@ -30,6 +66,7 @@ export interface SubscriptionSettings {
   subscriptionDays: number;
   adminContactEmail: string;
   renewalInstructions: string;
+  bankTransfer?: BankTransferDetails;
 }
 
 export interface AdminUserRow extends PublicAppUser {
@@ -41,6 +78,11 @@ export interface AdminUserRow extends PublicAppUser {
   pnl: number;
   unrealizedPnl: number;
   realizedPnl: number;
+  latestPayment: SubscriptionPaymentSummary | null;
+  pendingPaymentsCount: number;
+  approvedPaymentsCount: number;
+  totalPaymentsCount: number;
+  recentPayments: SubscriptionPaymentSummary[];
 }
 
 export interface AdminUsersSummary {
@@ -48,6 +90,7 @@ export interface AdminUsersSummary {
   activeSubscribers: number;
   onTrial: number;
   expiredOrDeactivated: number;
+  pendingPaymentsCount: number;
   totalBrokerBalance: number;
   totalBrokerEquity: number;
   totalBrokerPnl: number;
