@@ -427,19 +427,25 @@ export const AddInstrumentModal: React.FC<AddInstrumentModalProps> = ({
             </div>
 
             {searching ? (
-              <div className="py-8 flex items-center justify-center gap-2 text-xs text-gray-500 dark:text-slate-400 font-mono">
+              <div className="py-8 flex items-center justify-center gap-2 text-xs text-gray-500 dark:text-slate-400">
                 <Loader2 className="w-4 h-4 animate-spin text-emerald-600 dark:text-emerald-400" />
                 <span>Searching {selectedBrokerLabel} catalog...</span>
               </div>
             ) : !hasSearched ? (
               <div className="py-6 text-center text-xs text-gray-500 dark:text-slate-500">
                 Search any {selectedBrokerLabel} instrument above or click a quick-search shortcut like{' '}
-                <span className="font-mono text-gray-800 dark:text-slate-300">US30</span> or{' '}
-                <span className="font-mono text-gray-800 dark:text-slate-300">EURUSD</span>.
+                <span className="font-semibold text-gray-800 dark:text-slate-300">
+                  {selectedBroker === 'DHAN' ? 'RELIANCE' : 'US30'}
+                </span>{' '}
+                or{' '}
+                <span className="font-semibold text-gray-800 dark:text-slate-300">
+                  {selectedBroker === 'DHAN' ? 'NIFTY' : 'EURUSD'}
+                </span>
+                .
               </div>
             ) : results.length === 0 ? (
               <div className="py-6 text-center text-xs text-gray-500 dark:text-slate-500">
-                No matching {selectedBrokerLabel} markets found for <span className="font-mono text-gray-800 dark:text-slate-300">"{query}"</span>.
+                No matching {selectedBrokerLabel} markets found for <span className="font-semibold text-gray-800 dark:text-slate-300">"{query}"</span>.
               </div>
             ) : (
               <div className="border border-gray-200 dark:border-[#1f242d] rounded-lg overflow-hidden divide-y divide-gray-200 dark:divide-[#1f242d]">
@@ -453,32 +459,32 @@ export const AddInstrumentModal: React.FC<AddInstrumentModalProps> = ({
                     >
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-2 flex-wrap">
-                          <span className="font-mono text-xs font-extrabold text-gray-900 dark:text-white">
+                          <span className="text-xs font-extrabold text-gray-900 dark:text-white">
                             {item.brokerEpic}
                           </span>
-                          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-gray-100 dark:bg-[#161b26] text-gray-700 dark:text-slate-300 border border-gray-200 dark:border-[#2a3140]">
+                          <span className="text-[10.5px] font-semibold px-1.5 py-0.5 rounded bg-gray-100 dark:bg-[#161b26] text-gray-700 dark:text-slate-300 border border-gray-200 dark:border-[#2a3140]">
                             {item.category}
                           </span>
                           <span
-                            className={`text-[10px] font-mono font-bold ${
+                            className={`text-[10.5px] font-bold ${
                               isTradeable ? 'text-emerald-600 dark:text-emerald-400' : 'text-gray-400 dark:text-slate-500'
                             }`}
                           >
                             {item.marketStatus}
                           </span>
                         </div>
-                        <div className="text-[11px] text-gray-500 dark:text-slate-400 truncate mt-0.5">
+                        <div className="text-[11.5px] text-gray-500 dark:text-slate-400 truncate mt-0.5">
                           {item.name} · {item.currency}
                         </div>
                       </div>
 
                       <div className="text-right font-mono tabular-nums shrink-0 hidden sm:block">
-                        <div className="text-[11px] text-gray-900 dark:text-slate-200">
+                        <div className="text-[11.5px] text-gray-900 dark:text-slate-200">
                           {fmtQuote(item.bid)} / {fmtQuote(item.offer)}
                         </div>
                         {item.percentageChange !== null && (
                           <div
-                            className={`text-[10px] font-bold ${
+                            className={`text-[10.5px] font-bold ${
                               item.percentageChange >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
                             }`}
                           >
@@ -498,7 +504,7 @@ export const AddInstrumentModal: React.FC<AddInstrumentModalProps> = ({
                                 onClose();
                               }
                             }}
-                            className="h-7 px-2.5 rounded-md bg-gray-100 hover:bg-gray-200 dark:bg-[#161b26] dark:hover:bg-[#1f2636] border border-gray-200 dark:border-[#2a3140] text-[11px] font-mono font-bold text-gray-700 dark:text-slate-300 flex items-center gap-1 transition"
+                            className="h-7 px-2.5 rounded-md bg-gray-100 hover:bg-gray-200 dark:bg-[#161b26] dark:hover:bg-[#1f2636] border border-gray-200 dark:border-[#2a3140] text-[11px] font-bold text-gray-700 dark:text-slate-300 flex items-center gap-1 transition"
                           >
                             <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
                             <span>Added</span>

@@ -788,7 +788,7 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                               onUpdateSymbolConfig(sym.epic, { allocationMode: 'margin', lot1MarginPct: val });
                             }
                           }}
-                          className="w-16 text-right bg-transparent text-[13px] font-bold tabular-nums text-slate-900 dark:text-white focus:outline-none"
+                          className="w-20 text-right bg-transparent text-[13px] font-bold tabular-nums text-slate-900 dark:text-white focus:outline-none"
                         />
                       </label>
 
@@ -810,7 +810,7 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                               onUpdateSymbolConfig(sym.epic, { allocationMode: 'margin', lot2MarginPct: val });
                             }
                           }}
-                          className="w-16 text-right bg-transparent text-[13px] font-bold tabular-nums text-slate-900 dark:text-white focus:outline-none"
+                          className="w-20 text-right bg-transparent text-[13px] font-bold tabular-nums text-slate-900 dark:text-white focus:outline-none"
                         />
                       </label>
                     </div>
