@@ -21,6 +21,7 @@ export interface PublicAppUser {
   remainingMs: number | null;
   lastPaymentConfirmedAt: string | null;
   linkedPortfolioId: string | null;
+  weekendTimerEnabled?: boolean;
 }
 
 export interface SubscriptionSettings {

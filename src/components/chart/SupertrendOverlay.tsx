@@ -99,7 +99,7 @@ export const SupertrendOverlay: React.FC<SupertrendOverlayProps> = ({
 
       {/* Quiet inline chart-corner readout (Zero-pill discipline) */}
       {activePt && activePt.value !== null && (
-        <div className="absolute top-2 left-2.5 flex items-center gap-2 text-[10.5px] font-mono tabular-nums text-gray-700 dark:text-slate-300 bg-white/90 dark:bg-[#050608]/80 border border-gray-200 dark:border-transparent px-2 py-0.5 rounded shadow-sm dark:shadow-none">
+        <div className="absolute top-2 left-2.5 flex items-center gap-2 text-[10.5px] font-sans tabular-nums text-gray-700 dark:text-slate-300 bg-white/90 dark:bg-[#050608]/80 border border-gray-200 dark:border-transparent px-2 py-0.5 rounded shadow-sm dark:shadow-none">
           <span className="text-gray-500 dark:text-slate-400">
             Supertrend ({atrLength}, {factor})
           </span>

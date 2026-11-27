@@ -17690,6 +17690,48 @@ async function syncExnessCandlesAndQuoteForSymbol(
   }
 }
 
+function inferDefaultContractSize(epic: string): number {
+  const clean = String(epic || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (clean.startsWith('XAU') || clean === 'GOLD') return 100;
+  if (clean.startsWith('XAG') || clean === 'SILVER') return 5000;
+  if (/^(BTC|ETH|SOL|XRP|LTC|ADA|DOGE|BNB|AVAX|DOT|LINK|BCH)/.test(clean)) return 1;
+  if (clean === 'USOIL' || clean === 'UKOIL' || clean === 'WTI' || clean === 'BRENT' || clean === 'OILCRUDE') return 1000;
+  if (/^(US100|US30|US500|USTEC|NAS100|SPX500|DE40|UK100|JP225|HK50|FR40)/.test(clean)) return 1;
+  if (/^[A-Z]{6}$/.test(clean)) return 100000;
+  return 1;
+}
+
+export function computePositionMarkToMarketPnlUsd(
+  epic: string,
+  direction: 'BUY' | 'SELL',
+  entryPrice: number,
+  markPrice: number,
+  size: number,
+  contractSize?: number
+): number {
+  if (
+    !Number.isFinite(entryPrice) ||
+    !Number.isFinite(markPrice) ||
+    !Number.isFinite(size) ||
+    entryPrice <= 0 ||
+    markPrice <= 0 ||
+    size <= 0
+  ) {
+    return 0;
+  }
+  const mult = contractSize && Number.isFinite(contractSize) && contractSize > 0
+    ? contractSize
+    : inferDefaultContractSize(epic);
+  const priceDelta = direction === 'BUY' ? markPrice - entryPrice : entryPrice - markPrice;
+  let pnl = priceDelta * size * mult;
+  // For USD-base 6-letter FX pairs (e.g., USDJPY, USDCAD, USDCHF), quote currency is not USD
+  const clean = String(epic || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (clean.length === 6 && clean.startsWith('USD') && !clean.endsWith('USD')) {
+    pnl = pnl / markPrice;
+  }
+  return Number.isFinite(pnl) ? Number(pnl.toFixed(2)) : 0;
+}
+
 let primaryExnessSyncInFlight: Promise<boolean> | null = null;
 
 export async function syncPrimaryExnessBrokerState(forceCandles = false): Promise<boolean> {
@@ -17765,6 +17807,17 @@ export async function syncPrimaryExnessBrokerState(forceCandles = false): Promis
 
       // Sync live Exness positions & pending orders into authoritative positions[]
       const syncedPositions: ActivePosition[] = [];
+      const exnessPosMetaById = new Map<
+        string,
+        {
+          hasBrokerProfit: boolean;
+          brokerProfit: number;
+          swap: number;
+          commission: number;
+          hasBrokerCurrentPrice: boolean;
+        }
+      >();
+
       for (const p of snap.positions) {
         const appEpic = resolveAppEpicFromExnessInstrument(p.instrument);
         if (!appEpic || !symbolsState[appEpic]) continue;
@@ -17779,6 +17832,46 @@ export async function syncPrimaryExnessBrokerState(forceCandles = false): Promis
         const dir: 'BUY' | 'SELL' = p.side === 'sell' ? 'SELL' : 'BUY';
         const brokerStop = p.stopLoss && p.stopLoss > 0 ? p.stopLoss : null;
         const brokerTp = p.takeProfit && p.takeProfit > 0 ? p.takeProfit : null;
+
+        const liveClosePx =
+          dir === 'BUY'
+            ? sym.bid > 0
+              ? sym.bid
+              : sym.cmp
+            : sym.ask > 0
+            ? sym.ask
+            : sym.cmp;
+        const markPx =
+          p.hasBrokerCurrentPrice && p.currentPrice > 0
+            ? p.currentPrice
+            : liveClosePx > 0
+            ? liveClosePx
+            : p.openPrice;
+        const useBrokerProfit = Boolean(p.hasBrokerProfit) && (p.profit !== 0 || Math.abs(markPx - p.openPrice) === 0);
+        const computedPnl = useBrokerProfit
+          ? Number((p.profit + p.swap + p.commission).toFixed(2))
+          : Number(
+              (
+                computePositionMarkToMarketPnlUsd(
+                  appEpic,
+                  dir,
+                  p.openPrice,
+                  markPx,
+                  p.volume,
+                  sym.brokerSpecs?.lotSize
+                ) +
+                p.swap +
+                p.commission
+              ).toFixed(2)
+            );
+
+        exnessPosMetaById.set(dealId, {
+          hasBrokerProfit: Boolean(p.hasBrokerProfit),
+          brokerProfit: p.profit,
+          swap: p.swap,
+          commission: p.commission,
+          hasBrokerCurrentPrice: Boolean(p.hasBrokerCurrentPrice),
+        });
 
         syncedPositions.push({
           id: dealId,
@@ -17797,7 +17890,7 @@ export async function syncPrimaryExnessBrokerState(forceCandles = false): Promis
           waveId: isStrategyPos ? ws?.waveId || null : null,
           orderStatus: 'FILLED',
           entryPrice: p.openPrice,
-          currentPrice: p.currentPrice || sym.cmp || p.openPrice,
+          currentPrice: markPx,
           size: p.volume,
           marginPct: isLeg2 ? sym.config.lot2MarginPct : sym.config.lot1MarginPct,
           sl: brokerStop || 0,
@@ -17809,7 +17902,7 @@ export async function syncPrimaryExnessBrokerState(forceCandles = false): Promis
           protectionStatus: brokerStop ? 'PROTECTED' : 'UNPROTECTED',
           protectionAlert: null,
           openTime: p.openTime || nowIso,
-          unrealizedPnl: Number((p.profit + p.swap + p.commission).toFixed(2)),
+          unrealizedPnl: computedPnl,
         });
       }
 
@@ -17919,6 +18012,44 @@ export async function syncPrimaryExnessBrokerState(forceCandles = false): Promis
           }
         })
       );
+
+      // Recompute live mark-to-market closing price & USD P&L after live Exness quotes and contractSize are hydrated
+      let summedFloatingPnl = 0;
+      for (const pos of positions) {
+        if (pos.orderStatus !== 'FILLED') continue;
+        const sym = symbolsState[pos.epic];
+        const meta = exnessPosMetaById.get(pos.id);
+        if (sym) {
+          const freshClosePx =
+            pos.direction === 'BUY'
+              ? sym.bid > 0
+                ? sym.bid
+                : sym.cmp
+              : sym.ask > 0
+              ? sym.ask
+              : sym.cmp;
+          if (freshClosePx > 0) {
+            pos.currentPrice = freshClosePx;
+          }
+          const hasNonZeroBrokerProfit = Boolean(meta?.hasBrokerProfit && meta.brokerProfit !== 0);
+          if (!hasNonZeroBrokerProfit && pos.currentPrice > 0) {
+            const mtm = computePositionMarkToMarketPnlUsd(
+              pos.epic,
+              pos.direction,
+              pos.entryPrice,
+              pos.currentPrice,
+              pos.size,
+              sym.brokerSpecs?.lotSize
+            );
+            pos.unrealizedPnl = Number((mtm + (meta?.swap || 0) + (meta?.commission || 0)).toFixed(2));
+          }
+        }
+        summedFloatingPnl += pos.unrealizedPnl || 0;
+      }
+      if (exAcct.unrealizedPnl === 0 && summedFloatingPnl !== 0) {
+        exAcct.unrealizedPnl = Number(summedFloatingPnl.toFixed(2));
+        exAcct.realizedPnl = Number((exAcct.totalPnl - exAcct.unrealizedPnl).toFixed(2));
+      }
 
       return true;
     } catch (err: any) {

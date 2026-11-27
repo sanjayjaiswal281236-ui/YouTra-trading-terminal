@@ -149,7 +149,7 @@ export const HilegaMilegaPane: React.FC<HilegaMilegaPaneProps> = ({
       <div className="flex-1 relative overflow-hidden">
         {/* Compact Indicator Legend Header (Clean unboxed metadata, tabular figures) */}
         <div className="absolute top-1 left-2 right-2 z-20 flex items-center justify-between gap-2 pointer-events-none">
-          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[10.5px] font-mono tabular-nums bg-white/90 dark:bg-black/85 px-1.5 py-0.5 rounded">
+          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[10.5px] font-sans tabular-nums bg-white/90 dark:bg-black/85 px-1.5 py-0.5 rounded">
             <span className="font-bold text-gray-900 dark:text-slate-200 whitespace-nowrap">
               Hilega-Milega ({config.rsiLength}, {config.strengthWmaLength}, {config.priceEmaLength})
             </span>
@@ -207,7 +207,7 @@ export const HilegaMilegaPane: React.FC<HilegaMilegaPaneProps> = ({
 
         {/* Oscillator SVG Plot */}
         {rsiPoints.length === 0 ? (
-          <div className="w-full h-full flex items-center justify-center text-[11px] font-mono text-gray-500 dark:text-slate-500">
+          <div className="w-full h-full flex items-center justify-center text-[11px] font-sans text-gray-500 dark:text-slate-500">
             Waiting for enough confirmed Renko bricks to compute Hilega-Milega ({config.rsiLength})...
           </div>
         ) : (
@@ -306,7 +306,7 @@ export const HilegaMilegaPane: React.FC<HilegaMilegaPaneProps> = ({
       </div>
 
       {/* Right Oscillator Scale Gutter — Matches Renko chart w-20 sm:w-24 axis width 1:1 */}
-      <div className="w-20 sm:w-24 shrink-0 border-l border-gray-200 dark:border-[#1f242d] bg-gray-50 dark:bg-[#050608] relative font-mono text-[10px] tabular-nums text-gray-500 dark:text-slate-400 overflow-hidden">
+      <div className="w-20 sm:w-24 shrink-0 border-l border-gray-200 dark:border-[#1f242d] bg-gray-50 dark:bg-[#050608] relative font-sans text-[10px] tabular-nums text-gray-500 dark:text-slate-400 overflow-hidden">
         <span style={{ top: `${y70 / 10}%` }} className="absolute left-2 -translate-y-1/2">
           70.00
         </span>

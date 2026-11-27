@@ -28,6 +28,8 @@ import {
 import { PublicAppUser, SubscriptionSettings } from './types/users';
 import { AlertOctagon } from 'lucide-react';
 import { NativeAppInstallerModal } from './components/NativeAppInstallerModal';
+import { ProtectionSettingsModal } from './components/ProtectionSettingsModal';
+import { AnimatedLogoIntro } from './components/AnimatedLogoIntro';
 import { SetupStatusPayload } from './components/SetupAndStatusWizard';
 import {
   apiFetch,
@@ -107,6 +109,7 @@ function TerminalWorkspace({
 
   const [showPanicModal, setShowPanicModal] = useState<boolean>(false);
   const [showNativeInstallerModal, setShowNativeInstallerModal] = useState<boolean>(false);
+  const [showProtectionModal, setShowProtectionModal] = useState<boolean>(false);
   const initialSyncDone = useRef<boolean>(false);
 
   const fetchBotStatus = async () => {
@@ -311,6 +314,28 @@ function TerminalWorkspace({
     }
   };
 
+  const handleToggleUserTimer = async (enabled: boolean) => {
+    onUserUpdated({ ...currentUser, weekendTimerEnabled: enabled });
+    try {
+      const res = await apiFetch('/api/users/profile', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ weekendTimerEnabled: enabled }),
+      });
+      if (res.ok) {
+        const data = await res.json().catch(() => ({}));
+        if (data.user) {
+          onUserUpdated(data.user);
+        }
+      }
+      if (isAdmin) {
+        await handleSaveProtectionSettings({ weekendShieldEnabled: enabled });
+      }
+    } catch (err) {
+      console.warn(err);
+    }
+  };
+
   const handleSwitchExecutionMode = async (epic: SymbolEpic, targetAuto: boolean) => {
     try {
       if (targetAuto) {
@@ -476,6 +501,11 @@ function TerminalWorkspace({
           setSearchQuery(epic);
         }}
         onOpenBrokerTab={() => setActiveTab('broker')}
+        protectionSettings={protectionSettings}
+        protectionStatus={protectionStatus}
+        onOpenProtectionModal={() => setShowProtectionModal(true)}
+        userTimerEnabled={currentUser.weekendTimerEnabled !== false}
+        onToggleUserTimer={handleToggleUserTimer}
       />
 
       <main
@@ -504,8 +534,6 @@ function TerminalWorkspace({
             onDeployPackage={handleDeployPackage}
             onClosePosition={handleClosePosition}
             protectionSettings={protectionSettings}
-            protectionStatus={protectionStatus}
-            onSaveProtectionSettings={handleSaveProtectionSettings}
           />
         )}
 
@@ -612,11 +640,22 @@ function TerminalWorkspace({
         positions={positions}
         portfolios={portfolios}
       />
+
+      <ProtectionSettingsModal
+        isOpen={showProtectionModal}
+        settings={protectionSettings}
+        isAdmin={isAdmin}
+        userTimerEnabled={currentUser.weekendTimerEnabled !== false}
+        onToggleUserTimer={handleToggleUserTimer}
+        onClose={() => setShowProtectionModal(false)}
+        onSave={handleSaveProtectionSettings}
+      />
     </div>
   );
 }
 
 function TerminalAuthGate() {
+  const [showLogoIntro, setShowLogoIntro] = useState<boolean>(true);
   const [checked, setChecked] = useState<boolean>(false);
   const [currentUser, setCurrentUser] = useState<PublicAppUser | null>(null);
   const [adminEmail, setAdminEmail] = useState<string>('sanjayjaiswal281236@gmail.com');
@@ -698,7 +737,7 @@ function TerminalAuthGate() {
     }
   };
 
-  if (!checked) {
+  if (!checked && !showLogoIntro) {
     return (
       <div className="min-h-terminal-viewport bg-slate-50 dark:bg-[#070a0f] text-slate-700 dark:text-slate-300 flex flex-col items-center justify-center p-4 gap-3">
         <img
@@ -711,6 +750,10 @@ function TerminalAuthGate() {
         <div className="text-xs text-slate-500 dark:text-slate-400">Loading workspace…</div>
       </div>
     );
+  }
+
+  if (showLogoIntro) {
+    return <AnimatedLogoIntro onComplete={() => setShowLogoIntro(false)} />;
   }
 
   if (!currentUser) {

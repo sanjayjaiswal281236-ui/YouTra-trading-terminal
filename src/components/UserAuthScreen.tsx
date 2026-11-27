@@ -178,7 +178,7 @@ export const UserAuthScreen: React.FC<UserAuthScreenProps> = ({
       }
     } catch (err: any) {
       setErrorMsg(
-        `Could not reach YouTra server after Google sign-in (${err?.message || 'network error'}). Please refresh and try again.`
+        `Could not reach YouTra Pro server after Google sign-in (${err?.message || 'network error'}). Please refresh and try again.`
       );
     } finally {
       setGoogleBusy(false);
@@ -246,13 +246,13 @@ export const UserAuthScreen: React.FC<UserAuthScreenProps> = ({
           <div className="flex items-center gap-2.5">
             <img
               src="/pwa-192x192.png?v=3"
-              alt="YouTra"
+              alt="YouTra Pro"
               referrerPolicy="no-referrer"
               className="w-9 h-9 rounded-xl border border-slate-200 dark:border-slate-800 object-cover"
             />
             <div>
-              <div className="text-[16px] font-bold leading-none">YouTra</div>
-              <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Multi portfolio Bot</div>
+              <div className="text-[16px] font-bold leading-none">YouTra Pro</div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Multi Portfolio Bot</div>
             </div>
           </div>
           <div className="inline-flex items-center p-0.5 rounded-full border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0e131b]">
@@ -357,17 +357,17 @@ export const UserAuthScreen: React.FC<UserAuthScreenProps> = ({
             <div className="w-10 h-10 rounded-xl bg-[#04101f] border border-slate-700/60 overflow-hidden flex items-center justify-center shadow-xs shrink-0">
               <img
                 src="/pwa-192x192.png?v=3"
-                alt="YouTra"
+                alt="YouTra Pro"
                 referrerPolicy="no-referrer"
                 className="w-10 h-10 object-cover"
               />
             </div>
             <div>
               <div className="text-[17px] font-bold tracking-tight text-slate-950 dark:text-white leading-none">
-                YouTra
+                YouTra Pro
               </div>
               <div className="text-[12px] font-medium text-slate-500 dark:text-slate-400 mt-1 leading-none">
-                Multi portfolio Bot
+                Multi Portfolio Bot
               </div>
             </div>
           </div>
@@ -411,7 +411,7 @@ export const UserAuthScreen: React.FC<UserAuthScreenProps> = ({
           </h1>
 
           <p className="text-[14.5px] sm:text-[15.5px] leading-[1.6] text-slate-500 dark:text-slate-400">
-            YouTra is a mobile-first Multi Portfolio Bot designed to route automated and manual orders directly to your connected broker terminal. Manage multiple instruments from one workspace with live charting, real-time margin checks, and built-in account protection—check supported connections inside the Broker section after signing in.
+            YouTra Pro is a mobile-first Multi Portfolio Bot designed to route automated and manual orders directly to your connected broker terminal. Manage multiple instruments from one workspace with live charting, real-time margin checks, and built-in account protection—check supported connections inside the Broker section after signing in.
           </p>
 
           <div className="pt-6 border-t border-slate-200/80 dark:border-[#1c2432] grid grid-cols-2 gap-x-8 gap-y-5">
@@ -455,7 +455,7 @@ export const UserAuthScreen: React.FC<UserAuthScreenProps> = ({
 
         {/* Bottom Subtle Brand Footer */}
         <div className="text-[12px] font-medium text-slate-400 dark:text-slate-500">
-          YouTra · Multi portfolio Bot
+          YouTra Pro · Multi Portfolio Bot
         </div>
       </section>
 
@@ -469,7 +469,7 @@ export const UserAuthScreen: React.FC<UserAuthScreenProps> = ({
             className="w-full h-12 rounded-xl bg-[#0d1526] hover:bg-[#142038] dark:bg-[#131d31] dark:hover:bg-[#1a2742] border border-slate-900/10 dark:border-[#24324c] text-white font-semibold text-[13.5px] flex items-center justify-center gap-2.5 shadow-xs transition-colors cursor-pointer"
           >
             <Download className="w-4 h-4 text-emerald-400 shrink-0" />
-            <span>Download / Install YouTra Mobile App</span>
+            <span>Download / Install YouTra Pro Mobile App</span>
           </button>
 
           {/* Segmented PIN Login | New User Tabs */}
@@ -720,7 +720,7 @@ export const UserAuthScreen: React.FC<UserAuthScreenProps> = ({
       <footer className="border-t border-slate-200/80 dark:border-[#1c2432] bg-slate-50/60 dark:bg-[#06090e] px-5 sm:px-10 py-3.5">
         <p className="max-w-6xl mx-auto text-[10.5px] leading-[1.55] text-slate-400 dark:text-slate-500 text-center">
           <strong className="font-semibold text-slate-500 dark:text-slate-400">Risk Disclaimer:</strong>{' '}
-          Trading leveraged financial instruments, commodities, indices, currencies, and digital assets involves a high level of risk and may result in the rapid loss of capital. Automated trading software does not guarantee profits, and past performance is not indicative of future results. YouTra is an independent execution software interface that connects to your chosen third-party broker terminal via your own API credentials and is not a broker, financial advisor, or investment manager. You are solely responsible for your account settings, lot sizing, and trading decisions—only trade with capital you can afford to lose.
+          Trading leveraged financial instruments, commodities, indices, currencies, and digital assets involves a high level of risk and may result in the rapid loss of capital. Automated trading software does not guarantee profits, and past performance is not indicative of future results. YouTra Pro is an independent execution software interface that connects to your chosen third-party broker terminal via your own API credentials and is not a broker, financial advisor, or investment manager. You are solely responsible for your account settings, lot sizing, and trading decisions—only trade with capital you can afford to lose.
         </p>
       </footer>
 

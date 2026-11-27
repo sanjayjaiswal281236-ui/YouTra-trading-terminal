@@ -30,6 +30,8 @@ export interface ExnessPositionItem {
   stopLoss: number | null;
   takeProfit: number | null;
   openTime: string;
+  hasBrokerProfit?: boolean;
+  hasBrokerCurrentPrice?: boolean;
 }
 
 export interface ExnessPendingOrderItem {
@@ -521,20 +523,38 @@ export async function getExnessTradingSnapshot(
   const rawPositions = Array.isArray(root.positions) ? root.positions : [];
   const rawOrders = Array.isArray(root.orders) ? root.orders : [];
 
-  const positions: ExnessPositionItem[] = rawPositions.map((p: any) => ({
-    positionId: String(p.position_id ?? p.id ?? ''),
-    instrument: String(p.instrument || p.symbol || ''),
-    side: String(p.side || 'buy').toLowerCase() === 'sell' ? 'sell' : 'buy',
-    volume: num(p.volume, 0),
-    openPrice: num(p.open_price ?? p.price_open ?? p.price, 0),
-    currentPrice: num(p.current_price ?? p.price_current ?? p.open_price, 0),
-    profit: num(p.profit ?? p.unrealized_pnl ?? p.pnl, 0),
-    swap: num(p.swap, 0),
-    commission: num(p.commission, 0),
-    stopLoss: p.stop_loss_price != null ? num(p.stop_loss_price, 0) || null : null,
-    takeProfit: p.take_profit_price != null ? num(p.take_profit_price, 0) || null : null,
-    openTime: String(p.open_time || p.created_at || new Date().toISOString()),
-  }));
+  const positions: ExnessPositionItem[] = rawPositions.map((p: any) => {
+    const rawCurrentPrice =
+      p.current_price ?? p.price_current ?? p.market_price ?? p.close_price ?? null;
+    const rawProfit =
+      p.profit ??
+      p.floating_profit ??
+      p.floating_pnl ??
+      p.unrealized_pnl ??
+      p.unrealized_profit ??
+      p.net_profit ??
+      p.profit_usd ??
+      p.pnl ??
+      p.pl ??
+      null;
+    const openPrice = num(p.open_price ?? p.price_open ?? p.price, 0);
+    return {
+      positionId: String(p.position_id ?? p.id ?? ''),
+      instrument: String(p.instrument || p.symbol || ''),
+      side: String(p.side || 'buy').toLowerCase() === 'sell' ? 'sell' : 'buy',
+      volume: num(p.volume, 0),
+      openPrice,
+      currentPrice: rawCurrentPrice != null ? num(rawCurrentPrice, openPrice) : openPrice,
+      profit: rawProfit != null ? num(rawProfit, 0) : 0,
+      swap: num(p.swap, 0),
+      commission: num(p.commission, 0),
+      stopLoss: p.stop_loss_price != null ? num(p.stop_loss_price, 0) || null : null,
+      takeProfit: p.take_profit_price != null ? num(p.take_profit_price, 0) || null : null,
+      openTime: String(p.open_time || p.created_at || new Date().toISOString()),
+      hasBrokerProfit: rawProfit != null && Number.isFinite(Number(rawProfit)),
+      hasBrokerCurrentPrice: rawCurrentPrice != null && Number(rawCurrentPrice) > 0,
+    };
+  });
 
   const orders: ExnessPendingOrderItem[] = rawOrders.map((o: any) => ({
     orderId: String(o.order_id ?? o.id ?? ''),
@@ -555,7 +575,14 @@ export async function getExnessTradingSnapshot(
   const usedMargin = num(acct.used_margin ?? acct.margin, 0);
   const freeMargin =
     acct.free_margin != null ? num(acct.free_margin, Math.max(0, equity - usedMargin)) : Math.max(0, equity - usedMargin);
-  const unrealizedPnl = acct.profit != null ? num(acct.profit, unrealizedFromPos) : unrealizedFromPos;
+  const rawAcctProfit =
+    acct.profit ?? acct.floating_profit ?? acct.unrealized_pnl ?? acct.unrealized_profit ?? null;
+  const unrealizedPnl =
+    rawAcctProfit != null
+      ? num(rawAcctProfit, unrealizedFromPos)
+      : positions.length > 0 && unrealizedFromPos === 0 && acct.equity != null
+      ? equity - balance
+      : unrealizedFromPos;
 
   return {
     ok: true,

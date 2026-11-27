@@ -32,6 +32,10 @@ import {
   RotateCcw,
   Activity,
   Plus,
+  Check,
+  SlidersHorizontal,
+  TrendingUp,
+  TrendingDown,
 } from 'lucide-react';
 import { LeftChartToolbar } from './chart/LeftChartToolbar';
 import { ZoomControlsDock } from './chart/ZoomControlsDock';
@@ -122,6 +126,17 @@ const INSTRUMENT_LABELS: Record<
   },
 };
 
+function displayChartShortName(sym: SymbolMarket): { primary: string; secondary: string } {
+  const map: Record<string, { primary: string; secondary: string }> = {
+    XAUUSD: { primary: 'GOLD', secondary: 'XAUUSD' },
+    US100: { primary: 'US100', secondary: 'NASDAQ 100' },
+    USOIL: { primary: 'OIL_CRUDE', secondary: 'USOIL' },
+    BTCUSD: { primary: 'BTCUSD', secondary: 'BTC/USD' },
+    ETHUSD: { primary: 'ETHUSD', secondary: 'ETH/USD' },
+  };
+  return map[sym.epic] || { primary: sym.epic, secondary: sym.name || sym.epic };
+}
+
 export const RenkoMonitor: React.FC<RenkoMonitorProps> = props => {
   const { symbols, selectedEpic } = props;
   const priceFlashes = usePriceFlashes(symbols);
@@ -130,7 +145,7 @@ export const RenkoMonitor: React.FC<RenkoMonitorProps> = props => {
 
   if (!activeSymbol) {
     return (
-      <div className="p-8 text-center text-gray-500 dark:text-slate-400 font-mono text-sm">
+      <div className="p-8 text-center text-gray-500 dark:text-slate-400 font-sans text-sm">
         Connecting to 24x7 live market feeds...
       </div>
     );
@@ -262,7 +277,22 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
     (indicatorsState.hilegaMilega.enabled ? 1 : 0) + (indicatorsState.supertrend.enabled ? 1 : 0);
   const [showRightPanelDesktop, setShowRightPanelDesktop] = useState<boolean>(true);
   const [showMobileRightDrawer, setShowMobileRightDrawer] = useState<boolean>(false);
-  const [showStrategyTunerSection, setShowStrategyTunerSection] = useState<boolean>(true);
+  const [stModalOpen, setStModalOpen] = useState<boolean>(false);
+  const [stLenDraft, setStLenDraft] = useState<string>('1');
+  const [stFactorDraft, setStFactorDraft] = useState<string>('2.1');
+
+  const openChartSupertrendSettings = () => {
+    setStLenDraft(String(activeSymbol.config?.stAtrLen ?? 1));
+    setStFactorDraft(String(activeSymbol.config?.stFactor ?? 2.1));
+    setStModalOpen(true);
+  };
+
+  const saveChartSupertrendSettings = async () => {
+    const len = Math.max(1, Math.min(50, Math.round(Number(stLenDraft) || 1)));
+    const factor = Math.max(0.2, Math.min(10, Number(stFactorDraft) || 2.1));
+    await onUpdateSymbolConfig(activeSymbol.epic, { stAtrLen: len, stFactor: factor });
+    setStModalOpen(false);
+  };
 
   // TradingView-style Left Toolbar active tool & persisted per-epic chart drawings
   const [activeTool, setActiveTool] = useState<ChartToolId>('pointer');
@@ -3042,7 +3072,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                   key={epic}
                   type="button"
                   onClick={() => onSelectEpic(epic)}
-                  className={`h-7 px-2 rounded-md font-mono text-[11px] transition flex items-center gap-1 shrink-0 border whitespace-nowrap ${
+                  className={`h-7 px-2 rounded-md font-sans text-[11px] transition flex items-center gap-1 shrink-0 border whitespace-nowrap ${
                     isSelected
                       ? 'bg-emerald-50 dark:bg-emerald-500/15 text-gray-900 dark:text-white border-emerald-500 dark:border-emerald-400/70 font-extrabold shadow-sm'
                       : 'bg-white dark:bg-[#0b0d11] text-gray-600 dark:text-slate-400 border-gray-200 dark:border-[#1f242d] hover:text-gray-900 dark:hover:text-slate-200 hover:border-gray-300 dark:hover:border-slate-700'
@@ -3060,7 +3090,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
               type="button"
               onClick={() => setShowAddInstrumentModal(true)}
               title={`Search and add ${activeBrokerLabel} instruments (e.g. XAUUSD, BTCUSD, EURUSD)`}
-              className="h-7 px-2 rounded-md font-mono text-[11px] font-bold transition flex items-center gap-1 shrink-0 border border-dashed border-gray-300 dark:border-slate-700 bg-white dark:bg-[#0b0d11] text-emerald-700 dark:text-emerald-400 hover:text-emerald-800 dark:hover:text-emerald-300 hover:border-emerald-500 hover:bg-emerald-50 dark:hover:bg-emerald-500/10 whitespace-nowrap"
+              className="h-7 px-2 rounded-md font-sans text-[11px] font-bold transition flex items-center gap-1 shrink-0 border border-dashed border-gray-300 dark:border-slate-700 bg-white dark:bg-[#0b0d11] text-emerald-700 dark:text-emerald-400 hover:text-emerald-800 dark:hover:text-emerald-300 hover:border-emerald-500 hover:bg-emerald-50 dark:hover:bg-emerald-500/10 whitespace-nowrap"
             >
               <Plus className="w-3 h-3" />
               <span>Add</span>
@@ -3082,7 +3112,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                     disabled={submittingManualOrder || emergencyStop}
                     onClick={() => void submitChartLimitOrderDirect('SELL', undefined, 'MARKET', quickQty)}
                     title={`Instant SELL MARKET ${quickQty} Lots @ $${fmtPrice(activeSymbol.bid || activeSymbol.cmp, activeSymbol.tick)} on ${activeBrokerLabel}`}
-                    className="h-7 px-2 rounded-md font-mono text-[10.5px] font-extrabold flex items-center gap-1 bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white shadow-xs transition whitespace-nowrap shrink-0 cursor-pointer tabular-nums"
+                    className="h-7 px-2 rounded-md font-sans text-[10.5px] font-extrabold flex items-center gap-1 bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white shadow-xs transition whitespace-nowrap shrink-0 cursor-pointer tabular-nums"
                   >
                     <span>SELL MKT</span>
                     <span className="opacity-90 hidden sm:inline">
@@ -3094,7 +3124,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                     disabled={submittingManualOrder || emergencyStop}
                     onClick={() => void submitChartLimitOrderDirect('BUY', undefined, 'MARKET', quickQty)}
                     title={`Instant BUY MARKET ${quickQty} Lots @ $${fmtPrice(activeSymbol.ask || activeSymbol.cmp, activeSymbol.tick)} on ${activeBrokerLabel}`}
-                    className="h-7 px-2 rounded-md font-mono text-[10.5px] font-extrabold flex items-center gap-1 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white shadow-xs transition whitespace-nowrap shrink-0 cursor-pointer tabular-nums"
+                    className="h-7 px-2 rounded-md font-sans text-[10.5px] font-extrabold flex items-center gap-1 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white shadow-xs transition whitespace-nowrap shrink-0 cursor-pointer tabular-nums"
                   >
                     <span>BUY MKT</span>
                     <span className="opacity-90 hidden sm:inline">
@@ -3109,7 +3139,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
               type="button"
               onClick={() => setShowIndicatorsMenu(prev => !prev)}
               title="Toggle chart indicators (Hilega-Milega, Supertrend)"
-              className={`h-7 px-2 rounded-md font-mono text-[10.5px] font-bold flex items-center gap-1 border transition whitespace-nowrap shrink-0 ${
+              className={`h-7 px-2 rounded-md font-sans text-[10.5px] font-bold flex items-center gap-1 border transition whitespace-nowrap shrink-0 ${
                 showIndicatorsMenu || activeIndicatorsCount > 0
                   ? 'bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-500/50'
                   : 'bg-white dark:bg-[#0b0d11] hover:bg-gray-100 dark:hover:bg-slate-800 text-gray-700 dark:text-slate-300 border-gray-200 dark:border-[#1f242d]'
@@ -3123,7 +3153,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
               type="button"
               onClick={() => updateActiveViewport(cur => ({ ...cur, panOffsetFromRight: 0, followLatest: true }))}
               title="Recenter Chart to Latest Confirmed Brick & Follow Latest"
-              className={`h-7 px-2 rounded-md font-mono text-[10px] font-extrabold flex items-center gap-1 border transition whitespace-nowrap shrink-0 ${
+              className={`h-7 px-2 rounded-md font-sans text-[10px] font-extrabold flex items-center gap-1 border transition whitespace-nowrap shrink-0 ${
                 activePan > 0
                   ? 'bg-amber-50 hover:bg-amber-100 dark:bg-amber-500/20 dark:hover:bg-amber-500/30 text-amber-800 dark:text-amber-300 border-amber-300 dark:border-amber-400/70'
                   : 'bg-white dark:bg-[#0b0d11] hover:bg-gray-100 dark:hover:bg-slate-800 text-gray-700 dark:text-slate-300 border-gray-200 dark:border-[#1f242d]'
@@ -3137,7 +3167,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
               <button
                 type="button"
                 onClick={() => setShowScriptsDrawer(prev => !prev)}
-                className={`h-7 px-2 rounded-md text-[11px] font-mono font-bold hidden md:flex items-center gap-1 border transition whitespace-nowrap shrink-0 ${
+                className={`h-7 px-2 rounded-md text-[11px] font-sans font-bold hidden md:flex items-center gap-1 border transition whitespace-nowrap shrink-0 ${
                   showScriptsDrawer
                     ? 'bg-emerald-50 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-500/50'
                     : 'bg-white dark:bg-[#0b0d11] text-gray-700 dark:text-slate-300 border-gray-200 dark:border-[#1f242d] hover:bg-gray-100 dark:hover:bg-slate-800'
@@ -3153,7 +3183,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
             <button
               type="button"
               onClick={() => setShowRightPanelDesktop(prev => !prev)}
-              className={`h-7 px-2 rounded-md font-mono text-[11px] font-bold hidden lg:flex items-center gap-1 border transition whitespace-nowrap shrink-0 ${
+              className={`h-7 px-2 rounded-md font-sans text-[11px] font-bold hidden lg:flex items-center gap-1 border transition whitespace-nowrap shrink-0 ${
                 showRightPanelDesktop
                   ? 'bg-blue-50 dark:bg-cyan-500/15 text-blue-700 dark:text-cyan-300 border-blue-300 dark:border-cyan-500/40'
                   : 'bg-white dark:bg-[#0b0d11] text-gray-700 dark:text-slate-300 border-gray-200 dark:border-[#1f242d] hover:bg-gray-100 dark:hover:bg-slate-800'
@@ -3172,7 +3202,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
             <button
               type="button"
               onClick={() => setShowMobileRightDrawer(prev => !prev)}
-              className={`h-7 px-2 rounded-md font-mono text-[11px] font-bold flex lg:hidden items-center gap-1 border transition whitespace-nowrap shrink-0 ${
+              className={`h-7 px-2 rounded-md font-sans text-[11px] font-bold flex lg:hidden items-center gap-1 border transition whitespace-nowrap shrink-0 ${
                 showMobileRightDrawer
                   ? 'bg-blue-50 dark:bg-cyan-500/20 text-blue-700 dark:text-cyan-300 border-blue-300 dark:border-cyan-400/60'
                   : 'bg-white dark:bg-[#0b0d11] text-blue-700 dark:text-cyan-300 border-gray-200 dark:border-[#1f242d] hover:bg-gray-100 dark:hover:bg-slate-800'
@@ -3189,7 +3219,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
               onClick={() => setChartFullscreen(prev => !prev)}
               aria-label={chartFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen'}
               title={chartFullscreen ? 'Exit Fullscreen (Esc)' : 'Expand Chart to Fullscreen'}
-              className={`h-7 px-2 rounded-md font-mono text-[11px] font-extrabold flex items-center gap-1 border transition whitespace-nowrap shrink-0 touch-manipulation ${
+              className={`h-7 px-2 rounded-md font-sans text-[11px] font-extrabold flex items-center gap-1 border transition whitespace-nowrap shrink-0 touch-manipulation ${
                 chartFullscreen
                   ? 'bg-amber-50 hover:bg-amber-100 dark:bg-amber-500/20 dark:hover:bg-amber-500/30 text-amber-800 dark:text-amber-200 border-amber-300 dark:border-amber-400/70'
                   : 'bg-gray-100 hover:bg-gray-200 dark:bg-slate-800/90 dark:hover:bg-slate-700 text-gray-900 dark:text-slate-100 border-gray-300 dark:border-slate-700'
@@ -3219,7 +3249,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
 
         {/* CLEAN AUTO MODE CONFIRMATION BANNER (Replaces confusing yellow AUTO Status alarm bar) */}
         {!emergencyStop && isAuto && autoActivatedBannerEpic === activeSymbol.epic && (
-          <div className="bg-emerald-50 dark:bg-emerald-950/40 border-b border-emerald-300 dark:border-emerald-500/40 px-3 py-1 font-mono text-[11px] text-emerald-900 dark:text-emerald-200 flex items-center justify-between gap-2 shrink-0">
+          <div className="bg-emerald-50 dark:bg-emerald-950/40 border-b border-emerald-300 dark:border-emerald-500/40 px-3 py-1 font-sans text-[11px] text-emerald-900 dark:text-emerald-200 flex items-center justify-between gap-2 shrink-0">
             <span className="flex items-center gap-1.5 truncate">
               <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
               <span>
@@ -3238,7 +3268,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
         )}
 
         {emergencyStop && (
-          <div className="bg-rose-50 dark:bg-rose-950/70 border-b border-rose-300 dark:border-rose-500/60 px-3 py-1.5 font-mono text-[11px] text-rose-900 dark:text-rose-100 flex items-center justify-between gap-2 shrink-0">
+          <div className="bg-rose-50 dark:bg-rose-950/70 border-b border-rose-300 dark:border-rose-500/60 px-3 py-1.5 font-sans text-[11px] text-rose-900 dark:text-rose-100 flex items-center justify-between gap-2 shrink-0">
             <span className="flex items-center gap-2 truncate">
               <ShieldAlert className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
               <span>
@@ -3258,7 +3288,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
         )}
 
         {showLevels && (
-          <div className="bg-indigo-50/70 dark:bg-[#050608] border-b border-indigo-200 dark:border-indigo-500/30 px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] shrink-0">
+          <div className="bg-indigo-50/70 dark:bg-[#050608] border-b border-indigo-200 dark:border-indigo-500/30 px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 font-sans text-[11px] shrink-0">
             <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1">
               <span className="text-[10px] uppercase tracking-wider text-indigo-700 dark:text-indigo-300 font-bold">
                 Levels ({levelScope === 'active' ? 'Active' : 'All'}):
@@ -3325,7 +3355,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
         )}
 
         {symPositions.some(p => p.protectionStatus === 'ALERT_UNPROTECTED' || p.protectionAlert) && (
-          <div className="border-b-2 border-rose-500 bg-rose-50 dark:bg-rose-950/60 px-3 py-2 font-mono text-xs text-rose-900 dark:text-rose-100 flex flex-wrap items-center justify-between gap-2 shrink-0">
+          <div className="border-b-2 border-rose-500 bg-rose-50 dark:bg-rose-950/60 px-3 py-2 font-sans text-xs text-rose-900 dark:text-rose-100 flex flex-wrap items-center justify-between gap-2 shrink-0">
             <div className="flex items-center gap-2">
               <ShieldAlert className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
               <div>
@@ -3349,7 +3379,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
         )}
 
         {manualTicketOpen && (
-          <div className="border-b border-blue-200 dark:border-blue-500/40 bg-gray-50 dark:bg-[#080d1a] px-3 py-2.5 font-mono text-xs space-y-2.5 shrink-0">
+          <div className="border-b border-blue-200 dark:border-blue-500/40 bg-gray-50 dark:bg-[#080d1a] px-3 py-2.5 font-sans text-xs space-y-2.5 shrink-0">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-200 dark:border-[#1f242d] pb-1.5">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="px-2 py-0.5 rounded bg-amber-50 dark:bg-amber-500/20 border border-amber-300 dark:border-amber-400/50 text-amber-800 dark:text-amber-300 text-[10px] font-extrabold">
@@ -3591,7 +3621,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
         )}
 
         {orderLifecycleState && orderLifecycleState.receipt && orderLifecycleState.receipt.length > 0 && (
-          <div className="border-b border-emerald-300 dark:border-emerald-500/45 bg-emerald-50 dark:bg-[#071512] px-3 py-2 font-mono text-xs space-y-1.5 shrink-0">
+          <div className="border-b border-emerald-300 dark:border-emerald-500/45 bg-emerald-50 dark:bg-[#071512] px-3 py-2 font-sans text-xs space-y-1.5 shrink-0">
             <div className="flex items-center justify-between">
               <span className="font-extrabold text-emerald-800 dark:text-emerald-300 flex items-center gap-2">
                 <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
@@ -3635,7 +3665,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
         <div className="flex-1 flex flex-row min-h-0">
           <div className="flex-1 flex flex-col min-w-0 min-h-0 renko-chart-surface">
             {/* Compact Top Brick Inspector + Active Drawing Status Strip */}
-            <div className="bg-gray-50/95 dark:bg-[#050608]/95 border-b border-gray-200 dark:border-[#1f242d] px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 font-mono text-xs shrink-0">
+            <div className="bg-gray-50/95 dark:bg-[#050608]/95 border-b border-gray-200 dark:border-[#1f242d] px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 font-sans text-xs shrink-0">
               {toolBannerText ? (
                 <div className="flex items-center gap-2 text-blue-700 dark:text-cyan-200 font-bold">
                   <span>{toolBannerText}</span>
@@ -3850,7 +3880,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                 {(chartToast || modifyingDealKey) && (
                   <div className="absolute top-2.5 left-1/2 -translate-x-1/2 z-45 pointer-events-none">
                     <div
-                      className={`px-3 py-1 rounded-lg font-mono text-[11px] font-bold shadow-2xl border backdrop-blur-md whitespace-nowrap ${
+                      className={`px-3 py-1 rounded-lg font-sans text-[11px] font-bold shadow-2xl border backdrop-blur-md whitespace-nowrap ${
                         modifyingDealKey
                           ? 'bg-cyan-950/95 text-cyan-200 border-cyan-400/60'
                           : chartToast?.ok
@@ -3872,7 +3902,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                     onMouseDown={e => e.stopPropagation()}
                     onTouchStart={e => e.stopPropagation()}
                     onPointerDown={e => e.stopPropagation()}
-                    className="absolute z-50 -translate-x-1/2 -translate-y-1/2 bg-white/95 dark:bg-[#0b0d11]/98 border border-amber-400 dark:border-amber-400/70 rounded-xl p-2 shadow-2xl font-mono text-xs flex items-center gap-1.5 backdrop-blur-md"
+                    className="absolute z-50 -translate-x-1/2 -translate-y-1/2 bg-white/95 dark:bg-[#0b0d11]/98 border border-amber-400 dark:border-amber-400/70 rounded-xl p-2 shadow-2xl font-sans text-xs flex items-center gap-1.5 backdrop-blur-md"
                   >
                     <input
                       type="text"
@@ -3940,7 +3970,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                     onMouseDown={e => e.stopPropagation()}
                     onTouchStart={e => e.stopPropagation()}
                     onPointerDown={e => e.stopPropagation()}
-                    className="absolute z-45 rounded-xl bg-white/95 dark:bg-[#0b0d11]/98 border border-blue-400 dark:border-blue-500/70 shadow-2xl p-3 font-mono text-xs space-y-2 backdrop-blur-md w-72 sm:w-80"
+                    className="absolute z-45 rounded-xl bg-white/95 dark:bg-[#0b0d11]/98 border border-blue-400 dark:border-blue-500/70 shadow-2xl p-3 font-sans text-xs space-y-2 backdrop-blur-md w-72 sm:w-80"
                   >
                     <div className="flex items-center justify-between border-b border-gray-200 dark:border-[#1f242d] pb-1.5 text-xs">
                       <div className="min-w-0">
@@ -4037,7 +4067,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                     onTouchStart={e => e.stopPropagation()}
                     onPointerDown={e => e.stopPropagation()}
                     onContextMenu={e => e.stopPropagation()}
-                    className="absolute z-50 w-72 sm:w-80 rounded-xl bg-white/95 dark:bg-[#0b0d11]/98 border border-blue-400 dark:border-blue-500/70 shadow-2xl p-3 font-mono text-xs space-y-2 backdrop-blur-md"
+                    className="absolute z-50 w-72 sm:w-80 rounded-xl bg-white/95 dark:bg-[#0b0d11]/98 border border-blue-400 dark:border-blue-500/70 shadow-2xl p-3 font-sans text-xs space-y-2 backdrop-blur-md"
                   >
                     <div className="flex items-center justify-between px-1 pb-1.5 border-b border-gray-200 dark:border-[#1f242d] text-xs text-blue-700 dark:text-blue-300 font-extrabold">
                       <span>CHART LIMIT ORDER ({activeSymbol.epic})</span>
@@ -4183,7 +4213,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                     onMouseDown={e => e.stopPropagation()}
                     onTouchStart={e => e.stopPropagation()}
                     onPointerDown={e => e.stopPropagation()}
-                    className="absolute top-3 left-3 z-35 bg-white/95 dark:bg-[#0b0d11]/95 border border-gray-200 dark:border-[#2a3140] rounded-xl p-3 font-mono text-xs backdrop-blur-md shadow-2xl max-w-xs space-y-1.5 pointer-events-auto"
+                    className="absolute top-3 left-3 z-35 bg-white/95 dark:bg-[#0b0d11]/95 border border-gray-200 dark:border-[#2a3140] rounded-xl p-3 font-sans text-xs backdrop-blur-md shadow-2xl max-w-xs space-y-1.5 pointer-events-auto"
                   >
                     <div className="flex items-center justify-between border-b border-gray-200 dark:border-[#1f242d] pb-1.5">
                       <div className="flex items-center gap-1.5 text-emerald-700 dark:text-emerald-400 font-extrabold">
@@ -4350,7 +4380,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                             } z-30 pointer-events-none flex flex-col items-center`}
                           >
                             <span
-                              className={`px-2 py-0.5 rounded text-[10px] font-mono font-extrabold whitespace-nowrap shadow border ${
+                              className={`px-2 py-0.5 rounded text-[10px] font-sans font-extrabold whitespace-nowrap shadow border ${
                                 meta.signalType === 'BUY'
                                   ? 'bg-emerald-500 text-slate-950 border-emerald-200'
                                   : 'bg-rose-500 text-white border-rose-200'
@@ -4365,7 +4395,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                           <span
                             className={`absolute left-1/2 -translate-x-1/2 ${
                               isGreen ? '-bottom-4 text-emerald-700 dark:text-emerald-300' : '-top-4 text-rose-700 dark:text-rose-300'
-                            } text-[10px] font-mono font-extrabold pointer-events-none`}
+                            } text-[10px] font-sans font-extrabold pointer-events-none`}
                           >
                             {isGreen ? '▲REV' : '▼REV'}
                           </span>
@@ -4403,7 +4433,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                           }`}
                         >
                           {!isDenseBricks && (
-                            <span className="absolute -top-5 left-1/2 -translate-x-1/2 px-1.5 rounded bg-amber-100 dark:bg-amber-500/25 border border-amber-400 dark:border-amber-400/60 text-amber-800 dark:text-amber-200 font-mono text-[10px] font-bold whitespace-nowrap tabular-nums">
+                            <span className="absolute -top-5 left-1/2 -translate-x-1/2 px-1.5 rounded bg-amber-100 dark:bg-amber-500/25 border border-amber-400 dark:border-amber-400/60 text-amber-800 dark:text-amber-200 font-sans text-[10px] font-bold whitespace-nowrap tabular-nums">
                               {fb.progressPct}%
                             </span>
                           )}
@@ -4472,7 +4502,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                       <span
                         key={idx}
                         style={{ top: `${t.yPct}%` }}
-                        className="absolute left-2 -translate-y-1/2 text-[10px] sm:text-[10.5px] font-mono font-medium text-gray-600 dark:text-slate-400 tabular-nums whitespace-nowrap pointer-events-none"
+                        className="absolute left-2 -translate-y-1/2 text-[10px] sm:text-[10.5px] font-sans font-medium text-gray-600 dark:text-slate-400 tabular-nums whitespace-nowrap pointer-events-none"
                       >
                         ${fmtPrice(t.val, activeSymbol.tick)}
                       </span>
@@ -4491,7 +4521,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                       style={{ top: `${crosshairPos.yPct}%` }}
                       className="absolute right-1 -translate-y-1/2 z-30 flex justify-end"
                     >
-                      <span className="font-mono text-[10px] sm:text-[10.5px] px-1.5 py-0.5 rounded bg-blue-700 dark:bg-cyan-950/95 text-white dark:text-cyan-200 border border-blue-600 dark:border-cyan-400/75 font-extrabold shadow-lg tabular-nums whitespace-nowrap">
+                      <span className="font-sans text-[10px] sm:text-[10.5px] px-1.5 py-0.5 rounded bg-blue-700 dark:bg-cyan-950/95 text-white dark:text-cyan-200 border border-blue-600 dark:border-cyan-400/75 font-extrabold shadow-lg tabular-nums whitespace-nowrap">
                         ${fmtPrice(crosshairPos.price, activeSymbol.tick)}
                       </span>
                     </div>
@@ -4532,7 +4562,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                           <div className={`w-full ${lvl.lineClass}`} />
 
                           <div
-                            className={`absolute left-1/3 -translate-x-1/2 inline-flex items-center rounded border text-[11px] font-mono font-extrabold whitespace-nowrap shadow-lg tabular-nums overflow-hidden ${
+                            className={`absolute left-1/3 -translate-x-1/2 inline-flex items-center rounded border text-[11px] font-sans font-extrabold whitespace-nowrap shadow-lg tabular-nums overflow-hidden ${
                               isActiveDraggingThis
                                 ? 'bg-gray-900 dark:bg-[#0b1324] text-white border-gray-900 dark:border-white ring-1 ring-gray-900 dark:ring-white'
                                 : lvl.pillClass || 'bg-white/95 dark:bg-[#070b14]/95 text-gray-900 dark:text-slate-100 border-gray-300 dark:border-slate-600'
@@ -4686,7 +4716,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                           >
                             {!lvl.isCmp && (
                               <span
-                                className={`ml-2 -translate-y-1/2 px-2 py-0.5 rounded text-[10px] sm:text-[10.5px] font-mono font-extrabold whitespace-nowrap tabular-nums shadow ${
+                                className={`ml-2 -translate-y-1/2 px-2 py-0.5 rounded text-[10px] sm:text-[10.5px] font-sans font-extrabold whitespace-nowrap tabular-nums shadow ${
                                   lvl.id === 'high23h'
                                     ? 'bg-fuchsia-50/95 dark:bg-fuchsia-950/95 text-fuchsia-700 dark:text-fuchsia-100 border border-fuchsia-300 dark:border-fuchsia-400/75'
                                     : lvl.id === 'low23h'
@@ -4710,7 +4740,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                           className="absolute right-1 -translate-y-1/2 flex items-center justify-end z-20 pointer-events-none"
                         >
                           <span
-                            className={`font-mono text-[10px] sm:text-[10.5px] px-1.5 py-0.5 rounded text-right tabular-nums whitespace-nowrap inline-flex items-center gap-0.5 ${
+                            className={`font-sans text-[10px] sm:text-[10.5px] px-1.5 py-0.5 rounded text-right tabular-nums whitespace-nowrap inline-flex items-center gap-0.5 ${
                               lvl.badgeClass
                             }`}
                           >
@@ -4756,7 +4786,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                       <span
                         key={`xaxis-${b.index}`}
                         style={{ left: `${cx}%` }}
-                        className={`absolute top-1/2 -translate-y-1/2 ${alignClass} text-[11px] font-mono font-medium text-gray-600 dark:text-slate-300 whitespace-nowrap tabular-nums`}
+                        className={`absolute top-1/2 -translate-y-1/2 ${alignClass} text-[11px] font-sans font-medium text-gray-600 dark:text-slate-300 whitespace-nowrap tabular-nums`}
                       >
                         #{b.index} ({b.time})
                       </span>
@@ -4764,7 +4794,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                   })}
                 </div>
                 <div className="w-20 sm:w-24 shrink-0 border-l border-gray-200 dark:border-[#1f242d] px-1 flex items-center justify-center">
-                  <span className="text-[9px] font-mono font-semibold text-gray-500 dark:text-slate-400 uppercase tracking-tight truncate">
+                  <span className="text-[9px] font-sans font-semibold text-gray-500 dark:text-slate-400 uppercase tracking-tight truncate">
                     Price (USD)
                   </span>
                 </div>
@@ -4791,799 +4821,528 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
               onJumpToLatest={() => updateActiveViewport(cur => ({ ...cur, panOffsetFromRight: 0, followLatest: true }))}
             />
 
-            {/* COMPACT MOBILE / IPAD QUICK STATUS BAR (< lg) — Keeps Chart 100% Width While Exposing Key Strategy Levels & Drawer Trigger */}
-            <div className="flex lg:hidden items-center justify-between gap-2 px-2.5 py-1 bg-gray-50 dark:bg-[#050608] border-t border-gray-200 dark:border-[#1f242d] font-mono text-[10px] shrink-0 overflow-x-auto no-scrollbar">
+            {/* COMPACT MOBILE / IPAD QUICK STATUS BAR (< lg) */}
+            <div className="flex lg:hidden items-center justify-between gap-2 px-2.5 py-1.5 bg-gray-50 dark:bg-[#050608] border-t border-gray-200 dark:border-[#1f242d] font-sans text-[11px] shrink-0 overflow-x-auto no-scrollbar">
               <div className="flex items-center gap-2 whitespace-nowrap tabular-nums">
-                <span className="font-extrabold text-gray-900 dark:text-white">{activeSymbol.epic}</span>
-                <span className="text-amber-700 dark:text-amber-300 font-bold">${fmtPrice(activeSymbol.cmp, activeSymbol.tick)}</span>
-                <span className="text-blue-700 dark:text-cyan-400">Brick ${fmtPrice(activeSymbol.brickSize, activeSymbol.tick)}</span>
-                <span className="text-gray-600 dark:text-slate-400">
-                  {isBullTrend ? `BUY1 $${fmtPrice(displayBuy1, activeSymbol.tick)}` : `SELL1 $${fmtPrice(displaySell1, activeSymbol.tick)}`}
+                <span className="font-extrabold text-slate-900 dark:text-white">
+                  {displayChartShortName(activeSymbol).primary}
                 </span>
-                <span className="text-rose-600 dark:text-rose-400">SL ${fmtPrice(activeRevStopLoss, activeSymbol.tick)}</span>
+                <span className="text-emerald-700 dark:text-emerald-400 font-bold">
+                  {fmtPrice(activeSymbol.cmp, activeSymbol.tick)}
+                </span>
+                <span className="text-slate-500 dark:text-slate-400 font-medium">
+                  Unit: {fmtPrice(activeSymbol.brickSize, activeSymbol.tick)}
+                </span>
               </div>
               <button
                 type="button"
                 onClick={() => setShowMobileRightDrawer(true)}
-                className="px-2 py-0.5 rounded bg-blue-50 dark:bg-cyan-500/15 border border-blue-300 dark:border-cyan-500/40 text-blue-700 dark:text-cyan-300 font-bold whitespace-nowrap shrink-0 flex items-center gap-1"
+                className="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/40 text-emerald-700 dark:text-emerald-300 font-semibold whitespace-nowrap shrink-0 flex items-center gap-1"
               >
                 <Sliders className="w-3 h-3" />
-                <span>Strategy &amp; Levels</span>
+                <span>Trade Panel</span>
               </button>
             </div>
           </div>
 
-          {/* COMPACT 10-SECTION RIGHT-SIDE PANEL (Desktop Permanent/Collapsible Dock + iPad/iPhone Slide-Over Sheet) */}
+          {/* WATCHLIST-STYLE INSTRUMENT PANEL (Desktop Permanent/Collapsible Dock + iPad/iPhone Slide-Over Sheet) */}
           {(() => {
+            const names = displayChartShortName(activeSymbol);
+            const spread = Math.max(
+              activeSymbol.tick,
+              (activeSymbol.ask || activeSymbol.cmp) - (activeSymbol.bid || activeSymbol.cmp)
+            );
+            const leverage = Math.round(activeSymbol.brokerSpecs?.effectiveLeverage || 100);
+            const allocMode = activeSymbol.config?.allocationMode === 'margin' ? 'margin' : 'lot';
+            const minLot = Math.max(
+              0.0001,
+              activeSymbol.brokerSpecs?.minDealSize ?? activeSymbol.minDealSize ?? 0.01
+            );
+            const stepLot = Math.max(
+              0.0001,
+              activeSymbol.brokerSpecs?.minSizeIncrement ?? activeSymbol.dealSizeIncrement ?? minLot
+            );
+            const maxLot =
+              activeSymbol.brokerSpecs?.maxDealSize ?? activeSymbol.maxDealSize ?? 10000;
+            const lotDecimals =
+              stepLot < 0.001 ? 4 : stepLot < 0.01 ? 3 : stepLot < 0.1 ? 2 : stepLot < 1 ? 1 : 0;
+            const snapLot = (raw: number) => {
+              const clamped = Math.min(maxLot, Math.max(minLot, raw));
+              const steps = Math.max(0, Math.round((clamped - minLot) / stepLot));
+              return Number(Math.min(maxLot, minLot + steps * stepLot).toFixed(lotDecimals));
+            };
+
+            const lot1 = activeSymbol.config?.lot1Size > 0 ? activeSymbol.config.lot1Size : minLot;
+            const lot2 = activeSymbol.config?.lot2Size > 0 ? activeSymbol.config.lot2Size : lot1;
+            const stEnabled = Boolean(activeSymbol.config?.useSupertrend);
+            const stDir = activeSymbol.diagnostics?.supertrendDirection ?? activeSymbol.trend;
+            const stBull = stDir !== -1;
+            const greenRun = activeSymbol.greenRun || 0;
+            const redRun = activeSymbol.redRun || 0;
+            const qualifiedBuy =
+              activeSymbol.trend === 1 && greenRun >= (activeSymbol.config?.greenBuy || 2);
+            const qualifiedSell =
+              activeSymbol.trend === -1 && redRun >= (activeSymbol.config?.redSell || 2);
+            const qualifiedDir: 'BUY' | 'SELL' | null = qualifiedBuy
+              ? 'BUY'
+              : qualifiedSell
+              ? 'SELL'
+              : null;
+
+            const change24h = Number(activeSymbol.change24h || 0);
+            const pctSign = change24h >= 0 ? '+' : '';
+            const deltaApprox = Number(((activeSymbol.cmp * change24h) / 100).toFixed(2));
+            const deltaSign = deltaApprox >= 0 ? '+' : '';
+
+            const hardSlBricks = protectionSettings?.hardSlBricks ?? 3.5;
+            const hardSlEnabled = protectionSettings?.hardSlEnabled ?? true;
+            const leg2TrailingEnabled = protectionSettings?.leg2TrailingEnabled ?? true;
+
+            const lotMult =
+              activeSymbol.brokerSpecs?.lotSize && activeSymbol.brokerSpecs.lotSize > 0
+                ? activeSymbol.brokerSpecs.lotSize
+                : 1;
+            const symAvail =
+              activeSymbol.diagnostics?.availableMargin && activeSymbol.diagnostics.availableMargin > 0
+                ? activeSymbol.diagnostics.availableMargin
+                : primaryAccount?.availableMargin ?? 0;
+            const riskPerLotUnitUsd =
+              activeSymbol.brickSize > 0 ? activeSymbol.brickSize * hardSlBricks * lotMult : 0;
+            const activeTotalLots =
+              allocMode === 'lot'
+                ? lot1 + lot2
+                : (activeSymbol.diagnostics?.proposedQtyLeg1 || lot1) +
+                  (activeSymbol.diagnostics?.proposedQtyLeg2 || lot2);
+            const estRiskUsd = riskPerLotUnitUsd > 0 ? activeTotalLots * riskPerLotUnitUsd : 0;
+            const estRiskPct = symAvail > 0 ? (estRiskUsd / symAvail) * 100 : 0;
+
+            const applyRiskQuickSize = (targetPct: number) => {
+              if (symAvail <= 0 || riskPerLotUnitUsd <= 0) return;
+              const targetUsd = symAvail * (targetPct / 100);
+              const perLegRaw = targetUsd / (2 * riskPerLotUnitUsd);
+              const steps = Math.max(0, Math.floor((perLegRaw - minLot) / stepLot));
+              const snapped = Number(Math.min(maxLot, minLot + steps * stepLot).toFixed(lotDecimals));
+              setManualQuantity(String(snapped));
+              onUpdateSymbolConfig(activeSymbol.epic, {
+                allocationMode: 'lot',
+                lot1Size: snapped,
+                lot2Size: snapped,
+              });
+            };
+
             const renderCompactRightPanelContent = (isMobileSheet: boolean) => (
-              <div className="space-y-2 font-mono text-xs">
+              <div className="space-y-3 font-sans">
                 {/* Mobile Sheet Header */}
                 {isMobileSheet && (
-                  <div className="flex items-center justify-between pb-1.5 border-b border-gray-200 dark:border-[#1f242d]">
-                    <span className="text-xs font-extrabold text-blue-700 dark:text-cyan-300 uppercase tracking-wider">
-                      Instrument &amp; Renko Strategy Panel
+                  <div className="flex items-center justify-between pb-2 border-b border-slate-200 dark:border-[#1f2937]">
+                    <span className="text-[13px] font-bold text-slate-900 dark:text-white tracking-tight">
+                      {names.primary} · Trade Panel
                     </span>
                     <button
                       type="button"
                       onClick={() => setShowMobileRightDrawer(false)}
-                      className="px-2 py-0.5 rounded bg-gray-100 hover:bg-gray-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-gray-800 dark:text-slate-200 text-xs font-bold"
+                      className="h-7 px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer"
                     >
-                      Close ✕
+                      Close
                     </button>
                   </div>
                 )}
 
-                {/* CARD A: SECTIONS 1–9 (Instrument, CMP, Bid/Ask, ATR/Brick, Signal, Levels, SL/TP, Positions, Margin, Mode) */}
-                <div className="rounded-xl p-2.5 bg-white dark:bg-[#0b0d11] border border-gray-200 dark:border-[#1f242d] space-y-2 shadow-xs dark:shadow-none">
-                  {/* Section 1 & 9: Selected Instrument, Data Source & MANUAL/AUTO Execution Mode */}
-                  <div className="flex items-center justify-between gap-1.5">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <div
-                        className={`w-7 h-7 rounded-lg flex items-center justify-center font-mono font-bold text-[10px] tracking-wider shrink-0 border ${activeMeta.tagClass}`}
-                      >
-                        {activeMeta.tag}
+                {/* Unified Instrument Panel Card (Matches Watchlists Card — No Mini Sparkline) */}
+                <div
+                  className={`rounded-2xl bg-white dark:bg-[#0e131b] border border-slate-200/90 dark:border-[#1f2937] p-3.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] space-y-3.5 transition-colors ${
+                    flashDir === 'up'
+                      ? 'animate-flash-up'
+                      : flashDir === 'down'
+                      ? 'animate-flash-down'
+                      : ''
+                  }`}
+                >
+                  {/* Top Header: Symbol Name & H / S / L */}
+                  <div className="space-y-2.5">
+                    <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
+                      <div className="flex items-baseline gap-1.5 min-w-0">
+                        <Check
+                          className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0 self-center"
+                          strokeWidth={2.6}
+                        />
+                        <span className="text-[15px] font-extrabold tracking-tight text-slate-950 dark:text-white truncate">
+                          {names.primary}
+                        </span>
+                        <span className="text-[11.5px] font-medium text-slate-400 dark:text-slate-500 truncate">
+                          {names.secondary}
+                        </span>
                       </div>
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1">
-                          <span className="text-sm font-extrabold text-gray-900 dark:text-white tracking-tight leading-none">
-                            {activeSymbol.epic}
-                          </span>
-                          {activeSymbol.dataSource === 'CAPITAL' ? (
-                            <span className="text-[8px] font-bold px-1 py-0.5 rounded bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-500/30">
-                              LIVE
-                            </span>
-                          ) : activeSymbol.dataSource === 'EXNESS' ? (
-                            <span className="text-[8px] font-bold px-1 py-0.5 rounded bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-500/30">
-                              EXNESS LIVE
-                            </span>
-                          ) : activeSymbol.dataSource === 'YAHOO' ? (
-                            <span className="text-[8px] font-bold px-1 py-0.5 rounded bg-amber-50 dark:bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-500/40">
-                              FALLBACK
-                            </span>
-                          ) : (
-                            <span className="text-[8px] font-bold px-1 py-0.5 rounded bg-blue-50 dark:bg-cyan-500/15 text-blue-700 dark:text-cyan-300 border border-blue-200 dark:border-cyan-500/40">
-                              CACHED SEED
-                            </span>
-                          )}
-                        </div>
-                        <div className="text-[10px] text-gray-500 dark:text-slate-400 font-sans truncate">
-                          {activeMeta.subtitle}
-                        </div>
+
+                      <div className="text-[10.5px] font-medium text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
+                        H: {fmtPrice(activeSymbol.high23h, activeSymbol.tick)} &nbsp;S:{' '}
+                        {fmtPrice(spread, activeSymbol.tick)} &nbsp;L:{' '}
+                        {fmtPrice(activeSymbol.low23h, activeSymbol.tick)}
                       </div>
                     </div>
 
-                    {/* Exact Capital.com-style Oval Sliding Toggle Switch for MANUAL / AUTO (matches Dark/Light theme switch) */}
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={isAuto}
-                      aria-label={isAuto ? `Switch ${activeSymbol.epic} to MANUAL mode` : `Switch ${activeSymbol.epic} to AUTO mode`}
-                      title={
-                        isAuto
-                          ? `${activeSymbol.epic} is in AUTO mode — slide left for MANUAL`
-                          : `${activeSymbol.epic} is in MANUAL mode — slide right to activate AUTO`
-                      }
-                      disabled={switchingMode}
-                      onClick={() => void handleSlideExecutionMode(!isAuto)}
-                      className={`relative inline-flex items-center w-[128px] h-[30px] p-[3px] rounded-full border transition-colors cursor-pointer shrink-0 select-none disabled:opacity-60 ${
-                        'bg-[#fafafa] border-[#d8cfc8] hover:border-[#b07d56] dark:bg-[#12151c] dark:border-[#2d3440] dark:hover:border-[#b07d56]'
-                      }`}
-                    >
-                      {/* Sliding Pill Knob (Warm Bronze on MANUAL, Emerald on AUTO) */}
-                      <span
-                        aria-hidden="true"
-                        className={`absolute top-[3px] left-[3px] w-[60px] h-[22px] rounded-full shadow-xs transition-transform duration-200 ease-out ${
-                          isAuto
-                            ? 'translate-x-[60px] bg-emerald-600'
-                            : 'translate-x-0 bg-[#b07d56]'
-                        }`}
-                      />
-                      <span className="relative z-10 grid grid-cols-2 w-full text-[10px] font-bold tracking-wide leading-none text-center">
-                        <span
-                          className={`transition-colors duration-200 ${
-                            !isAuto ? 'text-white' : 'text-gray-500 dark:text-slate-400'
+                    {/* Delta + Unit on Left, Direct SELL / BUY Execution Boxes + Leverage on Right */}
+                    <div className="flex items-start justify-between gap-2.5">
+                      <div className="min-w-0 flex-1 space-y-1 pt-0.5">
+                        <div
+                          className={`text-[12.5px] font-semibold tabular-nums ${
+                            change24h >= 0
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : 'text-rose-600 dark:text-rose-400'
+                          }`}
+                        >
+                          {deltaSign}
+                          {deltaApprox.toFixed(2)} ({pctSign}
+                          {change24h.toFixed(2)}%)
+                        </div>
+                        <div className="text-[11.5px] font-medium text-slate-500 dark:text-slate-400 tabular-nums">
+                          Unit: {fmtPrice(activeSymbol.brickSize, activeSymbol.tick)}
+                        </div>
+                      </div>
+
+                      <div className="shrink-0 flex flex-col items-end gap-1.5">
+                        <div className="grid grid-cols-2 gap-1.5 w-[166px]">
+                          <button
+                            type="button"
+                            disabled={submittingManualOrder || emergencyStop}
+                            onClick={() =>
+                              void submitChartLimitOrderDirect('SELL', undefined, 'MARKET', lot1)
+                            }
+                            title={`Instant SELL MARKET (${lot1} Lots) @ ${fmtPrice(
+                              activeSymbol.bid || activeSymbol.cmp,
+                              activeSymbol.tick
+                            )}`}
+                            className="rounded-xl border border-emerald-500/50 dark:border-emerald-500/40 bg-white dark:bg-[#090d14] hover:bg-emerald-50/70 dark:hover:bg-emerald-950/30 disabled:opacity-50 px-2 py-1.5 text-center transition-colors cursor-pointer"
+                          >
+                            <div className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400 leading-none">
+                              {submittingManualOrder && manualOrderDir === 'SELL' ? 'SELLING…' : 'SELL'}
+                            </div>
+                            <div className="text-[13px] font-bold tabular-nums text-emerald-700 dark:text-emerald-300 mt-1 leading-none">
+                              {fmtPrice(activeSymbol.bid || activeSymbol.cmp, activeSymbol.tick)}
+                            </div>
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={submittingManualOrder || emergencyStop}
+                            onClick={() =>
+                              void submitChartLimitOrderDirect('BUY', undefined, 'MARKET', lot1)
+                            }
+                            title={`Instant BUY MARKET (${lot1} Lots) @ ${fmtPrice(
+                              activeSymbol.ask || activeSymbol.cmp,
+                              activeSymbol.tick
+                            )}`}
+                            className="rounded-xl border border-emerald-500/50 dark:border-emerald-500/40 bg-white dark:bg-[#090d14] hover:bg-emerald-50/70 dark:hover:bg-emerald-950/30 disabled:opacity-50 px-2 py-1.5 text-center transition-colors cursor-pointer"
+                          >
+                            <div className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400 leading-none">
+                              {submittingManualOrder && manualOrderDir === 'BUY' ? 'BUYING…' : 'BUY'}
+                            </div>
+                            <div className="text-[13px] font-bold tabular-nums text-emerald-700 dark:text-emerald-300 mt-1 leading-none">
+                              {fmtPrice(activeSymbol.ask || activeSymbol.cmp, activeSymbol.tick)}
+                            </div>
+                          </button>
+                        </div>
+
+                        <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 tabular-nums">
+                          {leverage}x Real
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Mode & Sizing Controls */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-slate-100 dark:border-[#1c2432]">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[11.5px] font-medium text-slate-500 dark:text-slate-400">
+                        Mode
+                      </span>
+                      <div className="inline-flex p-0.5 rounded-lg bg-slate-100 dark:bg-[#090d14] border border-slate-200/80 dark:border-[#1f2937]">
+                        <button
+                          type="button"
+                          disabled={switchingMode}
+                          onClick={() => {
+                            if (isAuto) void handleSlideExecutionMode(false);
+                          }}
+                          className={`px-2 h-7 rounded-md text-[11px] font-bold transition-colors cursor-pointer disabled:opacity-60 ${
+                            !isAuto
+                              ? 'bg-white dark:bg-[#1a2232] text-slate-900 dark:text-white shadow-2xs'
+                              : 'text-slate-500 dark:text-slate-400'
                           }`}
                         >
                           MANUAL
-                        </span>
-                        <span
-                          className={`transition-colors duration-200 ${
-                            isAuto ? 'text-white' : 'text-gray-500 dark:text-slate-400'
+                        </button>
+                        <button
+                          type="button"
+                          disabled={switchingMode}
+                          onClick={() => {
+                            if (!isAuto) void handleSlideExecutionMode(true);
+                          }}
+                          className={`px-2 h-7 rounded-md text-[11px] font-bold transition-colors cursor-pointer disabled:opacity-60 ${
+                            isAuto
+                              ? 'bg-emerald-600 text-white shadow-2xs'
+                              : 'text-slate-500 dark:text-slate-400'
                           }`}
                         >
                           AUTO
-                        </span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[11.5px] font-medium text-slate-500 dark:text-slate-400">
+                        Sizing
                       </span>
-                    </button>
+                      <div className="inline-flex p-0.5 rounded-lg bg-slate-100 dark:bg-[#090d14] border border-slate-200/80 dark:border-[#1f2937]">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateSymbolConfig(activeSymbol.epic, { allocationMode: 'margin' })
+                          }
+                          className={`px-2 h-7 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
+                            allocMode === 'margin'
+                              ? 'bg-white dark:bg-[#1a2232] text-slate-900 dark:text-white shadow-2xs'
+                              : 'text-slate-500 dark:text-slate-400'
+                          }`}
+                        >
+                          Margin
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateSymbolConfig(activeSymbol.epic, { allocationMode: 'lot' })
+                          }
+                          className={`px-2 h-7 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
+                            allocMode === 'lot'
+                              ? 'bg-white dark:bg-[#1a2232] text-slate-900 dark:text-white shadow-2xs'
+                              : 'text-slate-500 dark:text-slate-400'
+                          }`}
+                        >
+                          Lot Size
+                        </button>
+                      </div>
+                    </div>
                   </div>
 
-                  {/* Section 1, 2 & 3: Current Market Price, Bid/Ask, ATR(23h) & Renko Brick Size */}
-                  <div
-                    className={`rounded-lg bg-gray-50 dark:bg-[#12161f] border border-gray-200 dark:border-[#1f242d] p-2.5 transition-colors ${
-                      flashDir === 'up' ? 'animate-flash-up' : flashDir === 'down' ? 'animate-flash-down' : ''
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-1.5">
-                      <div>
-                        <div className="text-[10.5px] uppercase tracking-wider text-gray-500 dark:text-slate-300 font-semibold">
-                          CURRENT MARKET PRICE
-                        </div>
-                        <div className="flex items-baseline gap-1.5 mt-0.5">
-                          <span className="text-lg font-extrabold text-gray-900 dark:text-white tracking-tight tabular-nums leading-none">
-                            ${fmtPrice(activeSymbol.cmp, activeSymbol.tick)}
-                          </span>
-                          <span
-                            className={`text-xs font-bold tabular-nums ${
-                              (activeSymbol.change24h || 0) >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
-                            }`}
-                          >
-                            {(activeSymbol.change24h || 0) >= 0 ? '+' : ''}
-                            {(activeSymbol.change24h || 0).toFixed(2)}%
-                          </span>
-                        </div>
-                      </div>
-
-                      <span
-                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-bold border shrink-0 ${
-                          isBullTrend
-                            ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-500/45'
-                            : 'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border-rose-300 dark:border-rose-500/45'
-                        }`}
-                      >
-                        {isBullTrend
-                          ? `↗ BULL (${activeSymbol.greenRun || 1}G)`
-                          : `↘ BEAR (${activeSymbol.redRun || 1}R)`}
+                  {/* Order Lot 1 & Order Lot 2 (or Margin 1 % & Margin 2 %) Row */}
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="h-10 px-2.5 rounded-xl border border-slate-200 dark:border-[#243043] bg-slate-50/70 dark:bg-[#090d14] flex items-center justify-between gap-1.5">
+                      <span className="text-[11.5px] font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                        {allocMode === 'lot' ? 'Order Lot 1' : 'Margin 1 %'}
                       </span>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-1.5 mt-2 pt-2 border-t border-gray-200 dark:border-[#1f242d] text-[11px] text-gray-600 dark:text-slate-300 tabular-nums">
-                      <div>
-                        Bid: <span className="text-gray-900 dark:text-white font-semibold">${fmtPrice(activeSymbol.bid || activeSymbol.cmp, activeSymbol.tick)}</span>
-                      </div>
-                      <div className="text-right">
-                        Ask: <span className="text-gray-900 dark:text-white font-semibold">${fmtPrice(activeSymbol.ask || activeSymbol.cmp, activeSymbol.tick)}</span>
-                      </div>
-                      <div>
-                        ATR({activeSymbol.config.atrLen}):{' '}
-                        <strong className="text-gray-900 dark:text-white">${fmtPrice(activeSymbol.atr23h, activeSymbol.tick)}</strong>
-                      </div>
-                      <div className="text-right">
-                        Brick (/{activeSymbol.config.atrDiv}):{' '}
-                        <strong className="text-blue-700 dark:text-cyan-300">${fmtPrice(activeSymbol.brickSize, activeSymbol.tick)}</strong>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Section 4, 5 & 6: Signal Status, Qualification Progress, Buy 1/2 or Sell 1/2, Reversal SL & Target TP */}
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between text-[11px] px-0.5">
-                      <span className="text-gray-600 dark:text-slate-300">Signal Qualification:</span>
-                      {hasActivePos || isFrozen ? (
-                        <span className="text-amber-700 dark:text-amber-300 font-extrabold flex items-center gap-1">
-                          <Lock className="w-3 h-3 text-amber-600 dark:text-amber-400" />
-                          <span>FROZEN ({activeSymbol.activeSide || (isBullTrend ? 'BUY' : 'SELL')})</span>
-                        </span>
-                      ) : isQualified ? (
-                        <span className={`font-extrabold ${isBullTrend ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
-                          ✓ QUALIFIED {isBullTrend ? 'LONG (2/2)' : 'SHORT (2/2)'}
-                        </span>
-                      ) : (
-                        <span className="text-gray-900 dark:text-white font-bold">
-                          WAITING BRICK ({isBullTrend ? activeSymbol.greenRun % 2 || 1 : activeSymbol.redRun % 2 || 1}/2)
-                        </span>
-                      )}
-                    </div>
-
-                    <div className="rounded-lg bg-gray-50 dark:bg-[#12161f] border border-gray-200 dark:border-[#1f242d] p-1.5 grid grid-cols-2 gap-1.5 text-[11px] tabular-nums">
-                      {isBullTrend ? (
-                        <>
-                          <div className="bg-white dark:bg-[#050608] px-2 py-1.5 rounded border border-gray-200 dark:border-[#1f242d] flex items-center justify-between gap-1">
-                            <span className="text-gray-600 dark:text-slate-300 whitespace-nowrap">BUY 1:</span>
-                            <strong className="text-emerald-600 dark:text-emerald-400 whitespace-nowrap">${fmtPrice(displayBuy1, activeSymbol.tick)}</strong>
-                          </div>
-                          <div className="bg-white dark:bg-[#050608] px-2 py-1.5 rounded border border-gray-200 dark:border-[#1f242d] flex items-center justify-between gap-1">
-                            <span className="text-gray-600 dark:text-slate-300 whitespace-nowrap">
-                              BUY 2:
-                            </span>
-                            <strong className="text-blue-700 dark:text-cyan-300 whitespace-nowrap">${fmtPrice(displayBuy2, activeSymbol.tick)}</strong>
-                          </div>
-                          <div className="bg-white dark:bg-[#050608] px-2 py-1.5 rounded border border-gray-200 dark:border-[#1f242d] flex items-center justify-between gap-1">
-                            <span className="text-rose-700 dark:text-rose-300 whitespace-nowrap">
-                              EXIT LEVEL:
-                            </span>
-                            <strong className="text-rose-600 dark:text-rose-400 whitespace-nowrap">${fmtPrice(activeRevStopLoss, activeSymbol.tick)}</strong>
-                          </div>
-                          <div className="bg-white dark:bg-[#050608] px-2 py-1.5 rounded border border-gray-200 dark:border-[#1f242d] flex items-center justify-between gap-1">
-                            <span className="text-gray-600 dark:text-slate-300 whitespace-nowrap">
-                              TARGET:
-                            </span>
-                            <strong className="text-amber-700 dark:text-amber-300 whitespace-nowrap">${fmtPrice(displayLongTp, activeSymbol.tick)}</strong>
-                          </div>
-                        </>
-                      ) : (
-                        <>
-                          <div className="bg-white dark:bg-[#050608] px-2 py-1.5 rounded border border-gray-200 dark:border-[#1f242d] flex items-center justify-between gap-1">
-                            <span className="text-gray-600 dark:text-slate-300 whitespace-nowrap">SELL 1:</span>
-                            <strong className="text-rose-600 dark:text-rose-400 whitespace-nowrap">${fmtPrice(displaySell1, activeSymbol.tick)}</strong>
-                          </div>
-                          <div className="bg-white dark:bg-[#050608] px-2 py-1.5 rounded border border-gray-200 dark:border-[#1f242d] flex items-center justify-between gap-1">
-                            <span className="text-gray-600 dark:text-slate-300 whitespace-nowrap">
-                              SELL 2:
-                            </span>
-                            <strong className="text-blue-700 dark:text-cyan-300 whitespace-nowrap">${fmtPrice(displaySell2, activeSymbol.tick)}</strong>
-                          </div>
-                          <div className="bg-white dark:bg-[#050608] px-2 py-1.5 rounded border border-gray-200 dark:border-[#1f242d] flex items-center justify-between gap-1">
-                            <span className="text-rose-700 dark:text-rose-300 whitespace-nowrap">
-                              EXIT LEVEL:
-                            </span>
-                            <strong className="text-rose-600 dark:text-rose-400 whitespace-nowrap">${fmtPrice(activeRevStopLoss, activeSymbol.tick)}</strong>
-                          </div>
-                          <div className="bg-white dark:bg-[#050608] px-2 py-1.5 rounded border border-gray-200 dark:border-[#1f242d] flex items-center justify-between gap-1">
-                            <span className="text-gray-600 dark:text-slate-300 whitespace-nowrap">
-                              TARGET:
-                            </span>
-                            <strong className="text-amber-700 dark:text-amber-300 whitespace-nowrap">${fmtPrice(displayShortTp, activeSymbol.tick)}</strong>
-                          </div>
-                        </>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Section 7 & 8: Direct User-Selected Lot Size Card (No Margin % Fluctuation) */}
-                  {(() => {
-                    const minLot =
-                      activeSymbol.brokerSpecs?.minDealSize || activeSymbol.minDealSize || 0.01;
-                    const stepLot =
-                      activeSymbol.brokerSpecs?.minSizeIncrement ||
-                      activeSymbol.dealSizeIncrement ||
-                      minLot;
-                    const maxLot =
-                      activeSymbol.brokerSpecs?.maxDealSize || activeSymbol.maxDealSize || 10000;
-                    const lotDecimals =
-                      stepLot < 0.001 ? 4 : stepLot < 0.01 ? 3 : stepLot < 0.1 ? 2 : stepLot < 1 ? 1 : 0;
-                    const snapLotVal = (raw: number) => {
-                      const clamped = Math.min(maxLot, Math.max(minLot, raw));
-                      return Number((Math.round(clamped / stepLot) * stepLot).toFixed(lotDecimals));
-                    };
-
-                    const currentLot1 =
-                      activeSymbol.config.lot1Size > 0 ? activeSymbol.config.lot1Size : minLot;
-                    const currentLot2 =
-                      activeSymbol.config.lot2Size > 0 ? activeSymbol.config.lot2Size : currentLot1;
-
-                    const lotMultipliers = [1, 2, 5, 10, 25];
-                    const lotPresets = lotMultipliers.map(mult => snapLotVal(minLot * mult));
-
-                    const specs = activeSymbol.brokerSpecs;
-                    const marginFactorPct =
-                      specs?.marginFactorPct && specs.marginFactorPct > 0 ? specs.marginFactorPct : 0;
-                    const lotSizeMult = specs?.lotSize && specs.lotSize > 0 ? specs.lotSize : 0;
-                    const refPx = activeSymbol.ask || activeSymbol.cmp || 0;
-                    const marginPerLotUnitUsd =
-                      marginFactorPct > 0 && lotSizeMult > 0 && refPx > 0
-                        ? refPx * lotSizeMult * (marginFactorPct / 100)
-                        : 0;
-                    const estTwoLegLotMarginUsd = Number(
-                      ((currentLot1 + currentLot2) * marginPerLotUnitUsd).toFixed(2)
-                    );
-                    const availMarginUsd =
-                      activeSymbol.diagnostics?.availableMargin ??
-                      portfolios[0]?.availableMargin ??
-                      0;
-
-                    return (
-                      <div className="rounded-xl border border-gray-200 dark:border-[#1f242d] bg-gray-50/70 dark:bg-[#0b0d11] p-2.5 space-y-2">
-                        <div className="flex items-center justify-between gap-1.5">
-                          <div className="flex items-center gap-1.5 text-gray-900 dark:text-white font-bold text-xs min-w-0">
-                            <Sliders className="w-3.5 h-3.5 text-[#b07d56] dark:text-[#d8a77e] shrink-0" />
-                            <span className="truncate">Lot Size</span>
-                          </div>
-                          <span className="text-[10px] font-semibold text-gray-600 dark:text-[#a1a8b3] tabular-nums whitespace-nowrap shrink-0">
-                            Min {minLot} · Step {stepLot}
-                          </span>
-                        </div>
-
-                        {/* 5 Quick-Select Lot Presets based on Capital.com minDealSize */}
-                        <div className="grid grid-cols-5 gap-1.5 text-[11px] tabular-nums">
-                          {lotPresets.map(presetLot => {
-                            const isSelected =
-                              Math.abs(currentLot1 - presetLot) < stepLot * 0.25 &&
-                              Math.abs(currentLot2 - presetLot) < stepLot * 0.25;
-                            return (
-                              <button
-                                key={presetLot}
-                                type="button"
-                                onClick={() => {
-                                  setManualQuantity(String(presetLot));
-                                  onUpdateSymbolConfig(activeSymbol.epic, {
-                                    allocationMode: 'lot',
-                                    lot1Size: presetLot,
-                                    lot2Size: presetLot,
-                                  });
-                                }}
-                                className={`py-1.5 rounded-lg text-center transition cursor-pointer ${
-                                  isSelected
-                                    ? 'bg-[#b07d56]/15 dark:bg-[#b07d56]/20 border border-[#b07d56] text-[#8d5d39] dark:text-[#d8a77e] font-bold shadow-2xs'
-                                    : 'bg-white hover:bg-gray-50 dark:bg-[#12151c] dark:hover:bg-[#1a1f29] border border-gray-200 dark:border-[#262e3f] text-gray-800 dark:text-[#e5e7eb] font-semibold'
-                                }`}
-                              >
-                                {presetLot}
-                              </button>
-                            );
-                          })}
-                        </div>
-
-                        {/* Editable Order Lot 1 Size & Order Lot 2 Size Inputs — Strictly Baseline Aligned */}
-                        <div className="grid grid-cols-2 gap-2 pt-0.5 items-stretch">
-                          <div className="flex flex-col justify-between min-w-0">
-                            <label className="block text-[10.5px] leading-tight text-gray-600 dark:text-[#e5e7eb] font-medium mb-1 truncate" title={`Order Lot 1 Size (Min ${minLot})`}>
-                              Order Lot 1 (Min {minLot})
-                            </label>
-                            <input
-                              type="number"
-                              min={minLot}
-                              max={maxLot}
-                              step={stepLot}
-                              value={currentLot1}
-                              onChange={e => {
-                                const raw = parseFloat(e.target.value);
-                                if (!Number.isFinite(raw) || raw <= 0) return;
-                                const snapped = snapLotVal(raw);
-                                setManualQuantity(String(snapped));
-                                onUpdateSymbolConfig(activeSymbol.epic, {
-                                  allocationMode: 'lot',
-                                  lot1Size: snapped,
-                                  lot2Size: currentLot2,
-                                });
-                              }}
-                              className="w-full h-9 px-2.5 rounded-lg bg-white dark:bg-[#08090c] border border-gray-300 dark:border-[#262e3f] text-gray-900 dark:text-white font-bold text-xs tabular-nums focus:outline-none focus:border-[#b07d56]"
-                            />
-                          </div>
-
-                          <div className="flex flex-col justify-between min-w-0">
-                            <label className="block text-[10.5px] leading-tight text-gray-600 dark:text-[#e5e7eb] font-medium mb-1 truncate" title="Order Lot 2 Size">
-                              Order Lot 2
-                            </label>
-                            <input
-                              type="number"
-                              min={minLot}
-                              max={maxLot}
-                              step={stepLot}
-                              value={currentLot2}
-                              onChange={e => {
-                                const raw = parseFloat(e.target.value);
-                                if (!Number.isFinite(raw) || raw <= 0) return;
-                                const snapped = snapLotVal(raw);
-                                onUpdateSymbolConfig(activeSymbol.epic, {
-                                  allocationMode: 'lot',
-                                  lot1Size: currentLot1,
-                                  lot2Size: snapped,
-                                });
-                              }}
-                              className="w-full h-9 px-2.5 rounded-lg bg-white dark:bg-[#08090c] border border-gray-300 dark:border-[#262e3f] text-gray-900 dark:text-white font-bold text-xs tabular-nums focus:outline-none focus:border-[#b07d56]"
-                            />
-                          </div>
-                        </div>
-
-                        {/* Informational Summary Bar */}
-                        <div className="rounded-lg bg-emerald-50/90 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-500/35 px-2.5 py-1.5 flex items-center justify-between gap-1.5 text-[11px] tabular-nums">
-                          <div className="flex items-center gap-1.5 text-emerald-800 dark:text-emerald-300 font-bold truncate">
-                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                            <span className="truncate">
-                              Lots: {currentLot1} + {currentLot2}
-                            </span>
-                          </div>
-                          <div
-                            className="text-gray-700 dark:text-[#e5e7eb] font-semibold whitespace-nowrap shrink-0"
-                            title={
-                              availMarginUsd > 0
-                                ? `Broker Available Margin: $${availMarginUsd.toFixed(2)}`
-                                : undefined
-                            }
-                          >
-                            <span className="text-gray-300 dark:text-[#2d3440] mr-1.5">|</span>
-                            Est. Margin:{' '}
-                            <strong className="text-gray-900 dark:text-white">
-                              {marginPerLotUnitUsd > 0
-                                ? `$${estTwoLegLotMarginUsd.toFixed(2)}`
-                                : 'Syncing...'}
-                            </strong>
-                          </div>
-                        </div>
-
-                        {/* Live Hard SL Risk Preview + Quick-Size (10%, 20%, 50%) */}
-                        {(() => {
-                          const slBricks = protectionSettings?.hardSlBricks ?? 3.5;
-                          const effectiveLotMult = lotSizeMult > 0 ? lotSizeMult : 1;
-                          const riskPerLotUnitUsd =
-                            activeSymbol.brickSize > 0
-                              ? activeSymbol.brickSize * slBricks * effectiveLotMult
-                              : 0;
-                          const estHardSlRiskUsd =
-                            riskPerLotUnitUsd > 0
-                              ? (currentLot1 + currentLot2) * riskPerLotUnitUsd
-                              : 0;
-                          const estHardSlRiskPct =
-                            availMarginUsd > 0 ? (estHardSlRiskUsd / availMarginUsd) * 100 : 0;
-
-                          const applyQuickRiskPct = (targetPct: number) => {
-                            if (availMarginUsd <= 0 || riskPerLotUnitUsd <= 0) return;
-                            const targetUsd = availMarginUsd * (targetPct / 100);
-                            const perLegRaw = targetUsd / (2 * riskPerLotUnitUsd);
-                            const steps = Math.max(0, Math.floor((perLegRaw - minLot) / stepLot));
-                            const snapped = Number(
-                              Math.min(maxLot, minLot + steps * stepLot).toFixed(lotDecimals)
-                            );
+                      <input
+                        type="number"
+                        step={allocMode === 'lot' ? stepLot : 1}
+                        min={allocMode === 'lot' ? minLot : 1}
+                        max={allocMode === 'lot' ? maxLot : 100}
+                        value={allocMode === 'lot' ? lot1 : activeSymbol.config.lot1MarginPct}
+                        onChange={e => {
+                          const val = parseFloat(e.target.value);
+                          if (!Number.isFinite(val) || val <= 0) return;
+                          if (allocMode === 'lot') {
+                            const snapped = snapLot(val);
                             setManualQuantity(String(snapped));
                             onUpdateSymbolConfig(activeSymbol.epic, {
                               allocationMode: 'lot',
                               lot1Size: snapped,
+                            });
+                          } else {
+                            onUpdateSymbolConfig(activeSymbol.epic, {
+                              allocationMode: 'margin',
+                              lot1MarginPct: val,
+                            });
+                          }
+                        }}
+                        className="w-16 text-right bg-transparent text-[13px] font-bold tabular-nums text-slate-900 dark:text-white focus:outline-none"
+                      />
+                    </label>
+
+                    <label className="h-10 px-2.5 rounded-xl border border-slate-200 dark:border-[#243043] bg-slate-50/70 dark:bg-[#090d14] flex items-center justify-between gap-1.5">
+                      <span className="text-[11.5px] font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                        {allocMode === 'lot' ? 'Order Lot 2' : 'Margin 2 %'}
+                      </span>
+                      <input
+                        type="number"
+                        step={allocMode === 'lot' ? stepLot : 1}
+                        min={allocMode === 'lot' ? minLot : 1}
+                        max={allocMode === 'lot' ? maxLot : 100}
+                        value={allocMode === 'lot' ? lot2 : activeSymbol.config.lot2MarginPct}
+                        onChange={e => {
+                          const val = parseFloat(e.target.value);
+                          if (!Number.isFinite(val) || val <= 0) return;
+                          if (allocMode === 'lot') {
+                            const snapped = snapLot(val);
+                            onUpdateSymbolConfig(activeSymbol.epic, {
+                              allocationMode: 'lot',
                               lot2Size: snapped,
                             });
-                          };
-
-                          return (
-                            <div className="rounded-lg bg-white dark:bg-[#0d1118] border border-gray-200 dark:border-[#242c3b] px-2.5 py-1.5 flex items-center justify-between gap-1.5 text-[10.5px] tabular-nums">
-                              <div className="truncate text-gray-600 dark:text-slate-300">
-                                <span className="text-gray-400 dark:text-slate-500">
-                                  {slBricks}B Hard SL Risk:{' '}
-                                </span>
-                                <strong
-                                  className={
-                                    estHardSlRiskPct > 50
-                                      ? 'text-rose-600 dark:text-rose-400'
-                                      : estHardSlRiskPct > 25
-                                      ? 'text-amber-600 dark:text-amber-400'
-                                      : 'text-gray-900 dark:text-white'
-                                  }
-                                >
-                                  ${estHardSlRiskUsd.toFixed(2)}
-                                </strong>
-                                {availMarginUsd > 0 && (
-                                  <span className="text-gray-500 dark:text-slate-400">
-                                    {' '}
-                                    ({estHardSlRiskPct.toFixed(1)}%)
-                                  </span>
-                                )}
-                              </div>
-                              <div className="flex items-center gap-1 shrink-0">
-                                {[10, 20, 50].map(pct => (
-                                  <button
-                                    key={pct}
-                                    type="button"
-                                    disabled={availMarginUsd <= 0 || riskPerLotUnitUsd <= 0}
-                                    onClick={() => applyQuickRiskPct(pct)}
-                                    title={`Auto-size Lot 1 & Lot 2 so ${slBricks}B Hard SL risks ~${pct}% of available balance`}
-                                    className="px-1.5 py-0.5 rounded bg-gray-100 hover:bg-emerald-50 dark:bg-[#171d29] dark:hover:bg-emerald-950/40 border border-gray-200 dark:border-[#2a3345] text-[10px] font-bold text-gray-700 dark:text-slate-200 hover:text-emerald-700 dark:hover:text-emerald-300 cursor-pointer disabled:opacity-40"
-                                  >
-                                    {pct}%
-                                  </button>
-                                ))}
-                              </div>
-                            </div>
-                          );
-                        })()}
-
-                        {/* Direct Chart Market Execution Row (SELL MARKET / BUY MARKET using active Lot 1 size) */}
-                        <div className="grid grid-cols-2 gap-2 pt-0.5">
-                          <button
-                            type="button"
-                            disabled={submittingManualOrder || emergencyStop}
-                            onClick={() => void submitChartLimitOrderDirect('SELL', undefined, 'MARKET', currentLot1)}
-                            className="py-2 px-2 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white transition shadow-xs cursor-pointer flex flex-col items-center justify-center leading-tight"
-                          >
-                            <span className="text-[11px] font-extrabold tracking-wide">
-                              {submittingManualOrder && manualOrderDir === 'SELL' ? 'PLACING...' : `SELL MARKET (${currentLot1})`}
-                            </span>
-                            <span className="text-[10px] opacity-90 tabular-nums mt-0.5">
-                              Bid ${fmtPrice(activeSymbol.bid || activeSymbol.cmp, activeSymbol.tick)}
-                            </span>
-                          </button>
-                          <button
-                            type="button"
-                            disabled={submittingManualOrder || emergencyStop}
-                            onClick={() => void submitChartLimitOrderDirect('BUY', undefined, 'MARKET', currentLot1)}
-                            className="py-2 px-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white transition shadow-xs cursor-pointer flex flex-col items-center justify-center leading-tight"
-                          >
-                            <span className="text-[11px] font-extrabold tracking-wide">
-                              {submittingManualOrder && manualOrderDir === 'BUY' ? 'PLACING...' : `BUY MARKET (${currentLot1})`}
-                            </span>
-                            <span className="text-[10px] opacity-90 tabular-nums mt-0.5">
-                              Ask ${fmtPrice(activeSymbol.ask || activeSymbol.cmp, activeSymbol.tick)}
-                            </span>
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })()}
-
-                  {/* Section 9 Action Banner (Simple & clear: AUTO active status vs MANUAL qualified deploy button) */}
-                  {(emergencyStop ||
-                    hasActivePos ||
-                    isFrozen ||
-                    isAuto ||
-                    (isQualified && !isAuto)) && (
-                    <div>
-                      {emergencyStop ? (
-                        <button
-                          type="button"
-                          onClick={onResumeEmergency}
-                          className="w-full py-2 px-2.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 shadow transition cursor-pointer"
-                        >
-                          <ShieldAlert className="w-4 h-4 shrink-0" />
-                          <span>Emergency Stop Active · Click to Resume</span>
-                        </button>
-                      ) : hasActivePos || isFrozen ? (
-                        <div className="w-full py-1.5 px-2.5 rounded-lg border border-amber-300 dark:border-amber-500/45 bg-amber-50 dark:bg-amber-950/20 text-amber-800 dark:text-amber-300 text-[11px] font-bold flex items-center justify-center gap-1.5">
-                          <Lock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
-                          <span className="truncate">{activeSymbol.activeSide || 'WAVE'} Package Active · Locked</span>
-                        </div>
-                      ) : isAuto ? (
-                        <div className="w-full py-2 px-2.5 rounded-lg border border-emerald-300 dark:border-emerald-500/40 bg-emerald-50 dark:bg-emerald-950/25 text-emerald-800 dark:text-emerald-300 text-xs font-extrabold flex items-center justify-center gap-1.5">
-                          <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                          <span>AUTO Mode Active · Manual Mode Disabled</span>
-                        </div>
-                      ) : isQualified && !isAuto ? (
-                        <button
-                          type="button"
-                          disabled={deployingEpic !== null}
-                          onClick={() => handleDeploy(activeSymbol, isBullTrend ? 'BUY' : 'SELL')}
-                          className={`w-full py-2 px-2.5 rounded-lg text-xs font-extrabold flex items-center justify-center gap-1.5 shadow transition cursor-pointer ${
-                            isBullTrend
-                              ? 'bg-[#00b894] hover:bg-[#00a884] text-white'
-                              : 'bg-[#f43f5e] hover:bg-[#e11d48] text-white'
-                          }`}
-                        >
-                          <CheckCircle2 className="w-4 h-4 shrink-0" />
-                          <span>
-                            {deployingEpic === `${activeSymbol.epic}-${isBullTrend ? 'BUY' : 'SELL'}`
-                              ? 'Submitting...'
-                              : isBullTrend
-                              ? `Deploy Qualified Long (${
-                                  activeSymbol.config.lot1Size ||
-                                  activeSymbol.brokerSpecs?.minDealSize ||
-                                  activeSymbol.minDealSize
-                                } + ${
-                                  activeSymbol.config.lot2Size ||
-                                  activeSymbol.config.lot1Size ||
-                                  activeSymbol.brokerSpecs?.minDealSize ||
-                                  activeSymbol.minDealSize
-                                } Lots)`
-                              : `Deploy Qualified Short (${
-                                  activeSymbol.config.lot1Size ||
-                                  activeSymbol.brokerSpecs?.minDealSize ||
-                                  activeSymbol.minDealSize
-                                } + ${
-                                  activeSymbol.config.lot2Size ||
-                                  activeSymbol.config.lot1Size ||
-                                  activeSymbol.brokerSpecs?.minDealSize ||
-                                  activeSymbol.minDealSize
-                                } Lots)`}
-                          </span>
-                        </button>
-                      ) : null}
-                    </div>
-                  )}
-                </div>
-
-                {/* CARD B: SECTION 10 — COLLAPSIBLE RENKO STRATEGY SETTINGS */}
-                <div className="rounded-xl p-2.5 bg-white dark:bg-[#0b0d11] border border-gray-200 dark:border-[#1f242d] space-y-2 shadow-xs dark:shadow-none">
-                  <button
-                    type="button"
-                    onClick={() => setShowStrategyTunerSection(prev => !prev)}
-                    className="w-full flex items-center justify-between text-left"
-                  >
-                    <div className="flex items-center gap-1.5 text-blue-700 dark:text-cyan-400 font-extrabold text-xs">
-                      <Sliders className="w-3.5 h-3.5" />
-                      <span className="text-gray-900 dark:text-white">Renko Strategy Settings</span>
-                    </div>
-                    {showStrategyTunerSection ? (
-                      <ChevronUp className="w-4 h-4 text-gray-500 dark:text-slate-300" />
-                    ) : (
-                      <ChevronDown className="w-4 h-4 text-gray-500 dark:text-slate-300" />
-                    )}
-                  </button>
-
-                  {showStrategyTunerSection && (
-                    <div className="space-y-2 pt-2 border-t border-gray-200 dark:border-[#1f242d]">
-                      <div className="grid grid-cols-2 gap-2">
-                        <div>
-                          <label className="block text-[10.5px] text-gray-600 dark:text-slate-300 mb-1">ATR Length (23h)</label>
-                          <input
-                            type="number"
-                            min={1}
-                            max={50}
-                            value={activeSymbol.config.atrLen}
-                            onChange={e =>
-                              onUpdateSymbolConfig(activeSymbol.epic, {
-                                atrLen: Math.max(1, parseInt(e.target.value, 10) || 5),
-                              })
-                            }
-                            className="w-full bg-gray-50 dark:bg-[#050608] border border-gray-300 dark:border-[#2a3140] rounded px-2.5 py-1 text-gray-900 dark:text-white font-bold text-xs"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-[10.5px] text-gray-600 dark:text-slate-300 mb-1">ATR Divisor</label>
-                          <input
-                            type="number"
-                            step="0.5"
-                            min={0.5}
-                            max={50}
-                            value={activeSymbol.config.atrDiv}
-                            onChange={e =>
-                              onUpdateSymbolConfig(activeSymbol.epic, {
-                                atrDiv: Math.max(0.5, parseFloat(e.target.value) || 5),
-                              })
-                            }
-                            className="w-full bg-gray-50 dark:bg-[#050608] border border-gray-300 dark:border-[#2a3140] rounded px-2.5 py-1 text-gray-900 dark:text-white font-bold text-xs"
-                          />
-                        </div>
-
-                        <div>
-                          <label className="block text-[10.5px] text-emerald-700 dark:text-emerald-400 mb-1">Green = BUY</label>
-                          <input
-                            type="number"
-                            min={1}
-                            max={10}
-                            value={activeSymbol.config.greenBuy}
-                            onChange={e =>
-                              onUpdateSymbolConfig(activeSymbol.epic, {
-                                greenBuy: Math.max(1, parseInt(e.target.value, 10) || 2),
-                              })
-                            }
-                            className="w-full bg-gray-50 dark:bg-[#050608] border border-gray-300 dark:border-[#2a3140] rounded px-2.5 py-1 text-gray-900 dark:text-white font-bold text-xs"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-[10.5px] text-rose-700 dark:text-rose-400 mb-1">Red = EXIT (Locked 1)</label>
-                          <input
-                            type="number"
-                            disabled
-                            value={1}
-                            className="w-full bg-gray-100 dark:bg-[#050608]/60 border border-gray-200 dark:border-[#1f242d] rounded px-2.5 py-1 text-gray-500 dark:text-slate-300 font-bold text-xs cursor-not-allowed"
-                          />
-                        </div>
-
-                        <div>
-                          <label className="block text-[10.5px] text-rose-700 dark:text-rose-400 mb-1">Red = SELL</label>
-                          <input
-                            type="number"
-                            min={1}
-                            max={10}
-                            value={activeSymbol.config.redSell}
-                            onChange={e =>
-                              onUpdateSymbolConfig(activeSymbol.epic, {
-                                redSell: Math.max(1, parseInt(e.target.value, 10) || 2),
-                              })
-                            }
-                            className="w-full bg-gray-50 dark:bg-[#050608] border border-gray-300 dark:border-[#2a3140] rounded px-2.5 py-1 text-gray-900 dark:text-white font-bold text-xs"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-[10.5px] text-emerald-700 dark:text-emerald-400 mb-1">Green = COVER (Locked 1)</label>
-                          <input
-                            type="number"
-                            disabled
-                            value={1}
-                            className="w-full bg-gray-100 dark:bg-[#050608]/60 border border-gray-200 dark:border-[#1f242d] rounded px-2.5 py-1 text-gray-500 dark:text-slate-300 font-bold text-xs cursor-not-allowed"
-                          />
-                        </div>
-                      </div>
-
-                      <div>
-                        <label className="block text-[10.5px] text-gray-600 dark:text-slate-300 mb-1">
-                          Entry Model (Backend-Authoritative)
-                        </label>
-                        <select
-                          value={activeSymbol.config.entryMode}
-                          onChange={e =>
+                          } else {
                             onUpdateSymbolConfig(activeSymbol.epic, {
-                              entryMode: e.target.value as 'while_holds' | 'first_crossover',
-                            })
+                              allocationMode: 'margin',
+                              lot2MarginPct: val,
+                            });
                           }
-                          className="w-full bg-gray-50 dark:bg-[#050608] border border-gray-300 dark:border-[#2a3140] rounded px-2.5 py-1.5 text-gray-900 dark:text-white font-bold text-[11px]"
+                        }}
+                        className="w-16 text-right bg-transparent text-[13px] font-bold tabular-nums text-slate-900 dark:text-white focus:outline-none"
+                      />
+                    </label>
+                  </div>
+
+                  {/* Live Hard SL Risk Preview + Quick-Size (10%, 20%, 50%) */}
+                  <div className="flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-50/75 dark:bg-[#090d14] border border-slate-200/70 dark:border-[#1c2432] text-[11px] tabular-nums">
+                    <div className="min-w-0 truncate text-slate-600 dark:text-slate-300">
+                      <span className="text-slate-400 dark:text-slate-500">
+                        Risk @ {hardSlBricks}x SL:{' '}
+                      </span>
+                      <strong
+                        className={
+                          estRiskPct > 50
+                            ? 'text-rose-600 dark:text-rose-400'
+                            : estRiskPct > 25
+                            ? 'text-amber-600 dark:text-amber-400'
+                            : 'text-slate-900 dark:text-white'
+                        }
+                      >
+                        ${estRiskUsd.toFixed(2)}
+                      </strong>
+                      {symAvail > 0 && (
+                        <span className="text-slate-500 dark:text-slate-400">
+                          {' '}
+                          ({estRiskPct.toFixed(1)}%)
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-1 shrink-0">
+                      {[10, 20, 50].map(pct => (
+                        <button
+                          key={pct}
+                          type="button"
+                          disabled={symAvail <= 0 || riskPerLotUnitUsd <= 0}
+                          onClick={() => applyRiskQuickSize(pct)}
+                          title={`Auto-size Lot 1 & Lot 2 so ${hardSlBricks}x Hard SL risks ~${pct}% of available balance`}
+                          className="h-6 px-1.5 rounded-md bg-white hover:bg-emerald-50 dark:bg-[#131a26] dark:hover:bg-emerald-950/40 border border-slate-200 dark:border-[#243043] text-[10.5px] font-bold text-slate-700 dark:text-slate-200 hover:text-emerald-700 dark:hover:text-emerald-300 transition-colors cursor-pointer disabled:opacity-40"
                         >
-                          <option value="while_holds">
-                            While condition holds (Execute on BUY 1 / SELL 1)
-                          </option>
-                          <option value="first_crossover">
-                            First crossover only (Wait fresh reversal)
-                          </option>
-                        </select>
-                      </div>
+                          {pct}%
+                        </button>
+                      ))}
+                    </div>
+                  </div>
 
-                      {/* AUTO Supertrend Filter Controls (ATR Length 1, Factor 2.1 default) */}
-                      <div className="pt-2 border-t border-gray-200 dark:border-[#1f242d] space-y-2">
-                        <div className="flex items-center justify-between">
-                          <div>
-                            <div className="text-[10.5px] font-bold text-gray-900 dark:text-white">
-                              AUTO Supertrend Filter
-                            </div>
-                            <div className="text-[9.5px] text-gray-500 dark:text-slate-400">
-                              Applies to AUTO mode only (ignored in MANUAL)
-                            </div>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onUpdateSymbolConfig(activeSymbol.epic, {
-                                useSupertrend: !activeSymbol.config.useSupertrend,
-                                stAtrLen: activeSymbol.config.stAtrLen || 1,
-                                stFactor: activeSymbol.config.stFactor || 2.1,
-                              })
-                            }
-                            className={`px-2.5 py-1 rounded-lg text-[10.5px] font-mono font-bold border transition ${
-                              activeSymbol.config.useSupertrend
-                                ? 'bg-cyan-50 dark:bg-cyan-500/20 text-cyan-700 dark:text-cyan-300 border-cyan-300 dark:border-cyan-500/50'
-                                : 'bg-gray-100 dark:bg-[#12161f] text-gray-600 dark:text-slate-400 border-gray-300 dark:border-[#2a3140]'
-                            }`}
-                          >
-                            {activeSymbol.config.useSupertrend ? 'ENABLED' : 'DISABLED'}
-                          </button>
-                        </div>
+                  {/* Supertrend (AUTO) Row */}
+                  <div className="h-10 px-2.5 rounded-xl bg-slate-50 dark:bg-[#090d14] border border-slate-200/80 dark:border-[#1f2937] flex items-center justify-between gap-1.5">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="text-[11.5px] font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap">
+                        Supertrend (AUTO)
+                      </span>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={stEnabled}
+                        onClick={() =>
+                          onUpdateSymbolConfig(activeSymbol.epic, { useSupertrend: !stEnabled })
+                        }
+                        className={`relative inline-flex h-5 w-9 shrink-0 rounded-full transition-colors cursor-pointer ${
+                          stEnabled ? 'bg-emerald-600' : 'bg-slate-300 dark:bg-slate-700'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-4 w-4 mt-0.5 rounded-full bg-white shadow transition-transform ${
+                            stEnabled ? 'translate-x-[18px]' : 'translate-x-0.5'
+                          }`}
+                        />
+                      </button>
+                      <span
+                        className={`text-[10.5px] font-bold tracking-wide truncate ${
+                          stBull
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-rose-600 dark:text-rose-400'
+                        }`}
+                      >
+                        {stBull ? 'BULLISH' : 'BEARISH'}
+                      </span>
+                    </div>
 
-                        {activeSymbol.config.useSupertrend && (
-                          <div className="grid grid-cols-2 gap-2">
-                            <div>
-                              <label className="block text-[10px] text-gray-600 dark:text-slate-300 mb-0.5">
-                                ST ATR Length
-                              </label>
-                              <input
-                                type="number"
-                                min={1}
-                                max={50}
-                                value={activeSymbol.config.stAtrLen ?? 1}
-                                onChange={e =>
-                                  onUpdateSymbolConfig(activeSymbol.epic, {
-                                    stAtrLen: Math.max(1, parseInt(e.target.value, 10) || 1),
-                                  })
-                                }
-                                className="w-full bg-gray-50 dark:bg-[#050608] border border-gray-300 dark:border-[#2a3140] rounded px-2 py-1 text-gray-900 dark:text-white font-bold text-xs"
-                              />
-                            </div>
-                            <div>
-                              <label className="block text-[10px] text-gray-600 dark:text-slate-300 mb-0.5">
-                                ST Factor
-                              </label>
-                              <input
-                                type="number"
-                                step="0.1"
-                                min={0.1}
-                                max={20}
-                                value={activeSymbol.config.stFactor ?? 2.1}
-                                onChange={e =>
-                                  onUpdateSymbolConfig(activeSymbol.epic, {
-                                    stFactor: Math.max(0.1, parseFloat(e.target.value) || 2.1),
-                                  })
-                                }
-                                className="w-full bg-gray-50 dark:bg-[#050608] border border-gray-300 dark:border-[#2a3140] rounded px-2 py-1 text-gray-900 dark:text-white font-bold text-xs"
-                              />
-                            </div>
-                          </div>
+                    <button
+                      type="button"
+                      onClick={openChartSupertrendSettings}
+                      className="h-7 px-2 rounded-lg border border-slate-200 dark:border-[#243043] bg-white dark:bg-[#111722] text-[11px] font-semibold text-slate-600 dark:text-slate-300 inline-flex items-center gap-1 tabular-nums cursor-pointer shrink-0 hover:border-emerald-400 dark:hover:border-emerald-500/50 transition-colors"
+                    >
+                      <SlidersHorizontal className="w-3 h-3" />
+                      ({activeSymbol.config.stAtrLen ?? 1}, {activeSymbol.config.stFactor ?? 2.1})
+                    </button>
+                  </div>
+
+                  {/* Bottom Signal Summary + Deploy / Locked / Emergency CTA */}
+                  <div className="space-y-2.5 pt-0.5">
+                    <div className="min-w-0">
+                      <div
+                        className={`text-[12px] font-semibold flex items-center gap-1.5 ${
+                          activeSymbol.trend === 1
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : 'text-rose-600 dark:text-rose-400'
+                        }`}
+                      >
+                        {activeSymbol.trend === 1 ? (
+                          <TrendingUp className="w-3.5 h-3.5 shrink-0" />
+                        ) : (
+                          <TrendingDown className="w-3.5 h-3.5 shrink-0" />
                         )}
+                        <span className="truncate">
+                          {activeSymbol.trend === 1
+                            ? `Bullish bias · ${qualifiedBuy ? 'BUY qualified' : 'Watching'}`
+                            : `Bearish bias · ${qualifiedSell ? 'SELL qualified' : 'Watching'}`}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
+                        {isAuto
+                          ? `AUTO: Autonomous execution · ${
+                              hardSlEnabled ? `Hard SL ${hardSlBricks}x` : 'No Hard SL'
+                            }${leg2TrailingEnabled ? ' · Trailing' : ''}`
+                          : 'MANUAL: Ready for manual signal or direct chart order'}
                       </div>
                     </div>
-                  )}
+
+                    {emergencyStop ? (
+                      <button
+                        type="button"
+                        onClick={onResumeEmergency}
+                        className="w-full h-10 px-3.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-[12px] font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                      >
+                        <ShieldAlert className="w-4 h-4 shrink-0" />
+                        <span>Emergency Stop Active · Click to Resume</span>
+                      </button>
+                    ) : isAuto ? (
+                      <div className="w-full h-10 px-3 rounded-xl bg-slate-100 dark:bg-[#131924] border border-slate-200 dark:border-[#243043] text-slate-500 dark:text-slate-400 text-[12px] font-semibold inline-flex items-center justify-center gap-1.5">
+                        <Lock className="w-3.5 h-3.5 shrink-0" />
+                        <span>AUTO Active · Manual Locked</span>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={
+                          !qualifiedDir ||
+                          deployingEpic !== null ||
+                          Boolean(activeSymbol.activeSide) ||
+                          hasActivePos ||
+                          isFrozen
+                        }
+                        onClick={() => qualifiedDir && handleDeploy(activeSymbol, qualifiedDir)}
+                        className={`w-full h-10 px-3.5 rounded-xl text-[12px] font-bold transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                          qualifiedDir === 'SELL'
+                            ? 'bg-rose-600 hover:bg-rose-700 text-white'
+                            : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                        }`}
+                      >
+                        {deployingEpic === `${activeSymbol.epic}-${qualifiedDir}`
+                          ? 'Placing…'
+                          : activeSymbol.activeSide || hasActivePos || isFrozen
+                          ? `${activeSymbol.activeSide || 'Position'} Active`
+                          : qualifiedDir
+                          ? `Deploy Qualified Signal (${qualifiedDir})`
+                          : 'Waiting Signal'}
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
             );
@@ -5592,7 +5351,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
               <>
                 {/* Desktop Compact Right Panel (lg+) */}
                 {showRightPanelDesktop && (
-                  <div className="hidden lg:flex w-80 xl:w-[344px] shrink-0 bg-gray-50 dark:bg-[#050608] border-l border-gray-200 dark:border-[#1f242d] p-2.5 flex-col gap-2 overflow-y-auto">
+                  <div className="hidden lg:flex w-[348px] xl:w-[392px] shrink-0 bg-slate-50/70 dark:bg-[#050608] border-l border-slate-200 dark:border-[#1f242d] p-3 flex-col gap-2 overflow-y-auto">
                     {renderCompactRightPanelContent(false)}
                   </div>
                 )}
@@ -5604,7 +5363,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                     onClick={() => setShowMobileRightDrawer(false)}
                   >
                     <div
-                      className="w-84 max-w-[92vw] h-full bg-gray-50 dark:bg-[#050608] border-l border-gray-200 dark:border-[#1f242d] p-3 overflow-y-auto shadow-2xl"
+                      className="w-[360px] max-w-[94vw] h-full bg-slate-50 dark:bg-[#050608] border-l border-slate-200 dark:border-[#1f242d] p-3 overflow-y-auto shadow-2xl"
                       onClick={e => e.stopPropagation()}
                     >
                       {renderCompactRightPanelContent(true)}
@@ -5631,7 +5390,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
       {/* ON-CHART ORDER CANCELLATION / POSITION CLOSURE CONFIRMATION MODAL */}
       {confirmCloseTarget && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 dark:bg-black/80 backdrop-blur-sm">
-          <div className="bg-white dark:bg-[#0b0d11] border border-purple-300 dark:border-purple-500/50 rounded-2xl max-w-md w-full p-5 shadow-2xl space-y-4 font-mono text-xs">
+          <div className="bg-white dark:bg-[#0b0d11] border border-purple-300 dark:border-purple-500/50 rounded-2xl max-w-md w-full p-5 shadow-2xl space-y-4 font-sans text-xs">
             <div className="flex items-center justify-between border-b border-gray-200 dark:border-[#1f242d] pb-2.5">
               <span className="font-extrabold text-gray-900 dark:text-white text-sm">
                 {confirmCloseTarget.orderStatus === 'WORKING'
@@ -5697,7 +5456,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
       {/* CLEAN AUTO MODE ACTIVATION CONFIRMATION MODAL */}
       {confirmAutoModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 dark:bg-black/80 backdrop-blur-sm">
-          <div className="bg-white dark:bg-[#0b0d11] border border-emerald-400 dark:border-emerald-500/50 rounded-2xl max-w-md w-full p-5 shadow-2xl space-y-4 font-mono text-xs">
+          <div className="bg-white dark:bg-[#0b0d11] border border-emerald-400 dark:border-emerald-500/50 rounded-2xl max-w-md w-full p-5 shadow-2xl space-y-4 font-sans text-xs">
             <div className="flex items-center justify-between border-b border-gray-200 dark:border-[#1f242d] pb-2.5">
               <span className="font-extrabold text-gray-900 dark:text-white text-sm flex items-center gap-2">
                 <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
@@ -5746,6 +5505,71 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                 className="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold shadow-lg cursor-pointer"
               >
                 Confirm AUTO Mode
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Supertrend Settings Modal */}
+      {stModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 font-sans">
+          <div className="w-full max-w-xs rounded-2xl bg-white dark:bg-[#0e131b] border border-slate-200 dark:border-[#1f2937] p-5 space-y-4 shadow-xl">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                Supertrend Settings ({activeSymbol.epic})
+              </h3>
+              <button
+                type="button"
+                onClick={() => setStModalOpen(false)}
+                className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs text-slate-500 dark:text-slate-400 mb-1">
+                  ATR Length
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={50}
+                  value={stLenDraft}
+                  onChange={e => setStLenDraft(e.target.value)}
+                  className="w-full h-10 px-3 rounded-xl bg-slate-50 dark:bg-[#090d14] border border-slate-200 dark:border-[#243043] text-sm font-bold tabular-nums text-slate-900 dark:text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-500 dark:text-slate-400 mb-1">
+                  Factor
+                </label>
+                <input
+                  type="number"
+                  step={0.1}
+                  min={0.2}
+                  max={10}
+                  value={stFactorDraft}
+                  onChange={e => setStFactorDraft(e.target.value)}
+                  className="w-full h-10 px-3 rounded-xl bg-slate-50 dark:bg-[#090d14] border border-slate-200 dark:border-[#243043] text-sm font-bold tabular-nums text-slate-900 dark:text-white"
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setStModalOpen(false)}
+                className="h-9 px-3.5 rounded-xl bg-slate-100 dark:bg-[#141b26] text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void saveChartSupertrendSettings()}
+                className="h-9 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+              >
+                Save
               </button>
             </div>
           </div>

@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo } from 'react';
 import {
   Check,
   RefreshCw,
@@ -7,8 +7,6 @@ import {
   TrendingUp,
   TrendingDown,
   X,
-  Shield,
-  Clock,
 } from 'lucide-react';
 import {
   SymbolMarket,
@@ -19,48 +17,51 @@ import {
   SymbolEpic,
   SymbolStrategyConfig,
   ProtectionSettings,
-  ProtectionStatusSnapshot,
 } from '../types/trading';
 import { PublicAppUser } from '../types/users';
 import { formatDubaiDateTime } from '../utils/dubaiTime';
+import { FALLBACK_PROTECTION_SETTINGS } from './ProtectionSettingsModal';
 
-const DUBAI_DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
-
-const FALLBACK_PROTECTION_SETTINGS: ProtectionSettings = {
-  weekendShieldEnabled: true,
-  dubaiStopDay: 6,
-  dubaiStopTime: '01:30',
-  entryCutoffBeforeStopMin: 45,
-  dubaiStartDay: 1,
-  dubaiStartTime: '02:25',
-  mondayCooldownMin: 25,
-  hardSlEnabled: true,
-  hardSlBricks: 3.5,
-  spreadGuardEnabled: true,
-  maxSpreadMultiplier: 3.0,
-  leg2TrailingEnabled: true,
-  leg2TrailingActivationBricks: 2.0,
-  leg2TrailingDistanceBricks: 2.5,
-};
-
-function formatCountdownMs(ms: number): string {
-  const totalSec = Math.max(0, Math.floor(ms / 1000));
-  const d = Math.floor(totalSec / 86400);
-  const h = Math.floor((totalSec % 86400) / 3600);
-  const m = Math.floor((totalSec % 3600) / 60);
-  const s = totalSec % 60;
-  const pad = (n: number) => String(n).padStart(2, '0');
-  if (d > 0) return `${d}d ${pad(h)}h ${pad(m)}m`;
-  return `${pad(h)}h ${pad(m)}m ${pad(s)}s`;
+function inferClientContractSize(epic: string): number {
+  const clean = String(epic || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (clean.startsWith('XAU') || clean === 'GOLD') return 100;
+  if (clean.startsWith('XAG') || clean === 'SILVER') return 5000;
+  if (/^(BTC|ETH|SOL|XRP|LTC|ADA|DOGE|BNB|AVAX|DOT|LINK|BCH)/.test(clean)) return 1;
+  if (clean === 'USOIL' || clean === 'UKOIL' || clean === 'WTI' || clean === 'BRENT' || clean === 'OILCRUDE') return 1000;
+  if (/^(US100|US30|US500|USTEC|NAS100|SPX500|DE40|UK100|JP225|HK50|FR40)/.test(clean)) return 1;
+  if (/^[A-Z]{6}$/.test(clean)) return 100000;
+  return 1;
 }
 
-function formatDubaiLiveClock(nowMs: number): string {
-  const dubai = new Date(nowMs + 4 * 60 * 60 * 1000);
-  const day = DUBAI_DAYS[dubai.getUTCDay()];
-  const hh = String(dubai.getUTCHours()).padStart(2, '0');
-  const mm = String(dubai.getUTCMinutes()).padStart(2, '0');
-  const ss = String(dubai.getUTCSeconds()).padStart(2, '0');
-  return `${day} ${hh}:${mm}:${ss} GST`;
+function estimatePositionPnlUsd(
+  epic: string,
+  direction: 'BUY' | 'SELL',
+  entryPrice: number,
+  markPrice: number,
+  size: number,
+  contractSize?: number
+): number {
+  if (
+    !Number.isFinite(entryPrice) ||
+    !Number.isFinite(markPrice) ||
+    !Number.isFinite(size) ||
+    entryPrice <= 0 ||
+    markPrice <= 0 ||
+    size <= 0
+  ) {
+    return 0;
+  }
+  const mult =
+    contractSize && Number.isFinite(contractSize) && contractSize > 0
+      ? contractSize
+      : inferClientContractSize(epic);
+  const priceDelta = direction === 'BUY' ? markPrice - entryPrice : entryPrice - markPrice;
+  let pnl = priceDelta * size * mult;
+  const clean = String(epic || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (clean.length === 6 && clean.startsWith('USD') && !clean.endsWith('USD')) {
+    pnl = pnl / markPrice;
+  }
+  return Number.isFinite(pnl) ? Number(pnl.toFixed(2)) : 0;
 }
 
 type TradeSubTab = 'watchlists' | 'positions' | 'orders' | 'history';
@@ -87,8 +88,6 @@ interface TradeHubProps {
   ) => Promise<any>;
   onClosePosition: (id: string) => Promise<void>;
   protectionSettings?: ProtectionSettings;
-  protectionStatus?: ProtectionStatusSnapshot | null;
-  onSaveProtectionSettings?: (next: Partial<ProtectionSettings>) => Promise<boolean>;
 }
 
 function fmtPrice(val: number, tick: number = 0.01): string {
@@ -178,8 +177,6 @@ export const TradeHub: React.FC<TradeHubProps> = ({
   onDeployPackage,
   onClosePosition,
   protectionSettings,
-  protectionStatus,
-  onSaveProtectionSettings,
 }) => {
   const [subTab, setSubTab] = useState<TradeSubTab>('watchlists');
   const [filterCat, setFilterCat] = useState<CategoryFilter>('ALL');
@@ -191,46 +188,10 @@ export const TradeHub: React.FC<TradeHubProps> = ({
   const [stModalEpic, setStModalEpic] = useState<string | null>(null);
   const [stLenDraft, setStLenDraft] = useState<string>('1');
   const [stFactorDraft, setStFactorDraft] = useState<string>('2.1');
-  const [nowTickMs, setNowTickMs] = useState<number>(() => Date.now());
-  const [showProtectionModal, setShowProtectionModal] = useState<boolean>(false);
-  const [savingProtection, setSavingProtection] = useState<boolean>(false);
-  const [protDraft, setProtDraft] = useState<ProtectionSettings>(
-    protectionSettings || FALLBACK_PROTECTION_SETTINGS
-  );
-
-  useEffect(() => {
-    const t = setInterval(() => setNowTickMs(Date.now()), 1000);
-    return () => clearInterval(t);
-  }, []);
 
   const activeProtection = protectionSettings || FALLBACK_PROTECTION_SETTINGS;
   const hardSlBricks = activeProtection.hardSlBricks || 3.5;
   const hardSlEnabled = activeProtection.hardSlEnabled !== false;
-
-  const openProtectionModal = () => {
-    setProtDraft({ ...activeProtection });
-    setShowProtectionModal(true);
-  };
-
-  const handleSaveProtection = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!onSaveProtectionSettings) {
-      setShowProtectionModal(false);
-      return;
-    }
-    setSavingProtection(true);
-    try {
-      const ok = await onSaveProtectionSettings(protDraft);
-      if (ok) {
-        setShowProtectionModal(false);
-        setFeedbackBanner({ ok: true, text: 'Protection schedule & safety guards saved.' });
-      } else {
-        setFeedbackBanner({ ok: false, text: 'Could not save protection settings.' });
-      }
-    } finally {
-      setSavingProtection(false);
-    }
-  };
 
   const availBalanceUsd = useMemo(() => {
     const connected = portfolios.filter(p => p.connected && !p.manuallyDisconnected);
@@ -492,103 +453,6 @@ export const TradeHub: React.FC<TradeHubProps> = ({
               </button>
             </div>
 
-            {/* UAE Dubai Time (GST) Bot Schedule & Protection Timer Bar */}
-            {(() => {
-              const phase = protectionStatus?.phase || 'ACTIVE';
-              const phaseLabel =
-                !activeProtection.weekendShieldEnabled
-                  ? 'Shield Off'
-                  : phase === 'PRE_CLOSE_CUTOFF'
-                  ? 'Pre-Close Cutoff'
-                  : phase === 'WEEKEND_SHIELD'
-                  ? 'Weekend Shield'
-                  : phase === 'MONDAY_COOLDOWN'
-                  ? 'Monday Cooldown'
-                  : 'Active';
-              const phaseColor =
-                !activeProtection.weekendShieldEnabled
-                  ? 'text-slate-500 dark:text-slate-400'
-                  : phase === 'ACTIVE'
-                  ? 'text-emerald-600 dark:text-emerald-400'
-                  : phase === 'MONDAY_COOLDOWN'
-                  ? 'text-sky-600 dark:text-sky-400'
-                  : 'text-amber-600 dark:text-amber-400';
-
-              const stopLabel =
-                protectionStatus?.nextStopDubaiLabel ||
-                `${DUBAI_DAYS[activeProtection.dubaiStopDay] || 'Sat'} ${activeProtection.dubaiStopTime} GST`;
-              const startLabel =
-                protectionStatus?.nextStartDubaiLabel ||
-                `${DUBAI_DAYS[activeProtection.dubaiStartDay] || 'Mon'} ${activeProtection.dubaiStartTime} GST`;
-              const msToStop = protectionStatus?.nextStopAtMs
-                ? Math.max(0, protectionStatus.nextStopAtMs - nowTickMs)
-                : null;
-              const msToStart = protectionStatus?.nextStartAtMs
-                ? Math.max(0, protectionStatus.nextStartAtMs - nowTickMs)
-                : null;
-
-              return (
-                <div className="rounded-2xl bg-white dark:bg-[#0e131b] border border-slate-200/90 dark:border-[#1f2937] px-3.5 py-2.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-                  <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 min-w-0 text-[11.5px]">
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <Clock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                        <span className="font-semibold text-slate-500 dark:text-slate-400">UAE Dubai:</span>
-                        <span className="font-bold tabular-nums text-slate-900 dark:text-white">
-                          {formatDubaiLiveClock(nowTickMs)}
-                        </span>
-                        <span className="text-slate-300 dark:text-slate-700">·</span>
-                        <span className={`font-bold ${phaseColor}`}>{phaseLabel}</span>
-                      </div>
-
-                      {activeProtection.weekendShieldEnabled && (
-                        <>
-                          <div className="flex items-center gap-1.5 tabular-nums whitespace-nowrap">
-                            <span className="text-slate-500 dark:text-slate-400">Bot Stop:</span>
-                            <strong className="text-slate-900 dark:text-white">{stopLabel}</strong>
-                            {msToStop !== null && (
-                              <span className="text-amber-700 dark:text-amber-400 font-semibold">
-                                ({formatCountdownMs(msToStop)})
-                              </span>
-                            )}
-                          </div>
-
-                          <div className="flex items-center gap-1.5 tabular-nums whitespace-nowrap">
-                            <span className="text-slate-500 dark:text-slate-400">Bot Start:</span>
-                            <strong className="text-slate-900 dark:text-white">{startLabel}</strong>
-                            {msToStart !== null && (
-                              <span className="text-emerald-700 dark:text-emerald-400 font-semibold">
-                                ({formatCountdownMs(msToStart)})
-                              </span>
-                            )}
-                          </div>
-                        </>
-                      )}
-
-                      <div className="text-[11px] text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                        {hardSlEnabled ? `Hard SL ${hardSlBricks}B` : 'Hard SL Off'} ·{' '}
-                        {activeProtection.spreadGuardEnabled
-                          ? `Spread ≤ ${activeProtection.maxSpreadMultiplier}×`
-                          : 'Spread Guard Off'}{' '}
-                        · Crypto 24/7 Exempt
-                      </div>
-                    </div>
-
-                    {onSaveProtectionSettings && (
-                      <button
-                        type="button"
-                        onClick={openProtectionModal}
-                        className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-[#243043] bg-slate-50 hover:bg-slate-100 dark:bg-[#131a26] dark:hover:bg-[#1a2333] text-slate-700 dark:text-slate-200 text-[11.5px] font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
-                      >
-                        <Shield className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                        <span>Protection</span>
-                      </button>
-                    )}
-                  </div>
-                </div>
-              );
-            })()}
-
             {/* Responsive 1-col mobile / 2-col tablet+ Watchlist Grid */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
               {symbolList.map(sym => {
@@ -838,7 +702,7 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                         <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-slate-50/75 dark:bg-[#090d14] border border-slate-200/70 dark:border-[#1c2432] text-[11px] tabular-nums">
                           <div className="min-w-0 truncate text-slate-600 dark:text-slate-300">
                             <span className="text-slate-400 dark:text-slate-500">
-                              Risk @ {hardSlBricks}B SL:{' '}
+                              Risk @ {hardSlBricks}x SL:{' '}
                             </span>
                             <strong
                               className={
@@ -866,7 +730,7 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                                 type="button"
                                 disabled={symAvail <= 0 || riskPerLotUnitUsd <= 0}
                                 onClick={() => applyRiskQuickSize(pct)}
-                                title={`Auto-size Lot 1 & Lot 2 so ${hardSlBricks}B Hard SL risks ~${pct}% of available balance`}
+                                title={`Auto-size Lot 1 & Lot 2 so ${hardSlBricks}x Hard SL risks ~${pct}% of available balance`}
                                 className="h-6 px-1.5 rounded-md bg-white hover:bg-emerald-50 dark:bg-[#131a26] dark:hover:bg-emerald-950/40 border border-slate-200 dark:border-[#243043] text-[10.5px] font-bold text-slate-700 dark:text-slate-200 hover:text-emerald-700 dark:hover:text-emerald-300 transition-colors cursor-pointer disabled:opacity-40"
                               >
                                 {pct}%
@@ -979,12 +843,102 @@ export const TradeHub: React.FC<TradeHubProps> = ({
         )}
 
         {/* ==================== POSITIONS TAB ==================== */}
-        {subTab === 'positions' && (
+        {subTab === 'positions' && (() => {
+          const positionRows = [
+            ...filledPositions.internal
+              .filter(p => matchesCategory(p.origin, p.executionCategory, false))
+              .filter(p => !query || p.epic.toLowerCase().includes(query))
+              .map(p => {
+                const sym = symbols[p.epic];
+                const liveClosePx =
+                  p.direction === 'BUY'
+                    ? sym?.bid && sym.bid > 0
+                      ? sym.bid
+                      : sym?.cmp || p.currentPrice
+                    : sym?.ask && sym.ask > 0
+                    ? sym.ask
+                    : sym?.cmp || p.currentPrice;
+                const brokerPnl = Number(p.unrealizedPnl);
+                const resolvedPnl =
+                  Number.isFinite(brokerPnl) && brokerPnl !== 0
+                    ? brokerPnl
+                    : estimatePositionPnlUsd(
+                        p.epic,
+                        p.direction,
+                        p.entryPrice,
+                        liveClosePx,
+                        p.size,
+                        sym?.brokerSpecs?.lotSize
+                      );
+                return {
+                  id: p.id,
+                  epic: p.epic,
+                  displayName: sym ? displayShortName(sym).primary : p.epic,
+                  direction: p.direction,
+                  tag: p.executionCategory || p.origin || 'MANUAL',
+                  size: p.size,
+                  entry: p.entryPrice,
+                  now: liveClosePx,
+                  tp: p.tp,
+                  openTime: p.openTime,
+                  pnl: resolvedPnl,
+                  tick: sym?.tick || 0.01,
+                };
+              }),
+            ...filledPositions.external
+              .filter(e => matchesCategory(e.origin, e.executionCategory, true))
+              .filter(e => !query || e.brokerEpic.toLowerCase().includes(query) || e.instrumentName.toLowerCase().includes(query))
+              .map(e => {
+                const brokerPnl = Number(e.unrealizedPnl);
+                const resolvedPnl =
+                  Number.isFinite(brokerPnl) && brokerPnl !== 0
+                    ? brokerPnl
+                    : estimatePositionPnlUsd(
+                        e.brokerEpic,
+                        e.direction,
+                        e.entryPrice,
+                        e.currentPrice,
+                        e.size
+                      );
+                return {
+                  id: e.id,
+                  epic: e.brokerEpic,
+                  displayName: e.instrumentName || e.brokerEpic,
+                  direction: e.direction,
+                  tag: 'CHART / EXTERNAL',
+                  size: e.size,
+                  entry: e.entryPrice,
+                  now: e.currentPrice,
+                  tp: e.tp,
+                  openTime: e.openTime,
+                  pnl: resolvedPnl,
+                  tick: 0.01,
+                };
+              }),
+          ];
+          const totalFloatingPnl = positionRows.reduce((s, r) => s + r.pnl, 0);
+          const totalPos = totalFloatingPnl >= 0;
+
+          return (
           <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-[15px] font-bold text-slate-900 dark:text-white">
-                Open {activeBrokerName} Positions ({filledPositions.total})
-              </h2>
+              <div className="flex items-center gap-2.5 flex-wrap">
+                <h2 className="text-[15px] font-bold text-slate-900 dark:text-white">
+                  Open {activeBrokerName} Positions ({filledPositions.total})
+                </h2>
+                {positionRows.length > 0 && (
+                  <span
+                    className={`text-[12.5px] font-bold tabular-nums px-2 py-0.5 rounded-lg border ${
+                      totalPos
+                        ? 'bg-emerald-50 dark:bg-emerald-950/35 border-emerald-200 dark:border-emerald-500/35 text-emerald-700 dark:text-emerald-300'
+                        : 'bg-rose-50 dark:bg-rose-950/35 border-rose-200 dark:border-rose-500/35 text-rose-700 dark:text-rose-300'
+                    }`}
+                  >
+                    {totalPos ? '+' : '-'}
+                    {Math.abs(totalFloatingPnl).toFixed(2)} USD
+                  </span>
+                )}
+              </div>
               <div className="flex items-center gap-1.5 flex-wrap">
                 {filterButtons.map(b => (
                   <button
@@ -1011,42 +965,7 @@ export const TradeHub: React.FC<TradeHubProps> = ({
             </div>
 
             <div className="rounded-2xl bg-white dark:bg-[#0e131b] border border-slate-200/90 dark:border-[#1f2937] divide-y divide-slate-100 dark:divide-[#1c2432] overflow-hidden">
-              {[
-                ...filledPositions.internal
-                  .filter(p => matchesCategory(p.origin, p.executionCategory, false))
-                  .filter(p => !query || p.epic.toLowerCase().includes(query))
-                  .map(p => ({
-                    id: p.id,
-                    epic: p.epic,
-                    displayName: symbols[p.epic] ? displayShortName(symbols[p.epic]).primary : p.epic,
-                    direction: p.direction,
-                    tag: p.executionCategory || p.origin || 'MANUAL',
-                    size: p.size,
-                    entry: p.entryPrice,
-                    now: symbols[p.epic]?.cmp || p.currentPrice,
-                    tp: p.tp,
-                    openTime: p.openTime,
-                    pnl: p.unrealizedPnl || 0,
-                    tick: symbols[p.epic]?.tick || 0.01,
-                  })),
-                ...filledPositions.external
-                  .filter(e => matchesCategory(e.origin, e.executionCategory, true))
-                  .filter(e => !query || e.brokerEpic.toLowerCase().includes(query) || e.instrumentName.toLowerCase().includes(query))
-                  .map(e => ({
-                    id: e.id,
-                    epic: e.brokerEpic,
-                    displayName: e.instrumentName || e.brokerEpic,
-                    direction: e.direction,
-                    tag: 'CHART / EXTERNAL',
-                    size: e.size,
-                    entry: e.entryPrice,
-                    now: e.currentPrice,
-                    tp: e.tp,
-                    openTime: e.openTime,
-                    pnl: e.unrealizedPnl || 0,
-                    tick: 0.01,
-                  })),
-              ].map(row => {
+              {positionRows.map(row => {
                 const pnlPos = row.pnl >= 0;
                 return (
                   <div
@@ -1111,7 +1030,8 @@ export const TradeHub: React.FC<TradeHubProps> = ({
               )}
             </div>
           </div>
-        )}
+          );
+        })()}
 
         {/* ==================== ORDERS TAB ==================== */}
         {subTab === 'orders' && (
@@ -1391,315 +1311,6 @@ export const TradeHub: React.FC<TradeHubProps> = ({
               </button>
             </div>
           </div>
-        </div>
-      )}
-
-      {/* Protection Schedule & Risk Guards Modal (UAE Dubai Time) */}
-      {showProtectionModal && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <form
-            onSubmit={handleSaveProtection}
-            className="w-full max-w-md max-h-[88vh] overflow-y-auto rounded-2xl bg-white dark:bg-[#0e131b] border border-slate-200 dark:border-[#1f2937] p-5 space-y-4 shadow-2xl"
-          >
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Shield className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                  Market Crash &amp; Weekend Gap Protection
-                </h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowProtectionModal(false)}
-                className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            {/* 1. Weekend Gap Shield (Non-Crypto Only) */}
-            <div className="rounded-xl border border-slate-200 dark:border-[#1f2937] bg-slate-50/70 dark:bg-[#090d14] p-3.5 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <div>
-                  <div className="text-xs font-bold text-slate-900 dark:text-white">
-                    Weekend Gap Shield (UAE Dubai GST)
-                  </div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Closes non-crypto AUTO positions before weekend; Crypto stays 24/7
-                  </div>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={protDraft.weekendShieldEnabled}
-                  onChange={e =>
-                    setProtDraft(prev => ({ ...prev, weekendShieldEnabled: e.target.checked }))
-                  }
-                  className="w-4 h-4 accent-emerald-600 cursor-pointer"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-2.5">
-                <div>
-                  <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
-                    Bot Stop Day (GST)
-                  </label>
-                  <select
-                    value={protDraft.dubaiStopDay}
-                    onChange={e =>
-                      setProtDraft(prev => ({ ...prev, dubaiStopDay: Number(e.target.value) }))
-                    }
-                    className="w-full h-9 px-2.5 rounded-lg bg-white dark:bg-[#0e131b] border border-slate-200 dark:border-[#243043] text-xs font-semibold"
-                  >
-                    {DUBAI_DAYS.map((d, idx) => (
-                      <option key={d} value={idx}>
-                        {d}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
-                    Bot Stop Time (GST)
-                  </label>
-                  <input
-                    type="time"
-                    value={protDraft.dubaiStopTime}
-                    onChange={e =>
-                      setProtDraft(prev => ({ ...prev, dubaiStopTime: e.target.value }))
-                    }
-                    className="w-full h-9 px-2.5 rounded-lg bg-white dark:bg-[#0e131b] border border-slate-200 dark:border-[#243043] text-xs font-bold tabular-nums"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
-                    Bot Start Day (GST)
-                  </label>
-                  <select
-                    value={protDraft.dubaiStartDay}
-                    onChange={e =>
-                      setProtDraft(prev => ({ ...prev, dubaiStartDay: Number(e.target.value) }))
-                    }
-                    className="w-full h-9 px-2.5 rounded-lg bg-white dark:bg-[#0e131b] border border-slate-200 dark:border-[#243043] text-xs font-semibold"
-                  >
-                    {DUBAI_DAYS.map((d, idx) => (
-                      <option key={d} value={idx}>
-                        {d}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
-                    Bot Start Time (GST)
-                  </label>
-                  <input
-                    type="time"
-                    value={protDraft.dubaiStartTime}
-                    onChange={e =>
-                      setProtDraft(prev => ({ ...prev, dubaiStartTime: e.target.value }))
-                    }
-                    className="w-full h-9 px-2.5 rounded-lg bg-white dark:bg-[#0e131b] border border-slate-200 dark:border-[#243043] text-xs font-bold tabular-nums"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
-                    No New Entry Before Stop (min)
-                  </label>
-                  <input
-                    type="number"
-                    min={5}
-                    max={360}
-                    value={protDraft.entryCutoffBeforeStopMin}
-                    onChange={e =>
-                      setProtDraft(prev => ({
-                        ...prev,
-                        entryCutoffBeforeStopMin: Math.max(5, Number(e.target.value) || 45),
-                      }))
-                    }
-                    className="w-full h-9 px-2.5 rounded-lg bg-white dark:bg-[#0e131b] border border-slate-200 dark:border-[#243043] text-xs font-bold tabular-nums"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
-                    Monday Cooldown (min)
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    max={180}
-                    value={protDraft.mondayCooldownMin}
-                    onChange={e =>
-                      setProtDraft(prev => ({
-                        ...prev,
-                        mondayCooldownMin: Math.max(0, Number(e.target.value) || 0),
-                      }))
-                    }
-                    className="w-full h-9 px-2.5 rounded-lg bg-white dark:bg-[#0e131b] border border-slate-200 dark:border-[#243043] text-xs font-bold tabular-nums"
-                  />
-                </div>
-              </div>
-            </div>
-
-            {/* 2. Broker-Side Hard Catastrophe Stop-Loss */}
-            <div className="rounded-xl border border-slate-200 dark:border-[#1f2937] bg-slate-50/70 dark:bg-[#090d14] p-3.5 space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <div>
-                  <div className="text-xs font-bold text-slate-900 dark:text-white">
-                    Hard Catastrophe Stop-Loss (Broker-Side)
-                  </div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Protects new AUTO Leg 1 &amp; Leg 2 orders against flash crashes
-                  </div>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={protDraft.hardSlEnabled}
-                  onChange={e =>
-                    setProtDraft(prev => ({ ...prev, hardSlEnabled: e.target.checked }))
-                  }
-                  className="w-4 h-4 accent-emerald-600 cursor-pointer"
-                />
-              </div>
-              <div className="flex items-center justify-between gap-3">
-                <label className="text-[11.5px] text-slate-600 dark:text-slate-300">
-                  Distance from Entry (Bricks)
-                </label>
-                <input
-                  type="number"
-                  step={0.5}
-                  min={1.5}
-                  max={10}
-                  value={protDraft.hardSlBricks}
-                  onChange={e =>
-                    setProtDraft(prev => ({
-                      ...prev,
-                      hardSlBricks: Number(e.target.value) || 3.5,
-                    }))
-                  }
-                  className="w-24 h-9 px-2.5 rounded-lg bg-white dark:bg-[#0e131b] border border-slate-200 dark:border-[#243043] text-xs font-bold text-right tabular-nums"
-                />
-              </div>
-            </div>
-
-            {/* 3. Spread-Spike Guard & Leg 2 Trailing Stop */}
-            <div className="rounded-xl border border-slate-200 dark:border-[#1f2937] bg-slate-50/70 dark:bg-[#090d14] p-3.5 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <div>
-                  <div className="text-xs font-bold text-slate-900 dark:text-white">
-                    Spread-Spike Guard
-                  </div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Pause new AUTO entries when spread exceeds calm baseline
-                  </div>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={protDraft.spreadGuardEnabled}
-                  onChange={e =>
-                    setProtDraft(prev => ({ ...prev, spreadGuardEnabled: e.target.checked }))
-                  }
-                  className="w-4 h-4 accent-emerald-600 cursor-pointer"
-                />
-              </div>
-              <div className="flex items-center justify-between gap-3">
-                <label className="text-[11.5px] text-slate-600 dark:text-slate-300">
-                  Max Spread Multiplier (× baseline)
-                </label>
-                <input
-                  type="number"
-                  step={0.5}
-                  min={1.5}
-                  max={15}
-                  value={protDraft.maxSpreadMultiplier}
-                  onChange={e =>
-                    setProtDraft(prev => ({
-                      ...prev,
-                      maxSpreadMultiplier: Number(e.target.value) || 3.0,
-                    }))
-                  }
-                  className="w-24 h-9 px-2.5 rounded-lg bg-white dark:bg-[#0e131b] border border-slate-200 dark:border-[#243043] text-xs font-bold text-right tabular-nums"
-                />
-              </div>
-
-              <div className="border-t border-slate-200/80 dark:border-[#1f2937] pt-3 space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <div>
-                    <div className="text-xs font-bold text-slate-900 dark:text-white">
-                      Leg 2 Broker-Side Trailing Stop
-                    </div>
-                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Trails runner SL behind confirmed bricks (respects Supertrend)
-                    </div>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={protDraft.leg2TrailingEnabled}
-                    onChange={e =>
-                      setProtDraft(prev => ({ ...prev, leg2TrailingEnabled: e.target.checked }))
-                    }
-                    className="w-4 h-4 accent-emerald-600 cursor-pointer"
-                  />
-                </div>
-                <div className="grid grid-cols-2 gap-2.5">
-                  <div>
-                    <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
-                      Activate Profit (Bricks)
-                    </label>
-                    <input
-                      type="number"
-                      step={0.5}
-                      min={0.5}
-                      max={10}
-                      value={protDraft.leg2TrailingActivationBricks}
-                      onChange={e =>
-                        setProtDraft(prev => ({
-                          ...prev,
-                          leg2TrailingActivationBricks: Number(e.target.value) || 2.0,
-                        }))
-                      }
-                      className="w-full h-9 px-2.5 rounded-lg bg-white dark:bg-[#0e131b] border border-slate-200 dark:border-[#243043] text-xs font-bold tabular-nums"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
-                      Trail Distance (Bricks)
-                    </label>
-                    <input
-                      type="number"
-                      step={0.5}
-                      min={1}
-                      max={8}
-                      value={protDraft.leg2TrailingDistanceBricks}
-                      onChange={e =>
-                        setProtDraft(prev => ({
-                          ...prev,
-                          leg2TrailingDistanceBricks: Number(e.target.value) || 2.5,
-                        }))
-                      }
-                      className="w-full h-9 px-2.5 rounded-lg bg-white dark:bg-[#0e131b] border border-slate-200 dark:border-[#243043] text-xs font-bold tabular-nums"
-                    />
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <div className="flex justify-end gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => setShowProtectionModal(false)}
-                className="h-9 px-3.5 rounded-xl bg-slate-100 dark:bg-[#141b26] text-xs font-semibold cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={savingProtection}
-                className="h-9 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer disabled:opacity-60"
-              >
-                {savingProtection ? 'Saving...' : 'Save Protection'}
-              </button>
-            </div>
-          </form>
         </div>
       )}
     </div>

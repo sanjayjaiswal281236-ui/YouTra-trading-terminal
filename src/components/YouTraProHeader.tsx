@@ -12,11 +12,29 @@ import {
   AlertCircle,
   Building2,
   ChevronDown,
+  Timer,
 } from 'lucide-react';
-import { PortfolioAccount, SymbolMarket, SymbolEpic } from '../types/trading';
+import {
+  PortfolioAccount,
+  SymbolMarket,
+  SymbolEpic,
+  ProtectionSettings,
+  ProtectionStatusSnapshot,
+} from '../types/trading';
 import { useTheme, NavTabId } from '../context/ThemeContext';
 import { useAnimatedNumber } from '../hooks/usePriceFlash';
 import { apiFetch } from '../utils/nativeBridge';
+
+function formatDigitalCountdown(ms: number): string {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  const d = Math.floor(totalSec / 86400);
+  const h = Math.floor((totalSec % 86400) / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = totalSec % 60;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  if (d > 0) return `${d}d ${pad(h)}:${pad(m)}:${pad(s)}`;
+  return `${pad(h)}:${pad(m)}:${pad(s)}`;
+}
 
 interface BrokerSearchMarket {
   broker?: string;
@@ -47,6 +65,11 @@ interface YouTraProHeaderProps {
   onOpenChartForEpic: (epic: SymbolEpic) => void;
   onOpenWatchlistForEpic: (epic: SymbolEpic) => void;
   onOpenBrokerTab: () => void;
+  protectionSettings?: ProtectionSettings;
+  protectionStatus?: ProtectionStatusSnapshot | null;
+  onOpenProtectionModal?: () => void;
+  userTimerEnabled?: boolean;
+  onToggleUserTimer?: (enabled: boolean) => Promise<void> | void;
 }
 
 export const YouTraProHeader: React.FC<YouTraProHeaderProps> = ({
@@ -59,8 +82,38 @@ export const YouTraProHeader: React.FC<YouTraProHeaderProps> = ({
   onOpenChartForEpic,
   onOpenWatchlistForEpic,
   onOpenBrokerTab,
+  protectionSettings,
+  protectionStatus,
+  onOpenProtectionModal,
+  userTimerEnabled = true,
+  onToggleUserTimer,
 }) => {
   const { theme, toggleTheme, isLight } = useTheme();
+  const [nowTickMs, setNowTickMs] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    const t = setInterval(() => setNowTickMs(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, []);
+
+  const shieldEnabled = Boolean(userTimerEnabled);
+  const phase = protectionStatus?.phase || 'ACTIVE';
+  const isCountingToStart = phase === 'WEEKEND_SHIELD' || phase === 'MONDAY_COOLDOWN';
+  const targetMs = isCountingToStart
+    ? protectionStatus?.nextStartAtMs ?? null
+    : protectionStatus?.nextStopAtMs ?? null;
+  const remainingMs = targetMs !== null ? Math.max(0, targetMs - nowTickMs) : null;
+  const countdownText = remainingMs !== null ? formatDigitalCountdown(remainingMs) : '--:--:--';
+  const timerPhaseLabel = !shieldEnabled
+    ? 'TIMER OFF'
+    : isCountingToStart
+    ? 'BOT START'
+    : 'AUTO CLOSE';
+  const timerTooltip = !shieldEnabled
+    ? 'Auto-Close Timer is disabled for your account · Slide switch to enable'
+    : isCountingToStart
+    ? `Bot starts in ${countdownText} (${protectionStatus?.nextStartDubaiLabel || 'Mon 02:25 GST'}) · Click to view schedule`
+    : `Auto-Close in ${countdownText} (${protectionStatus?.nextStopDubaiLabel || 'Sat 01:30 GST'}) · Bot Start: ${protectionStatus?.nextStartDubaiLabel || 'Mon 02:25 GST'} · Click to view schedule`;
 
   const rawBalance = portfolios.reduce((s, p) => s + (p.availableMargin || p.balance || p.equity || 0), 0);
   const animBalance = useAnimatedNumber(rawBalance);
@@ -275,7 +328,7 @@ export const YouTraProHeader: React.FC<YouTraProHeaderProps> = ({
           : 'bg-[#090c12]/95 backdrop-blur-md border-[#1f2937] text-white'
       }`}
     >
-      <div className="max-w-5xl mx-auto h-[54px] px-3 sm:px-4 flex items-center justify-between gap-2.5">
+      <div className="max-w-5xl mx-auto h-[54px] px-3 sm:px-4 flex items-center justify-between gap-2 sm:gap-2.5">
         {/* Left: Crisp Logo + YouTra Pro + Multi Portfolio Bot */}
         <button
           type="button"
@@ -295,14 +348,15 @@ export const YouTraProHeader: React.FC<YouTraProHeaderProps> = ({
             <span className="text-[14.5px] font-bold tracking-tight whitespace-nowrap text-slate-900 dark:text-white">
               YouTra Pro
             </span>
-            <span className="text-[10px] font-medium tracking-tight whitespace-nowrap text-slate-500 dark:text-slate-400 mt-0.5">
+            <span className="hidden sm:block text-[10px] font-medium tracking-tight whitespace-nowrap text-slate-500 dark:text-slate-400 mt-0.5">
               Multi Portfolio Bot
             </span>
           </span>
         </button>
 
-        {/* Center: Broker Selector + Connected Broker Script Search Input + Live Dropdown */}
-        <div ref={searchContainerRef} className="relative flex-1 max-w-[430px] min-w-[110px]">
+        {/* Center: Search Bar + Professional Digital Bot Countdown Timer side-by-side */}
+        <div className="flex-1 min-w-0 flex items-center justify-center gap-2 max-w-[575px]">
+          <div ref={searchContainerRef} className="relative flex-1 max-w-[360px] min-w-[100px]">
           <div
             className={`relative flex items-center h-9 rounded-full pl-1.5 pr-2.5 transition-colors ${
               isLight
@@ -678,6 +732,108 @@ export const YouTraProHeader: React.FC<YouTraProHeaderProps> = ({
               </div>
             </div>
           )}
+          </div>
+
+          {/* Institutional Digital Bot Countdown Timer with Per-User Enable/Disable Slider */}
+          <div
+            className={`h-9 pl-2.5 pr-2 rounded-xl border flex items-center gap-2 shrink-0 transition-all select-none ${
+              !shieldEnabled
+                ? isLight
+                  ? 'bg-slate-100 border-slate-200/90 text-slate-500'
+                  : 'bg-[#121824] border-[#243043] text-slate-400'
+                : isLight
+                ? 'bg-[#0b1220] border-slate-800/90 text-white shadow-[0_1px_3px_rgba(15,23,42,0.18)]'
+                : 'bg-[#0f1726] border-[#29384f] text-white shadow-[0_1px_4px_rgba(0,0,0,0.35)]'
+            }`}
+          >
+            <button
+              type="button"
+              onClick={() => onOpenProtectionModal?.()}
+              title={timerTooltip}
+              aria-label={timerTooltip}
+              className="flex items-center gap-2 h-full focus:outline-none cursor-pointer"
+            >
+              <span className="flex items-center gap-1.5 shrink-0">
+                <span
+                  className={`w-2 h-2 rounded-full shrink-0 ${
+                    !shieldEnabled
+                      ? 'bg-slate-400'
+                      : isCountingToStart
+                      ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.85)] animate-pulse'
+                      : phase === 'PRE_CLOSE_CUTOFF'
+                      ? 'bg-rose-400 shadow-[0_0_8px_rgba(251,113,133,0.85)] animate-pulse'
+                      : 'bg-amber-400 shadow-[0_0_8px_rgba(251,191,36,0.8)]'
+                  }`}
+                />
+                <Timer
+                  className={`w-3.5 h-3.5 shrink-0 md:hidden ${
+                    !shieldEnabled
+                      ? 'text-slate-400'
+                      : isCountingToStart
+                      ? 'text-emerald-400'
+                      : 'text-amber-400'
+                  }`}
+                />
+                <span
+                  className={`hidden md:inline text-[10px] font-extrabold uppercase tracking-[0.08em] leading-none whitespace-nowrap ${
+                    !shieldEnabled
+                      ? 'text-slate-400'
+                      : isCountingToStart
+                      ? 'text-emerald-300'
+                      : phase === 'PRE_CLOSE_CUTOFF'
+                      ? 'text-rose-300'
+                      : 'text-amber-300'
+                  }`}
+                >
+                  {timerPhaseLabel}
+                </span>
+              </span>
+
+              {shieldEnabled && (
+                <>
+                  <span className="hidden md:block w-px h-4 bg-white/15 shrink-0" />
+                  <span className="text-[12px] sm:text-[12.5px] font-bold tracking-[0.03em] tabular-nums leading-none whitespace-nowrap text-white">
+                    {countdownText}
+                  </span>
+                </>
+              )}
+            </button>
+
+            {onToggleUserTimer && (
+              <>
+                <span
+                  className={`w-px h-4 shrink-0 ${
+                    shieldEnabled ? 'bg-white/15' : 'bg-slate-300 dark:bg-slate-700'
+                  }`}
+                />
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={shieldEnabled}
+                  aria-label={shieldEnabled ? 'Disable auto-close timer for your account' : 'Enable auto-close timer for your account'}
+                  title={shieldEnabled ? 'Timer Enabled · Slide to disable' : 'Timer Disabled · Slide to enable'}
+                  onClick={e => {
+                    e.stopPropagation();
+                    void onToggleUserTimer(!shieldEnabled);
+                  }}
+                  className={`relative inline-flex h-[18px] w-8 shrink-0 rounded-full p-0.5 transition-colors duration-200 cursor-pointer focus:outline-none ${
+                    shieldEnabled
+                      ? 'bg-emerald-500 hover:bg-emerald-400'
+                      : isLight
+                      ? 'bg-slate-300 hover:bg-slate-400'
+                      : 'bg-slate-700 hover:bg-slate-600'
+                  }`}
+                >
+                  <span
+                    aria-hidden="true"
+                    className={`inline-block h-[14px] w-[14px] rounded-full bg-white shadow-xs transition-transform duration-200 ease-out ${
+                      shieldEnabled ? 'translate-x-[14px]' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </>
+            )}
+          </div>
         </div>
 
         {/* Right: Light/Dark Theme Switch + Balance Chip */}

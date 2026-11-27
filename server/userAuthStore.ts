@@ -34,6 +34,7 @@ export interface AppUserRecord {
   lastPaymentConfirmedAtMs: number | null;
   linkedPortfolioId: string | null;
   brokerName: string | null;
+  weekendTimerEnabled?: boolean;
 }
 
 export interface UserSessionRecord {
@@ -74,6 +75,7 @@ export interface PublicAppUser {
   remainingMs: number | null;
   lastPaymentConfirmedAt: string | null;
   linkedPortfolioId: string | null;
+  weekendTimerEnabled: boolean;
 }
 
 export interface BrokerSnapshotForUser {
@@ -444,6 +446,7 @@ export function toPublicAppUser(user: AppUserRecord, now = Date.now()): PublicAp
     remainingMs: eff.remainingMs,
     lastPaymentConfirmedAt: user.lastPaymentConfirmedAtMs ? new Date(user.lastPaymentConfirmedAtMs).toISOString() : null,
     linkedPortfolioId: user.linkedPortfolioId,
+    weekendTimerEnabled: user.weekendTimerEnabled !== false,
   };
 }
 
@@ -1017,6 +1020,10 @@ export function createUserAuthRouter(deps: {
         return res.status(400).json({ error: 'New password must be at least 6 characters.' });
       }
       user.passwordHash = hashSecret(newPwd);
+    }
+
+    if (typeof req.body?.weekendTimerEnabled === 'boolean') {
+      user.weekendTimerEnabled = req.body.weekendTimerEnabled;
     }
 
     persistStore();

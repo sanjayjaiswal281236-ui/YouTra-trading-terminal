@@ -223,7 +223,7 @@ export const LeftChartToolbar: React.FC<LeftChartToolbarProps> = ({
                 {t.icon}
               </button>
               {/* Desktop hover tooltip */}
-              <div className="hidden md:group-hover:flex items-center gap-2 absolute left-full ml-2 top-1/2 -translate-y-1/2 z-50 px-2.5 py-1 rounded-md bg-white dark:bg-[#0e121a] border border-gray-200 dark:border-[#2a3140] text-[11px] font-mono text-gray-900 dark:text-slate-100 whitespace-nowrap shadow-lg pointer-events-none">
+              <div className="hidden md:group-hover:flex items-center gap-2 absolute left-full ml-2 top-1/2 -translate-y-1/2 z-50 px-2.5 py-1 rounded-md bg-white dark:bg-[#0e121a] border border-gray-200 dark:border-[#2a3140] text-[11px] font-sans text-gray-900 dark:text-slate-100 whitespace-nowrap shadow-lg pointer-events-none">
                 <span>{t.label}</span>
                 <span className="text-gray-400 dark:text-slate-400 text-[10px]">{t.shortcut}</span>
               </div>
@@ -249,7 +249,7 @@ export const LeftChartToolbar: React.FC<LeftChartToolbarProps> = ({
           >
             <Layers className="w-4 h-4" />
           </button>
-          <div className="hidden md:group-hover:flex items-center gap-2 absolute left-full ml-2 top-1/2 -translate-y-1/2 z-50 px-2.5 py-1 rounded-md bg-white dark:bg-[#0e121a] border border-gray-200 dark:border-[#2a3140] text-[11px] font-mono text-gray-900 dark:text-slate-100 whitespace-nowrap shadow-lg pointer-events-none">
+          <div className="hidden md:group-hover:flex items-center gap-2 absolute left-full ml-2 top-1/2 -translate-y-1/2 z-50 px-2.5 py-1 rounded-md bg-white dark:bg-[#0e121a] border border-gray-200 dark:border-[#2a3140] text-[11px] font-sans text-gray-900 dark:text-slate-100 whitespace-nowrap shadow-lg pointer-events-none">
             <span>Levels {showLevels ? 'ON' : 'OFF'}</span>
           </div>
         </div>
@@ -270,7 +270,7 @@ export const LeftChartToolbar: React.FC<LeftChartToolbarProps> = ({
           >
             <Tag className="w-4 h-4" />
           </button>
-          <div className="hidden md:group-hover:flex items-center gap-2 absolute left-full ml-2 top-1/2 -translate-y-1/2 z-50 px-2.5 py-1 rounded-md bg-white dark:bg-[#0e121a] border border-gray-200 dark:border-[#2a3140] text-[11px] font-mono text-gray-900 dark:text-slate-100 whitespace-nowrap shadow-lg pointer-events-none">
+          <div className="hidden md:group-hover:flex items-center gap-2 absolute left-full ml-2 top-1/2 -translate-y-1/2 z-50 px-2.5 py-1 rounded-md bg-white dark:bg-[#0e121a] border border-gray-200 dark:border-[#2a3140] text-[11px] font-sans text-gray-900 dark:text-slate-100 whitespace-nowrap shadow-lg pointer-events-none">
             <span>Signals {showSignalLabels ? 'ON' : 'OFF'}</span>
           </div>
         </div>
@@ -289,11 +289,11 @@ export const LeftChartToolbar: React.FC<LeftChartToolbarProps> = ({
             }`}
           >
             <Box className="w-3.5 h-3.5" />
-            <span className="text-[8px] font-mono font-extrabold leading-none mt-0.5 uppercase">
+            <span className="text-[8px] font-sans font-extrabold leading-none mt-0.5 uppercase">
               {chartDimension}
             </span>
           </button>
-          <div className="hidden md:group-hover:flex items-center gap-2 absolute left-full ml-2 top-1/2 -translate-y-1/2 z-50 px-2.5 py-1 rounded-md bg-white dark:bg-[#0e121a] border border-gray-200 dark:border-[#2a3140] text-[11px] font-mono text-gray-900 dark:text-slate-100 whitespace-nowrap shadow-lg pointer-events-none">
+          <div className="hidden md:group-hover:flex items-center gap-2 absolute left-full ml-2 top-1/2 -translate-y-1/2 z-50 px-2.5 py-1 rounded-md bg-white dark:bg-[#0e121a] border border-gray-200 dark:border-[#2a3140] text-[11px] font-sans text-gray-900 dark:text-slate-100 whitespace-nowrap shadow-lg pointer-events-none">
             <span>Brick Style: {chartDimension.toUpperCase()}</span>
           </div>
         </div>
@@ -316,7 +316,7 @@ export const LeftChartToolbar: React.FC<LeftChartToolbarProps> = ({
           >
             <Trash2 className="w-4 h-4" />
           </button>
-          <div className="hidden md:group-hover:flex items-center gap-2 absolute left-full ml-2 top-1/2 -translate-y-1/2 z-50 px-2.5 py-1 rounded-md bg-white dark:bg-[#0e121a] border border-gray-200 dark:border-[#2a3140] text-[11px] font-mono text-gray-900 dark:text-slate-100 whitespace-nowrap shadow-lg pointer-events-none">
+          <div className="hidden md:group-hover:flex items-center gap-2 absolute left-full ml-2 top-1/2 -translate-y-1/2 z-50 px-2.5 py-1 rounded-md bg-white dark:bg-[#0e121a] border border-gray-200 dark:border-[#2a3140] text-[11px] font-sans text-gray-900 dark:text-slate-100 whitespace-nowrap shadow-lg pointer-events-none">
             <span>{selectedDrawingId ? 'Delete Selected' : `Clear Drawings (${drawingsCount})`}</span>
           </div>
         </div>
@@ -340,7 +340,7 @@ export const LeftChartToolbar: React.FC<LeftChartToolbarProps> = ({
           >
             <Sliders className="w-4 h-4" />
           </button>
-          <div className="hidden md:group-hover:flex items-center gap-2 absolute left-full ml-2 top-1/2 -translate-y-1/2 z-50 px-2.5 py-1 rounded-md bg-white dark:bg-[#0e121a] border border-gray-200 dark:border-[#2a3140] text-[11px] font-mono text-gray-900 dark:text-slate-100 whitespace-nowrap shadow-lg pointer-events-none">
+          <div className="hidden md:group-hover:flex items-center gap-2 absolute left-full ml-2 top-1/2 -translate-y-1/2 z-50 px-2.5 py-1 rounded-md bg-white dark:bg-[#0e121a] border border-gray-200 dark:border-[#2a3140] text-[11px] font-sans text-gray-900 dark:text-slate-100 whitespace-nowrap shadow-lg pointer-events-none">
             <span>Strategy Tuner</span>
           </div>
         </div>
@@ -361,7 +361,7 @@ export const LeftChartToolbar: React.FC<LeftChartToolbarProps> = ({
           >
             <SlidersHorizontal className="w-4 h-4" />
           </button>
-          <div className="hidden md:group-hover:flex items-center gap-2 absolute left-full ml-2 top-1/2 -translate-y-1/2 z-50 px-2.5 py-1 rounded-md bg-white dark:bg-[#0e121a] border border-gray-200 dark:border-[#2a3140] text-[11px] font-mono text-gray-900 dark:text-slate-100 whitespace-nowrap shadow-lg pointer-events-none">
+          <div className="hidden md:group-hover:flex items-center gap-2 absolute left-full ml-2 top-1/2 -translate-y-1/2 z-50 px-2.5 py-1 rounded-md bg-white dark:bg-[#0e121a] border border-gray-200 dark:border-[#2a3140] text-[11px] font-sans text-gray-900 dark:text-slate-100 whitespace-nowrap shadow-lg pointer-events-none">
             <span>Chart Settings &amp; Overlays</span>
           </div>
         </div>
@@ -377,7 +377,7 @@ export const LeftChartToolbar: React.FC<LeftChartToolbarProps> = ({
           >
             <RefreshCw className="w-4 h-4" />
           </button>
-          <div className="hidden md:group-hover:flex items-center gap-2 absolute left-full ml-2 top-1/2 -translate-y-1/2 z-50 px-2.5 py-1 rounded-md bg-white dark:bg-[#0e121a] border border-gray-200 dark:border-[#2a3140] text-[11px] font-mono text-gray-900 dark:text-slate-100 whitespace-nowrap shadow-lg pointer-events-none">
+          <div className="hidden md:group-hover:flex items-center gap-2 absolute left-full ml-2 top-1/2 -translate-y-1/2 z-50 px-2.5 py-1 rounded-md bg-white dark:bg-[#0e121a] border border-gray-200 dark:border-[#2a3140] text-[11px] font-sans text-gray-900 dark:text-slate-100 whitespace-nowrap shadow-lg pointer-events-none">
             <span>Sync Feed</span>
           </div>
         </div>
@@ -389,7 +389,7 @@ export const LeftChartToolbar: React.FC<LeftChartToolbarProps> = ({
           onMouseDown={stopGesturePropagation}
           onTouchStart={stopGesturePropagation}
           onPointerDown={stopGesturePropagation}
-          className="absolute left-full bottom-1 ml-1.5 z-50 w-64 rounded-xl bg-white dark:bg-[#0b0d11] border border-gray-200 dark:border-[#2a3140] shadow-2xl p-3 font-mono text-xs space-y-2 backdrop-blur-md"
+          className="absolute left-full bottom-1 ml-1.5 z-50 w-64 rounded-xl bg-white dark:bg-[#0b0d11] border border-gray-200 dark:border-[#2a3140] shadow-2xl p-3 font-sans text-xs space-y-2 backdrop-blur-md"
         >
           <div className="flex items-center justify-between border-b border-gray-200 dark:border-[#1f242d] pb-1.5">
             <span className="font-extrabold text-gray-900 dark:text-white text-[11px] uppercase tracking-wider">

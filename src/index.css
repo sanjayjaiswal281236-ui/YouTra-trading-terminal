@@ -456,4 +456,122 @@ html[data-reduced-motion="true"] ::after {
   min-height: 100dvh;
 }
 
+/* ============================================================================
+   YOUTRA PRO ANIMATED LOGO SPLASH INTRO
+   ============================================================================ */
+@keyframes youtra-logo-enter {
+  0% {
+    opacity: 0;
+    transform: scale(0.72) translateY(10px);
+    filter: blur(6px);
+  }
+  65% {
+    opacity: 1;
+    transform: scale(1.04) translateY(-2px);
+    filter: blur(0px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+    filter: blur(0px);
+  }
+}
+
+@keyframes youtra-ring-pulse {
+  0% {
+    transform: scale(0.86);
+    opacity: 0.7;
+  }
+  100% {
+    transform: scale(1.62);
+    opacity: 0;
+  }
+}
+
+@keyframes youtra-orbit-spin {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes youtra-title-rise {
+  0% {
+    opacity: 0;
+    transform: translateY(12px);
+    letter-spacing: 0.08em;
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+    letter-spacing: -0.02em;
+  }
+}
+
+@keyframes youtra-sub-rise {
+  0% {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes youtra-sheen-sweep {
+  0% {
+    transform: translateX(-140%) skewX(-22deg);
+  }
+  100% {
+    transform: translateX(240%) skewX(-22deg);
+  }
+}
+
+@keyframes youtra-progress-fill {
+  0% {
+    transform: scaleX(0);
+  }
+  100% {
+    transform: scaleX(1);
+  }
+}
+
+.animate-youtra-logo-enter {
+  animation: youtra-logo-enter 0.85s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-youtra-ring-pulse {
+  animation: youtra-ring-pulse 1.8s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+.animate-youtra-ring-pulse-delayed {
+  animation: youtra-ring-pulse 1.8s cubic-bezier(0.16, 1, 0.3, 1) 0.55s infinite;
+}
+
+.animate-youtra-orbit-spin {
+  animation: youtra-orbit-spin 3.2s linear infinite;
+}
+
+.animate-youtra-title-rise {
+  opacity: 0;
+  animation: youtra-title-rise 0.7s cubic-bezier(0.16, 1, 0.3, 1) 0.35s forwards;
+}
+
+.animate-youtra-sub-rise {
+  opacity: 0;
+  animation: youtra-sub-rise 0.65s cubic-bezier(0.16, 1, 0.3, 1) 0.58s forwards;
+}
+
+.animate-youtra-sheen-sweep {
+  animation: youtra-sheen-sweep 1.35s cubic-bezier(0.22, 1, 0.36, 1) 0.55s forwards;
+}
+
+.animate-youtra-progress-fill {
+  transform-origin: left center;
+  animation: youtra-progress-fill 1.9s cubic-bezier(0.22, 1, 0.36, 1) 0.15s forwards;
+}
+
 

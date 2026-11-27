@@ -47,7 +47,7 @@ export const ZoomControlsDock: React.FC<ZoomControlsDockProps> = ({
       onPointerDown={stopGesturePropagation}
       className="bg-white dark:bg-[#050608] border-t border-gray-200 dark:border-[#1f242d] px-2 sm:px-3 py-1 flex items-center justify-center shrink-0 select-none"
     >
-      <div className="flex flex-wrap items-center justify-center gap-1 sm:gap-1.5 font-mono text-xs font-medium">
+      <div className="flex flex-wrap items-center justify-center gap-1 sm:gap-1.5 font-sans text-xs font-medium">
         {/* Pan Older / Newer */}
         <button
           type="button"
