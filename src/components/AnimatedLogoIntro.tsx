@@ -5,13 +5,24 @@ interface AnimatedLogoIntroProps {
   durationMs?: number;
 }
 
+const SPLASH_IMAGE_SRC = '/splash-hero.jpg';
+
 export const AnimatedLogoIntro: React.FC<AnimatedLogoIntroProps> = ({
   onComplete,
   durationMs = 2850,
 }) => {
+  const [imgLoaded, setImgLoaded] = useState(false);
   const [exiting, setExiting] = useState(false);
 
+  // Fallback so slow connections never stall the splash screen indefinitely
   useEffect(() => {
+    const readyFallback = setTimeout(() => setImgLoaded(true), 1200);
+    return () => clearTimeout(readyFallback);
+  }, []);
+
+  // Start the full display countdown once the image is ready
+  useEffect(() => {
+    if (!imgLoaded) return;
     const fadeStart = Math.max(1000, durationMs - 450);
     const fadeTimer = setTimeout(() => setExiting(true), fadeStart);
     const doneTimer = setTimeout(() => onComplete(), durationMs);
@@ -19,7 +30,7 @@ export const AnimatedLogoIntro: React.FC<AnimatedLogoIntroProps> = ({
       clearTimeout(fadeTimer);
       clearTimeout(doneTimer);
     };
-  }, [durationMs, onComplete]);
+  }, [imgLoaded, durationMs, onComplete]);
 
   const handleSkip = () => {
     if (exiting) return;
@@ -38,16 +49,23 @@ export const AnimatedLogoIntro: React.FC<AnimatedLogoIntroProps> = ({
     >
       {/* Ambient Blurred Full-Bleed Fill for Tall Portrait Viewports */}
       <img
-        src="/assets/aistudio/image_c5639eda.png"
+        src={SPLASH_IMAGE_SRC}
         alt=""
         aria-hidden="true"
+        loading="eager"
+        decoding="async"
         className="sm:hidden absolute inset-0 w-full h-full object-cover scale-110 blur-2xl opacity-45"
       />
 
       {/* Full-Screen Animated Hero Artwork */}
       <img
-        src="/assets/aistudio/image_c5639eda.png"
+        src={SPLASH_IMAGE_SRC}
         alt="YouTra Pro Multi Portfolio Bot"
+        loading="eager"
+        decoding="sync"
+        fetchPriority="high"
+        onLoad={() => setImgLoaded(true)}
+        onError={() => setImgLoaded(true)}
         className="relative w-full h-full object-contain sm:object-cover object-center animate-youtra-hero-zoom"
       />
 
