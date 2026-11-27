@@ -569,9 +569,30 @@ html[data-reduced-motion="true"] ::after {
   animation: youtra-sheen-sweep 1.35s cubic-bezier(0.22, 1, 0.36, 1) 0.55s forwards;
 }
 
+@keyframes youtra-hero-zoom {
+  0% {
+    opacity: 0;
+    transform: scale(1.07);
+    filter: brightness(0.75);
+  }
+  22% {
+    opacity: 1;
+    filter: brightness(1);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+    filter: brightness(1.03);
+  }
+}
+
+.animate-youtra-hero-zoom {
+  animation: youtra-hero-zoom 2.65s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
 .animate-youtra-progress-fill {
   transform-origin: left center;
-  animation: youtra-progress-fill 1.9s cubic-bezier(0.22, 1, 0.36, 1) 0.15s forwards;
+  animation: youtra-progress-fill 2.45s cubic-bezier(0.22, 1, 0.36, 1) 0.15s forwards;
 }
 
 
