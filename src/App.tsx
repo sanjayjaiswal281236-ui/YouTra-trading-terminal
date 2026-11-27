@@ -22,6 +22,8 @@ import {
   SymbolEpic,
   SymbolStrategyConfig,
   ExternalManualPosition,
+  ProtectionSettings,
+  ProtectionStatusSnapshot,
 } from './types/trading';
 import { PublicAppUser, SubscriptionSettings } from './types/users';
 import { AlertOctagon } from 'lucide-react';
@@ -71,6 +73,8 @@ function TerminalWorkspace({
   const [manualExternalPositions, setManualExternalPositions] = useState<ExternalManualPosition[]>([]);
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [protectionSettings, setProtectionSettings] = useState<ProtectionSettings | undefined>(undefined);
+  const [protectionStatus, setProtectionStatus] = useState<ProtectionStatusSnapshot | null>(null);
 
   const isAdmin = currentUser.role === 'admin';
   const validTabs: NavTabId[] = isAdmin
@@ -124,6 +128,8 @@ function TerminalWorkspace({
         setPositions(data.positions || []);
         setManualExternalPositions(data.manualExternalPositions || []);
         setLogs(data.logs || []);
+        if (data.protectionSettings) setProtectionSettings(data.protectionSettings);
+        if (data.protectionStatus) setProtectionStatus(data.protectionStatus);
         if (!initialSyncDone.current) {
           initialSyncDone.current = true;
         }
@@ -281,6 +287,27 @@ function TerminalWorkspace({
       }
     } catch (err) {
       console.warn(err);
+    }
+  };
+
+  const handleSaveProtectionSettings = async (
+    next: Partial<ProtectionSettings>
+  ): Promise<boolean> => {
+    try {
+      const res = await apiFetch('/api/bot/protection-settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify(next),
+      });
+      if (!res.ok) return false;
+      const data = await res.json().catch(() => ({}));
+      if (data.protectionSettings) setProtectionSettings(data.protectionSettings);
+      if (data.protectionStatus) setProtectionStatus(data.protectionStatus);
+      await fetchBotStatus();
+      return true;
+    } catch (err) {
+      console.warn(err);
+      return false;
     }
   };
 
@@ -449,7 +476,6 @@ function TerminalWorkspace({
           setSearchQuery(epic);
         }}
         onOpenBrokerTab={() => setActiveTab('broker')}
-        onSwitchExecutionMode={handleSwitchExecutionMode}
       />
 
       <main
@@ -477,6 +503,9 @@ function TerminalWorkspace({
             onUpdateSymbolConfig={handleUpdateSymbolConfig}
             onDeployPackage={handleDeployPackage}
             onClosePosition={handleClosePosition}
+            protectionSettings={protectionSettings}
+            protectionStatus={protectionStatus}
+            onSaveProtectionSettings={handleSaveProtectionSettings}
           />
         )}
 
@@ -502,6 +531,7 @@ function TerminalWorkspace({
             onUpdateSymbolConfig={handleUpdateSymbolConfig}
             onDeployPackage={handleDeployPackage}
             onClosePosition={handleClosePosition}
+            protectionSettings={protectionSettings}
             embedded={false}
           />
         )}

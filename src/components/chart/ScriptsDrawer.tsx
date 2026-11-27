@@ -31,8 +31,7 @@ export const ScriptsDrawer: React.FC<ScriptsDrawerProps> = ({
             Strategy Scripts &amp; Production Worker Exporter
           </h2>
           <span className="text-[11px] font-mono text-gray-500 dark:text-slate-400">
-            {activeSymbol.epic} · ATR({activeSymbol.config.atrLen})/{activeSymbol.config.atrDiv} ·{' '}
-            {activeSymbol.config.greenBuy}G BUY / {activeSymbol.config.redSell}R SELL
+            {activeSymbol.epic} · Proprietary Execution Engine
           </span>
         </div>
 
@@ -57,31 +56,29 @@ export const ScriptsDrawer: React.FC<ScriptsDrawerProps> = ({
         </div>
       </div>
 
-      {/* Strategy Script Rules Summary (Read-only display) */}
+      {/* Execution Status Summary */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-3 font-mono text-xs">
         <div className="rounded-xl bg-gray-50 dark:bg-[#050608] border border-gray-200 dark:border-[#1f242d] p-3 space-y-1">
           <div className="text-[10px] uppercase tracking-wider text-gray-500 dark:text-slate-400 font-bold flex items-center gap-1.5">
-            <Shield className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" /> Renko Qualification Script
+            <Shield className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" /> Signal Engine
           </div>
           <div className="text-gray-900 dark:text-slate-200 font-bold tabular-nums">
-            BUY Setup: {activeSymbol.config.greenBuy} Green · SELL Setup: {activeSymbol.config.redSell} Red
+            Automated Qualification Active
           </div>
           <div className="text-[11px] text-gray-500 dark:text-slate-400">
-            Reversal Exit: {activeSymbol.config.redExit}R / {activeSymbol.config.greenCover}G · Mode:{' '}
-            {activeSymbol.config.entryMode}
+            Internal strategy rules protected server-side
           </div>
         </div>
 
         <div className="rounded-xl bg-gray-50 dark:bg-[#050608] border border-gray-200 dark:border-[#1f242d] p-3 space-y-1">
           <div className="text-[10px] uppercase tracking-wider text-gray-500 dark:text-slate-400 font-bold">
-            Confirmed Brick Parameters
+            Live Unit Sizing
           </div>
           <div className="text-blue-600 dark:text-cyan-300 font-bold tabular-nums">
-            ATR({activeSymbol.config.atrLen}) = ${activeSymbol.atr23h.toFixed(2)} · Brick = $
-            {activeSymbol.brickSize.toFixed(2)}
+            Unit Size = ${activeSymbol.brickSize.toFixed(2)}
           </div>
           <div className="text-[11px] text-gray-500 dark:text-slate-400">
-            5-Brick TP on Leg 1 · 50% Midpoint Pullback on Leg 2
+            Real-time broker margin &amp; stop validation
           </div>
         </div>
 
@@ -90,7 +87,7 @@ export const ScriptsDrawer: React.FC<ScriptsDrawerProps> = ({
             Execution Lot Size
           </div>
           <div className="text-emerald-600 dark:text-emerald-300 font-bold tabular-nums">
-            Leg 1: {activeSymbol.config.lot1Size || activeSymbol.minDealSize} Lots · Leg 2:{' '}
+            Order 1: {activeSymbol.config.lot1Size || activeSymbol.minDealSize} Lots · Order 2:{' '}
             {activeSymbol.config.lot2Size || activeSymbol.config.lot1Size || activeSymbol.minDealSize} Lots
           </div>
           <div className="text-[11px] text-gray-500 dark:text-slate-400">

@@ -14,8 +14,19 @@ const PRODUCTION_FIRESTORE_DB_ID = 'ai-studio-capitalcomrenkoa-51c13232-27aa-45f
 const USERS_STATE_COLLECTION = 'youtra_users_state';
 const USERS_STATE_DOC_ID = 'primary';
 const BROKER_ACCOUNTS_COLLECTION = 'youtra_broker_accounts';
+const OPERATOR_PREFS_COLLECTION = 'youtra_operator_prefs';
+const OPERATOR_PREFS_DOC_ID = 'primary';
 
 export type SupportedBrokerType = 'CAPITAL_COM' | 'EXNESS';
+
+export interface PersistedOperatorPrefsDoc {
+  symbolConfigs: Record<string, any>;
+  modeVersions: Record<string, number>;
+  protectionSettings?: Record<string, any> | null;
+  updatedAtMs: number;
+  updatedAt: string;
+  updatedByRevision?: string;
+}
 
 export interface PersistedBrokerAccountDoc {
   id: string;
@@ -28,6 +39,7 @@ export interface PersistedBrokerAccountDoc {
   discoveryBaseUrl?: string;
   accessPoint?: string;
   copyTradingEnabled: boolean;
+  manuallyDisconnected?: boolean;
   lotMultiplier: number;
   symbols: string[];
   encryptedCreds: StoredEncryptedBrokerCreds | null;
@@ -277,3 +289,69 @@ export function deleteBrokerAccountFromFirestoreAsync(portfolioId: string): void
       lastFirestoreError = err?.message || 'Broker account Firestore delete skipped';
     });
 }
+
+/**
+ * Loads authoritative per-symbol AUTO/MANUAL modes, lot sizes, and protection settings from Firestore.
+ * Works seamlessly even in STANDALONE_DIRECT_MODE so user preferences always survive redeploys/restarts.
+ */
+export async function loadOperatorPrefsFromFirestore(): Promise<PersistedOperatorPrefsDoc | null> {
+  const db = getPersistenceFirestoreDb();
+  if (!db) return null;
+  try {
+    const snap = await Promise.race([
+      db.collection(OPERATOR_PREFS_COLLECTION).doc(OPERATOR_PREFS_DOC_ID).get(),
+      new Promise<null>(resolve => setTimeout(() => resolve(null), 4000)),
+    ]);
+    if (!snap) {
+      lastFirestoreError = 'Operator prefs hydration timed out';
+      return null;
+    }
+    firestoreConnectedFlag = true;
+    lastFirestoreError = null;
+    lastFirestoreSyncAt = new Date().toISOString();
+    if (!snap.exists) return null;
+    return (snap.data() || null) as PersistedOperatorPrefsDoc | null;
+  } catch (err: any) {
+    lastFirestoreError = err?.message || 'Operator prefs Firestore read unavailable';
+    return null;
+  }
+}
+
+let pendingOperatorPrefsPayload: PersistedOperatorPrefsDoc | null = null;
+let operatorPrefsFlushTimer: ReturnType<typeof setTimeout> | null = null;
+
+/**
+ * Coalesced async write-behind persistence for operator symbol configs (AUTO/MANUAL, lot sizes)
+ * and protection settings. Never blocks request handlers or trading loops.
+ */
+export function saveOperatorPrefsToFirestoreAsync(payload: PersistedOperatorPrefsDoc): void {
+  const db = getPersistenceFirestoreDb();
+  if (!db) return;
+  pendingOperatorPrefsPayload = payload;
+  if (operatorPrefsFlushTimer) return;
+  operatorPrefsFlushTimer = setTimeout(async () => {
+    operatorPrefsFlushTimer = null;
+    const toWrite = pendingOperatorPrefsPayload;
+    pendingOperatorPrefsPayload = null;
+    if (!toWrite) return;
+    try {
+      await db
+        .collection(OPERATOR_PREFS_COLLECTION)
+        .doc(OPERATOR_PREFS_DOC_ID)
+        .set(
+          {
+            ...toWrite,
+            updatedAt: new Date().toISOString(),
+            updatedByRevision: process.env.K_REVISION || 'node-server',
+          },
+          { merge: true }
+        );
+      firestoreConnectedFlag = true;
+      lastFirestoreError = null;
+      lastFirestoreSyncAt = new Date().toISOString();
+    } catch (err: any) {
+      lastFirestoreError = err?.message || 'Operator prefs Firestore write skipped';
+    }
+  }, 300);
+}
+

@@ -87,6 +87,7 @@ export interface PortfolioAccount {
   lotMultiplier?: number;
   hedgingMode: boolean;
   connected: boolean;
+  manuallyDisconnected?: boolean;
   riskMode: 'percent_risk' | 'percent_capital' | 'fixed';
   riskPercent: number;
   maxMarginAllocationUsd?: number;
@@ -96,6 +97,46 @@ export interface PortfolioAccount {
   connectedAt?: string | null;
   lastSyncAt?: string | null;
   lastError?: string | null;
+}
+
+export interface ProtectionSettings {
+  weekendShieldEnabled: boolean;
+  dubaiStopDay: number; // 0=Sun..6=Sat (default 6 = Saturday 01:30 GST)
+  dubaiStopTime: string; // "HH:MM" in UAE Dubai Time (GST, UTC+4)
+  entryCutoffBeforeStopMin: number; // minutes before stop to halt new non-crypto AUTO entries
+  dubaiStartDay: number; // 0=Sun..6=Sat (default 1 = Monday 02:25 GST)
+  dubaiStartTime: string; // "HH:MM" in UAE Dubai Time (GST, UTC+4)
+  mondayCooldownMin: number; // cooldown minutes included after Monday market open
+  hardSlEnabled: boolean;
+  hardSlBricks: number; // default 3.5
+  spreadGuardEnabled: boolean;
+  maxSpreadMultiplier: number; // default 3.0
+  leg2TrailingEnabled: boolean;
+  leg2TrailingActivationBricks: number; // default 2.0
+  leg2TrailingDistanceBricks: number; // default 2.5
+}
+
+export type WeekendShieldPhase = 'ACTIVE' | 'PRE_CLOSE_CUTOFF' | 'WEEKEND_SHIELD' | 'MONDAY_COOLDOWN';
+
+export interface ProtectionStatusSnapshot {
+  serverNowMs: number;
+  dubaiTimeText: string;
+  dubaiDayLabel: string;
+  phase: WeekendShieldPhase;
+  blockingNewNonCryptoAutoEntries: boolean;
+  nextStopAtMs: number;
+  nextStopDubaiLabel: string;
+  msUntilStop: number;
+  nextStartAtMs: number;
+  nextStartDubaiLabel: string;
+  msUntilStart: number;
+  lastWeekendAutoCloseKey: string | null;
+  lastWeekendAutoCloseAt: string | null;
+  lastWeekendAutoClosedCount: number;
+  spreadGuardBlockedEpics: Record<
+    string,
+    { spread: number; baseline: number; multiplier: number; reason: string }
+  >;
 }
 
 export interface ConnectedMembersSummary {

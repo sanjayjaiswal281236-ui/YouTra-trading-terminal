@@ -620,6 +620,25 @@
       "lot2Size": 1
     }
   },
+  "protectionSettings": {
+    "weekendShieldEnabled": true,
+    "dubaiStopDay": 6,
+    "dubaiStopTime": "01:30",
+    "entryCutoffBeforeStopMin": 45,
+    "dubaiStartDay": 1,
+    "dubaiStartTime": "02:25",
+    "mondayCooldownMin": 25,
+    "hardSlEnabled": true,
+    "hardSlBricks": 3.5,
+    "spreadGuardEnabled": true,
+    "maxSpreadMultiplier": 3,
+    "leg2TrailingEnabled": true,
+    "leg2TrailingActivationBricks": 2,
+    "leg2TrailingDistanceBricks": 2.5
+  },
+  "lastWeekendAutoCloseKey": null,
+  "lastWeekendAutoCloseAt": null,
+  "lastWeekendAutoClosedCount": 0,
   "customInstruments": {},
   "renkoCheckpoints": {
     "XAUUSD": {

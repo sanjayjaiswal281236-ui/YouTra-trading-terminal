@@ -14,6 +14,8 @@ import {
   Building2,
   ArrowLeft,
   ShieldCheck,
+  Power,
+  Trash2,
 } from 'lucide-react';
 import { apiFetch } from '../utils/nativeBridge';
 import { formatDubaiDateTime } from '../utils/dubaiTime';
@@ -145,6 +147,7 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
   const [savingExness, setSavingExness] = useState(false);
   const [busyExnessId, setBusyExnessId] = useState<string | null>(null);
   const [confirmRemoveExnessId, setConfirmRemoveExnessId] = useState<string | null>(null);
+  const [togglingConnectionId, setTogglingConnectionId] = useState<string | null>(null);
 
   const capitalPortfolios = useMemo(
     () => portfolios.filter(p => p.brokerType !== 'EXNESS'),
@@ -538,6 +541,46 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
     }
   };
 
+  const handleToggleBrokerConnection = async (
+    acct: PortfolioAccount,
+    action: 'connect' | 'disconnect'
+  ) => {
+    setTogglingConnectionId(acct.id);
+    setStatusNotice(null);
+    try {
+      const res = await apiFetch(`/api/bot/portfolios/${encodeURIComponent(acct.id)}/connection`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ action }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        setStatusNotice({
+          ok: false,
+          text: data.message || `Could not ${action} ${acct.name}.`,
+        });
+        return;
+      }
+      setStatusNotice({
+        ok: true,
+        text:
+          data.message ||
+          (action === 'disconnect'
+            ? `${acct.name} disconnected (paused). Open broker positions and saved credentials were not touched.`
+            : `${acct.name} reconnected to live trading.`),
+      });
+      await onRefreshStatus?.();
+      onRefresh();
+    } catch (err: any) {
+      setStatusNotice({
+        ok: false,
+        text: err?.message || `Network error while trying to ${action} broker.`,
+      });
+    } finally {
+      setTogglingConnectionId(null);
+    }
+  };
+
   return (
     <div className="max-w-xl w-full mx-auto px-3.5 sm:px-4 py-5 pb-10 space-y-4">
       {/* Top Page Title + Refresh Button */}
@@ -653,7 +696,11 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
                     <AlertCircle className="w-4 h-4 text-amber-500 shrink-0" />
                   )}
                   <span className="text-[14.5px] font-bold text-slate-900 dark:text-white">
-                    {isExnessConnected ? 'Connected (LIVE)' : 'Not Connected'}
+                    {isExnessConnected
+                      ? 'Connected (LIVE)'
+                      : primaryExnessPortfolio?.manuallyDisconnected
+                      ? 'Disconnected (Paused)'
+                      : 'Not Connected'}
                   </span>
                 </div>
                 <p className="text-[12px] text-slate-500 dark:text-slate-400 mt-1.5 leading-relaxed break-words">
@@ -686,6 +733,37 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
             <div className="my-4 border-t border-slate-100 dark:border-[#1c2432]" />
 
             <div className="flex items-center gap-2.5 flex-wrap">
+              {primaryExnessPortfolio && (
+                <button
+                  type="button"
+                  disabled={togglingConnectionId === primaryExnessPortfolio.id}
+                  onClick={() =>
+                    void handleToggleBrokerConnection(
+                      primaryExnessPortfolio,
+                      primaryExnessPortfolio.connected && !primaryExnessPortfolio.manuallyDisconnected
+                        ? 'disconnect'
+                        : 'connect'
+                    )
+                  }
+                  className={`h-10 px-4 rounded-xl text-[12.5px] font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60 ${
+                    primaryExnessPortfolio.connected && !primaryExnessPortfolio.manuallyDisconnected
+                      ? 'bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/35 dark:hover:bg-amber-950/55 border border-amber-200 dark:border-amber-500/40 text-amber-800 dark:text-amber-300'
+                      : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                  }`}
+                >
+                  {togglingConnectionId === primaryExnessPortfolio.id ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Power className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {primaryExnessPortfolio.connected && !primaryExnessPortfolio.manuallyDisconnected
+                      ? 'Disconnect'
+                      : 'Connect'}
+                  </span>
+                </button>
+              )}
+
               <button
                 type="button"
                 disabled={regularUserHasCapital}
@@ -703,7 +781,7 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
               >
                 {showExnessForm
                   ? 'Close Form'
-                  : isExnessConnected
+                  : primaryExnessPortfolio
                   ? isAdmin
                     ? 'Add / Update Exness Account'
                     : 'Update Credentials'
@@ -712,7 +790,7 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
             </div>
 
             {/* Inline Exness Trader API Credentials Form */}
-            {(showExnessForm || (!isExnessConnected && !regularUserHasCapital)) && (
+            {(showExnessForm || (exnessPortfolios.length === 0 && !regularUserHasCapital)) && (
               <form
                 onSubmit={handleConnectExness}
                 className="mt-4 pt-4 border-t border-slate-100 dark:border-[#1c2432] space-y-3"
@@ -902,8 +980,9 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
             ) : (
               <div className="border-t border-slate-100 dark:border-[#1c2432] divide-y divide-slate-100 dark:divide-[#1c2432]">
                 {exnessPortfolios.map(acct => {
-                  const isBusy = busyExnessId === acct.id;
+                  const isBusy = busyExnessId === acct.id || togglingConnectionId === acct.id;
                   const mirrorOn = acct.copyTradingEnabled !== false;
+                  const isLiveConnected = Boolean(acct.connected && !acct.manuallyDisconnected);
                   return (
                     <div key={acct.id} className="px-5 py-4 space-y-3">
                       <div className="flex items-start justify-between gap-3">
@@ -914,12 +993,12 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
                             </span>
                             <span
                               className={`text-[10.5px] font-bold tracking-wide ${
-                                acct.connected
+                                isLiveConnected
                                   ? 'text-emerald-600 dark:text-emerald-400'
                                   : 'text-amber-600 dark:text-amber-400'
                               }`}
                             >
-                              {acct.connected ? 'LIVE' : 'OFFLINE'}
+                              {isLiveConnected ? 'LIVE' : acct.manuallyDisconnected ? 'DISCONNECTED' : 'OFFLINE'}
                             </span>
                           </div>
                           <div className="text-[11.5px] text-slate-500 dark:text-slate-400 tabular-nums mt-1">
@@ -944,7 +1023,23 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
                       </div>
 
                       <div className="flex items-center justify-between gap-2 flex-wrap">
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() =>
+                              void handleToggleBrokerConnection(acct, isLiveConnected ? 'disconnect' : 'connect')
+                            }
+                            className={`h-8 px-3 rounded-lg text-[11.5px] font-semibold border inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50 ${
+                              isLiveConnected
+                                ? 'bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/35 border-amber-200 dark:border-amber-500/40 text-amber-800 dark:text-amber-300'
+                                : 'bg-emerald-600 hover:bg-emerald-700 border-emerald-600 text-white'
+                            }`}
+                          >
+                            <Power className="w-3 h-3" />
+                            <span>{isLiveConnected ? 'Disconnect' : 'Connect'}</span>
+                          </button>
+
                           <button
                             type="button"
                             disabled={isBusy}
@@ -960,11 +1055,11 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
 
                           <button
                             type="button"
-                            disabled={isBusy}
+                            disabled={isBusy || !isLiveConnected}
                             onClick={() => handleSyncExnessAccount(acct)}
                             className="h-8 px-2.5 rounded-lg bg-slate-50 hover:bg-slate-100 dark:bg-[#131a26] dark:hover:bg-[#1a2333] border border-slate-200 dark:border-[#243043] text-slate-700 dark:text-slate-200 text-[11.5px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
                           >
-                            <RefreshCw className={`w-3 h-3 ${isBusy ? 'animate-spin' : ''}`} />
+                            <RefreshCw className={`w-3 h-3 ${busyExnessId === acct.id ? 'animate-spin' : ''}`} />
                             <span>Sync</span>
                           </button>
                         </div>
@@ -977,7 +1072,7 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
                               onClick={() => handleDisconnectExnessAccount(acct)}
                               className="h-8 px-2.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11.5px] font-bold cursor-pointer disabled:opacity-50"
                             >
-                              Confirm Disconnect
+                              Confirm Remove
                             </button>
                             <button
                               type="button"
@@ -994,8 +1089,8 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
                             onClick={() => setConfirmRemoveExnessId(acct.id)}
                             className="h-8 px-2.5 rounded-lg bg-rose-50/75 hover:bg-rose-100 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-500/35 text-rose-600 dark:text-rose-400 text-[11.5px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
                           >
-                            <Unlink className="w-3 h-3" />
-                            <span>Disconnect</span>
+                            <Trash2 className="w-3 h-3" />
+                            <span>Remove</span>
                           </button>
                         )}
                       </div>
@@ -1071,7 +1166,11 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
                     <AlertCircle className="w-4 h-4 text-amber-500 shrink-0" />
                   )}
                   <span className="text-[14.5px] font-bold text-slate-900 dark:text-white">
-                    {isCapitalConnected ? 'Connected (LIVE)' : 'Not Connected'}
+                    {isCapitalConnected
+                      ? 'Connected (LIVE)'
+                      : primaryCapitalPortfolio?.manuallyDisconnected
+                      ? 'Disconnected (Paused)'
+                      : 'Not Connected'}
                   </span>
                 </div>
                 <p className="text-[12px] text-slate-500 dark:text-slate-400 mt-1.5 leading-relaxed break-words">
@@ -1100,6 +1199,37 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
             <div className="my-4 border-t border-slate-100 dark:border-[#1c2432]" />
 
             <div className="flex items-center gap-2.5 flex-wrap">
+              {primaryCapitalPortfolio && (
+                <button
+                  type="button"
+                  disabled={togglingConnectionId === primaryCapitalPortfolio.id}
+                  onClick={() =>
+                    void handleToggleBrokerConnection(
+                      primaryCapitalPortfolio,
+                      isCapitalConnected && !primaryCapitalPortfolio.manuallyDisconnected
+                        ? 'disconnect'
+                        : 'connect'
+                    )
+                  }
+                  className={`h-10 px-4 rounded-xl text-[12.5px] font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60 ${
+                    isCapitalConnected && !primaryCapitalPortfolio.manuallyDisconnected
+                      ? 'bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/35 dark:hover:bg-amber-950/55 border border-amber-200 dark:border-amber-500/40 text-amber-800 dark:text-amber-300'
+                      : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                  }`}
+                >
+                  {togglingConnectionId === primaryCapitalPortfolio.id ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Power className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {isCapitalConnected && !primaryCapitalPortfolio.manuallyDisconnected
+                      ? 'Disconnect'
+                      : 'Connect'}
+                  </span>
+                </button>
+              )}
+
               <button
                 type="button"
                 disabled={regularUserHasExness}
@@ -1109,10 +1239,10 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
                 }}
                 className="h-10 px-4 rounded-xl bg-white hover:bg-slate-50 dark:bg-[#131a26] dark:hover:bg-[#1a2333] border border-slate-200 dark:border-[#2a364a] text-slate-900 dark:text-white text-[12.5px] font-semibold transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                {showCredsForm ? 'Close Form' : isCapitalConnected ? 'Update Credentials' : 'Connect Capital.com'}
+                {showCredsForm ? 'Close Form' : primaryCapitalPortfolio ? 'Update Credentials' : 'Connect Capital.com'}
               </button>
 
-              {isCapitalConnected && (
+              {primaryCapitalPortfolio && (
                 <button
                   type="button"
                   onClick={() => {
@@ -1122,12 +1252,12 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
                   className="h-10 px-4 rounded-xl bg-rose-50/75 hover:bg-rose-100/80 dark:bg-rose-950/30 dark:hover:bg-rose-950/50 border border-rose-200 dark:border-rose-500/35 text-rose-600 dark:text-rose-400 text-[12.5px] font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
                 >
                   <Unlink className="w-3.5 h-3.5" />
-                  <span>Disconnect &amp; Purge</span>
+                  <span>Remove Credentials</span>
                 </button>
               )}
             </div>
 
-            {/* Inline Confirmation for Disconnect & Purge */}
+            {/* Inline Confirmation for Remove Credentials */}
             {confirmPurge && (
               <div className="mt-4 rounded-xl bg-rose-50/70 dark:bg-rose-950/25 border border-rose-200 dark:border-rose-500/35 p-3.5 space-y-3">
                 <p className="text-xs text-rose-800 dark:text-rose-200 leading-relaxed">
@@ -1141,7 +1271,7 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
                     className="h-9 px-3.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
                   >
                     {purging && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                    Confirm Disconnect
+                    Confirm Remove
                   </button>
                   <button
                     type="button"
@@ -1155,7 +1285,7 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
             )}
 
             {/* Inline Update / Connect Credentials Form */}
-            {(showCredsForm || (!isCapitalConnected && !regularUserHasExness)) && (
+            {(showCredsForm || (!primaryCapitalPortfolio && !regularUserHasExness)) && (
               <form
                 onSubmit={handleUpdateCredentials}
                 className="mt-4 pt-4 border-t border-slate-100 dark:border-[#1c2432] space-y-3"

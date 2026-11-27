@@ -554,11 +554,11 @@ export const NativeAppInstallerModal: React.FC<NativeAppInstallerModalProps> = (
                         </span>
                         <span className="text-gray-400 dark:text-slate-500">·</span>
                         <span className="text-cyan-700 dark:text-cyan-300">
-                          ATR(5): ${activeSym?.atr23h?.toLocaleString() || '2,396.25'}
+                          Volatility: ${activeSym?.atr23h?.toLocaleString() || '2,396.25'}
                         </span>
                         <span className="text-gray-400 dark:text-slate-500">·</span>
                         <span className="text-emerald-700 dark:text-emerald-300">
-                          Brick: ${activeSym?.brickSize?.toLocaleString() || '479.25'}
+                          Unit: ${activeSym?.brickSize?.toLocaleString() || '479.25'}
                         </span>
                         <span className="text-gray-400 dark:text-slate-500">·</span>
                         <span className="text-fuchsia-700 dark:text-fuchsia-300">

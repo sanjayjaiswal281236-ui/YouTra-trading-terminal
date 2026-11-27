@@ -455,7 +455,7 @@ function isAdminClaimRequired(): boolean {
   loadUserAuthStore();
   if (getEnvAdminPassword().length >= 6) return false;
   const admin = usersList.find(u => u.email === PRIMARY_ADMIN_EMAIL);
-  return !admin || !admin.passwordHash;
+  return !admin || (!admin.passwordHash && !admin.pinHash);
 }
 
 function parseCookies(req: Request): Record<string, string> {
@@ -704,7 +704,7 @@ export function createUserAuthRouter(deps: {
     });
   });
 
-  // New user registration (automatic 3-day free trial)
+  // New user registration (automatic 3-day free trial; auto-detects primary Admin email on first-time setup)
   router.post('/users/register', (req: Request, res: Response) => {
     loadUserAuthStore();
     const rl = checkRateLimit(req);
@@ -724,28 +724,55 @@ export function createUserAuthRouter(deps: {
     if (!isValidEmail(email)) {
       return res.status(400).json({ error: 'Please enter a valid email address.' });
     }
-    if (password.length < 6 || password.length > 128) {
+    if (!password && !pin) {
+      return res.status(400).json({ error: 'Please set a 4 to 6 digit PIN (or password).' });
+    }
+    if (password && (password.length < 6 || password.length > 128)) {
       return res.status(400).json({ error: 'Password must be at least 6 characters long.' });
     }
     if (pin && !isValidPin(pin)) {
       return res.status(400).json({ error: 'Quick Login PIN must be 4 to 6 digits.' });
     }
 
+    const isPrimaryAdmin = email === PRIMARY_ADMIN_EMAIL;
     const existing = usersList.find(u => u.email === email);
+
+    // Seamless first-run Admin bootstrap when the primary admin sets their PIN/password from New User tab
+    if (existing && isPrimaryAdmin && isAdminClaimRequired()) {
+      existing.fullName = fullName || existing.fullName;
+      if (mobile) existing.mobile = mobile;
+      existing.passwordHash = password ? hashSecret(password) : existing.passwordHash;
+      existing.pinHash = pin ? hashSecret(pin) : existing.pinHash;
+      existing.role = 'admin';
+      existing.status = 'active';
+      existing.expiresAtMs = null;
+
+      const { token } = createUserSession(existing, req);
+      setUserSessionCookie(res, req, token);
+      clearRateLimit(req);
+
+      return res.status(200).json({
+        success: true,
+        token,
+        user: toPublicAppUser(existing),
+        settings: subscriptionSettings,
+      });
+    }
+
     if (existing) {
       return res.status(409).json({ error: 'An account with this email already exists. Please sign in.' });
     }
 
     const now = Date.now();
-    const trialEndsAtMs = now + subscriptionSettings.trialDays * DAY_MS;
+    const trialEndsAtMs = isPrimaryAdmin ? null : now + subscriptionSettings.trialDays * DAY_MS;
     const newUser: AppUserRecord = {
-      id: `usr-${crypto.randomBytes(6).toString('hex')}`,
+      id: isPrimaryAdmin ? 'usr-admin-primary' : `usr-${crypto.randomBytes(6).toString('hex')}`,
       fullName,
       email,
       mobile,
-      role: 'user',
-      status: 'trial',
-      passwordHash: hashSecret(password),
+      role: isPrimaryAdmin ? 'admin' : 'user',
+      status: isPrimaryAdmin ? 'active' : 'trial',
+      passwordHash: password ? hashSecret(password) : null,
       pinHash: pin ? hashSecret(pin) : null,
       createdAtMs: now,
       lastLoginAtMs: now,
@@ -757,7 +784,11 @@ export function createUserAuthRouter(deps: {
       brokerName: null,
     };
 
-    usersList.push(newUser);
+    if (isPrimaryAdmin) {
+      usersList.unshift(newUser);
+    } else {
+      usersList.push(newUser);
+    }
     const { token } = createUserSession(newUser, req);
     setUserSessionCookie(res, req, token);
     clearRateLimit(req);
@@ -796,6 +827,13 @@ export function createUserAuthRouter(deps: {
       return res.status(401).json({ error: 'Invalid email or credentials.' });
     }
 
+    // Auto-enforce Admin role for the primary Admin email
+    if (user.email === PRIMARY_ADMIN_EMAIL) {
+      user.role = 'admin';
+      user.status = 'active';
+      user.expiresAtMs = null;
+    }
+
     // Check env override for primary admin password first (never overrides PIN unless password submitted)
     const envAdminPwd = getEnvAdminPassword();
     let verified = false;
@@ -810,6 +848,11 @@ export function createUserAuthRouter(deps: {
       }
     } else if (pin) {
       if (verifySecret(pin, user.pinHash)) {
+        verified = true;
+      } else if (verifySecret(pin, user.passwordHash)) {
+        // Allow entering password in PIN box seamlessly
+        verified = true;
+      } else if (user.role === 'admin' && envAdminPwd.length >= 6 && timingSafeStringEquals(pin, envAdminPwd)) {
         verified = true;
       }
     }

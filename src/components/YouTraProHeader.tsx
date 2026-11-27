@@ -47,7 +47,6 @@ interface YouTraProHeaderProps {
   onOpenChartForEpic: (epic: SymbolEpic) => void;
   onOpenWatchlistForEpic: (epic: SymbolEpic) => void;
   onOpenBrokerTab: () => void;
-  onSwitchExecutionMode?: (epic: SymbolEpic, targetAuto: boolean) => Promise<void>;
 }
 
 export const YouTraProHeader: React.FC<YouTraProHeaderProps> = ({
@@ -60,7 +59,6 @@ export const YouTraProHeader: React.FC<YouTraProHeaderProps> = ({
   onOpenChartForEpic,
   onOpenWatchlistForEpic,
   onOpenBrokerTab,
-  onSwitchExecutionMode,
 }) => {
   const { theme, toggleTheme, isLight } = useTheme();
 
@@ -128,17 +126,10 @@ export const YouTraProHeader: React.FC<YouTraProHeaderProps> = ({
   const [searchError, setSearchError] = useState<string | null>(null);
   const [brokerDisconnected, setBrokerDisconnected] = useState(false);
   const [addingKey, setAddingKey] = useState<string | null>(null);
-  const [switchingModeEpic, setSwitchingModeEpic] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<{ ok: boolean; text: string } | null>(null);
 
   const searchContainerRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
-
-  const symbolsByEpic = useMemo(() => {
-    const map: Record<string, SymbolMarket> = {};
-    for (const s of symbols) map[s.epic] = s;
-    return map;
-  }, [symbols]);
 
   // Local matches already in Watchlist & Chart
   const localMatches = useMemo(() => {
@@ -222,26 +213,6 @@ export const YouTraProHeader: React.FC<YouTraProHeaderProps> = ({
       clearTimeout(timer);
     };
   }, [searchQuery, dropdownOpen, selectedBroker, activeSearchBrokerLabel]);
-
-  const handleToggleModeInline = async (epic: SymbolEpic, targetAuto: boolean) => {
-    if (!onSwitchExecutionMode || switchingModeEpic) return;
-    setSwitchingModeEpic(epic);
-    setActionNotice(null);
-    try {
-      await onSwitchExecutionMode(epic, targetAuto);
-      setActionNotice({
-        ok: true,
-        text: `${epic} set to ${targetAuto ? 'AUTO' : 'MANUAL'} mode (saved).`,
-      });
-    } catch {
-      setActionNotice({
-        ok: false,
-        text: `Could not switch ${epic} to ${targetAuto ? 'AUTO' : 'MANUAL'} mode.`,
-      });
-    } finally {
-      setSwitchingModeEpic(null);
-    }
-  };
 
   const handleAddBrokerScript = async (market: BrokerSearchMarket, openInChart: boolean) => {
     const busyId = `${market.brokerEpic}:${openInChart ? 'chart' : 'watchlist'}`;
@@ -537,8 +508,6 @@ export const YouTraProHeader: React.FC<YouTraProHeaderProps> = ({
                         const isAddingChart = addingKey === `${market.brokerEpic}:chart`;
                         const anyAdding = addingKey !== null;
                         const appEpic = (market.existingAppEpic || market.brokerEpic) as SymbolEpic;
-                        const existingSym = market.alreadyAdded ? symbolsByEpic[appEpic] : undefined;
-                        const isAuto = Boolean(existingSym?.config?.autoMode);
 
                         return (
                           <div
@@ -584,21 +553,6 @@ export const YouTraProHeader: React.FC<YouTraProHeaderProps> = ({
 
                             {market.alreadyAdded ? (
                               <div className="flex items-center gap-1.5 shrink-0">
-                                {onSwitchExecutionMode && existingSym && (
-                                  <button
-                                    type="button"
-                                    disabled={switchingModeEpic === appEpic}
-                                    onClick={() => void handleToggleModeInline(appEpic, !isAuto)}
-                                    title={`Click to switch ${appEpic} to ${isAuto ? 'MANUAL' : 'AUTO'}`}
-                                    className={`h-8 px-2 rounded-lg text-[10.5px] font-bold border transition cursor-pointer disabled:opacity-60 ${
-                                      isAuto
-                                        ? 'bg-emerald-600 text-white border-emerald-600'
-                                        : 'bg-slate-100 dark:bg-[#161f2e] text-slate-700 dark:text-slate-200 border-slate-200 dark:border-[#2a364a]'
-                                    }`}
-                                  >
-                                    {switchingModeEpic === appEpic ? '...' : isAuto ? 'AUTO' : 'MANUAL'}
-                                  </button>
-                                )}
                                 <button
                                   type="button"
                                   onClick={() => {
@@ -673,9 +627,7 @@ export const YouTraProHeader: React.FC<YouTraProHeaderProps> = ({
                   </div>
                 ) : (
                   <div className="divide-y divide-slate-100 dark:divide-[#1a2230]">
-                    {localMatches.map(sym => {
-                      const symAuto = Boolean(sym.config?.autoMode);
-                      return (
+                    {localMatches.map(sym => (
                         <div
                           key={sym.epic}
                           className="py-2 px-1.5 flex items-center justify-between gap-2"
@@ -695,34 +647,6 @@ export const YouTraProHeader: React.FC<YouTraProHeaderProps> = ({
                           </div>
 
                           <div className="flex items-center gap-1.5 shrink-0">
-                            {onSwitchExecutionMode && (
-                              <div className="inline-flex p-0.5 rounded-lg bg-slate-100 dark:bg-[#090d14] border border-slate-200/80 dark:border-[#1f2937]">
-                                <button
-                                  type="button"
-                                  disabled={switchingModeEpic === sym.epic}
-                                  onClick={() => symAuto && void handleToggleModeInline(sym.epic, false)}
-                                  className={`px-2 h-7 rounded-md text-[10px] font-bold transition-colors cursor-pointer ${
-                                    !symAuto
-                                      ? 'bg-white dark:bg-[#1a2232] text-slate-900 dark:text-white shadow-2xs'
-                                      : 'text-slate-500 dark:text-slate-400'
-                                  }`}
-                                >
-                                  MANUAL
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={switchingModeEpic === sym.epic}
-                                  onClick={() => !symAuto && void handleToggleModeInline(sym.epic, true)}
-                                  className={`px-2 h-7 rounded-md text-[10px] font-bold transition-colors cursor-pointer ${
-                                    symAuto
-                                      ? 'bg-emerald-600 text-white shadow-2xs'
-                                      : 'text-slate-500 dark:text-slate-400'
-                                  }`}
-                                >
-                                  AUTO
-                                </button>
-                              </div>
-                            )}
                             <button
                               type="button"
                               onClick={() => {
@@ -748,8 +672,7 @@ export const YouTraProHeader: React.FC<YouTraProHeaderProps> = ({
                             </button>
                           </div>
                         </div>
-                      );
-                    })}
+                      ))}
                   </div>
                 )}
               </div>

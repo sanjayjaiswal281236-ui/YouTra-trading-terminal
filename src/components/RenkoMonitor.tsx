@@ -7,6 +7,7 @@ import {
   LogEntry,
   SymbolEpic,
   SymbolStrategyConfig,
+  ProtectionSettings,
 } from '../types/trading';
 import { usePriceFlashes, useConfirmedBrickTracker } from '../hooks/usePriceFlash';
 import { apiFetch } from '../utils/nativeBridge';
@@ -82,6 +83,7 @@ interface RenkoMonitorProps {
   onClosePosition: (id: string) => Promise<void>;
   embedded?: boolean;
   onExecutionConfirmed?: (epic: SymbolEpic, receipt: any[]) => void;
+  protectionSettings?: ProtectionSettings;
 }
 
 const INSTRUMENT_LABELS: Record<
@@ -170,6 +172,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
   onDeployPackage,
   onClosePosition,
   onExecutionConfirmed,
+  protectionSettings,
   activeSymbol,
   priceFlashes,
   confirmedBrickTracker,
@@ -4133,8 +4136,8 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                         >
                           <span>
                             {isBullTrend
-                              ? `DEPLOY 2-LEG LONG (${totalMarginPct}%)`
-                              : `DEPLOY 2-LEG SHORT (${totalMarginPct}%)`}
+                              ? `DEPLOY SIGNAL LONG (${totalMarginPct}%)`
+                              : `DEPLOY SIGNAL SHORT (${totalMarginPct}%)`}
                           </span>
                           <span className="text-[10px]">
                             {activeSymbol.diagnostics?.proposedQtyLeg1 || activeSymbol.config.lot1Size || 0} +{' '}
@@ -4198,11 +4201,11 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
 
                     <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-[11px] tabular-nums">
                       <div>
-                        <span className="text-gray-500 dark:text-slate-400 text-[10px]">ATR(5) 23h:</span>{' '}
+                        <span className="text-gray-500 dark:text-slate-400 text-[10px]">Volatility:</span>{' '}
                         <strong className="text-amber-700 dark:text-amber-300">${fmtPrice(activeSymbol.atr23h, activeSymbol.tick)}</strong>
                       </div>
                       <div>
-                        <span className="text-gray-500 dark:text-slate-400 text-[10px]">Brick (ATR/5):</span>{' '}
+                        <span className="text-gray-500 dark:text-slate-400 text-[10px]">Unit Size:</span>{' '}
                         <strong className="text-blue-700 dark:text-cyan-400 font-bold">
                           ${fmtPrice(activeSymbol.brickSize, activeSymbol.tick)}
                         </strong>
@@ -4995,24 +4998,24 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                       {isBullTrend ? (
                         <>
                           <div className="bg-white dark:bg-[#050608] px-2 py-1.5 rounded border border-gray-200 dark:border-[#1f242d] flex items-center justify-between gap-1">
-                            <span className="text-gray-600 dark:text-slate-300 whitespace-nowrap">BUY 1 (5B TP):</span>
+                            <span className="text-gray-600 dark:text-slate-300 whitespace-nowrap">BUY 1:</span>
                             <strong className="text-emerald-600 dark:text-emerald-400 whitespace-nowrap">${fmtPrice(displayBuy1, activeSymbol.tick)}</strong>
                           </div>
                           <div className="bg-white dark:bg-[#050608] px-2 py-1.5 rounded border border-gray-200 dark:border-[#1f242d] flex items-center justify-between gap-1">
                             <span className="text-gray-600 dark:text-slate-300 whitespace-nowrap">
-                              {isAuto ? 'BUY 2 (NO TP):' : 'BUY 2 (5B TP):'}
+                              BUY 2:
                             </span>
                             <strong className="text-blue-700 dark:text-cyan-300 whitespace-nowrap">${fmtPrice(displayBuy2, activeSymbol.tick)}</strong>
                           </div>
                           <div className="bg-white dark:bg-[#050608] px-2 py-1.5 rounded border border-gray-200 dark:border-[#1f242d] flex items-center justify-between gap-1">
                             <span className="text-rose-700 dark:text-rose-300 whitespace-nowrap">
-                              {isAuto ? `1R EXIT${activeSymbol.config.useSupertrend ? '+ST' : ''}:` : 'REV SL (1R):'}
+                              EXIT LEVEL:
                             </span>
                             <strong className="text-rose-600 dark:text-rose-400 whitespace-nowrap">${fmtPrice(activeRevStopLoss, activeSymbol.tick)}</strong>
                           </div>
                           <div className="bg-white dark:bg-[#050608] px-2 py-1.5 rounded border border-gray-200 dark:border-[#1f242d] flex items-center justify-between gap-1">
                             <span className="text-gray-600 dark:text-slate-300 whitespace-nowrap">
-                              {isAuto ? 'BUY 1 TP (5B):' : 'L1/L2 TP (5B):'}
+                              TARGET:
                             </span>
                             <strong className="text-amber-700 dark:text-amber-300 whitespace-nowrap">${fmtPrice(displayLongTp, activeSymbol.tick)}</strong>
                           </div>
@@ -5020,24 +5023,24 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                       ) : (
                         <>
                           <div className="bg-white dark:bg-[#050608] px-2 py-1.5 rounded border border-gray-200 dark:border-[#1f242d] flex items-center justify-between gap-1">
-                            <span className="text-gray-600 dark:text-slate-300 whitespace-nowrap">SELL 1 (5B TP):</span>
+                            <span className="text-gray-600 dark:text-slate-300 whitespace-nowrap">SELL 1:</span>
                             <strong className="text-rose-600 dark:text-rose-400 whitespace-nowrap">${fmtPrice(displaySell1, activeSymbol.tick)}</strong>
                           </div>
                           <div className="bg-white dark:bg-[#050608] px-2 py-1.5 rounded border border-gray-200 dark:border-[#1f242d] flex items-center justify-between gap-1">
                             <span className="text-gray-600 dark:text-slate-300 whitespace-nowrap">
-                              {isAuto ? 'SELL 2 (NO TP):' : 'SELL 2 (5B TP):'}
+                              SELL 2:
                             </span>
                             <strong className="text-blue-700 dark:text-cyan-300 whitespace-nowrap">${fmtPrice(displaySell2, activeSymbol.tick)}</strong>
                           </div>
                           <div className="bg-white dark:bg-[#050608] px-2 py-1.5 rounded border border-gray-200 dark:border-[#1f242d] flex items-center justify-between gap-1">
                             <span className="text-rose-700 dark:text-rose-300 whitespace-nowrap">
-                              {isAuto ? `1G EXIT${activeSymbol.config.useSupertrend ? '+ST' : ''}:` : 'REV SL (1G):'}
+                              EXIT LEVEL:
                             </span>
                             <strong className="text-rose-600 dark:text-rose-400 whitespace-nowrap">${fmtPrice(activeRevStopLoss, activeSymbol.tick)}</strong>
                           </div>
                           <div className="bg-white dark:bg-[#050608] px-2 py-1.5 rounded border border-gray-200 dark:border-[#1f242d] flex items-center justify-between gap-1">
                             <span className="text-gray-600 dark:text-slate-300 whitespace-nowrap">
-                              {isAuto ? 'SELL 1 TP (5B):' : 'L1/L2 TP (5B):'}
+                              TARGET:
                             </span>
                             <strong className="text-amber-700 dark:text-amber-300 whitespace-nowrap">${fmtPrice(displayShortTp, activeSymbol.tick)}</strong>
                           </div>
@@ -5158,8 +5161,8 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                           </div>
 
                           <div className="flex flex-col justify-between min-w-0">
-                            <label className="block text-[10.5px] leading-tight text-gray-600 dark:text-[#e5e7eb] font-medium mb-1 truncate" title="Order Lot 2 Size (50% Lmt)">
-                              Order Lot 2 (50% Lmt)
+                            <label className="block text-[10.5px] leading-tight text-gray-600 dark:text-[#e5e7eb] font-medium mb-1 truncate" title="Order Lot 2 Size">
+                              Order Lot 2
                             </label>
                             <input
                               type="number"
@@ -5207,6 +5210,79 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                             </strong>
                           </div>
                         </div>
+
+                        {/* Live Hard SL Risk Preview + Quick-Size (10%, 20%, 50%) */}
+                        {(() => {
+                          const slBricks = protectionSettings?.hardSlBricks ?? 3.5;
+                          const effectiveLotMult = lotSizeMult > 0 ? lotSizeMult : 1;
+                          const riskPerLotUnitUsd =
+                            activeSymbol.brickSize > 0
+                              ? activeSymbol.brickSize * slBricks * effectiveLotMult
+                              : 0;
+                          const estHardSlRiskUsd =
+                            riskPerLotUnitUsd > 0
+                              ? (currentLot1 + currentLot2) * riskPerLotUnitUsd
+                              : 0;
+                          const estHardSlRiskPct =
+                            availMarginUsd > 0 ? (estHardSlRiskUsd / availMarginUsd) * 100 : 0;
+
+                          const applyQuickRiskPct = (targetPct: number) => {
+                            if (availMarginUsd <= 0 || riskPerLotUnitUsd <= 0) return;
+                            const targetUsd = availMarginUsd * (targetPct / 100);
+                            const perLegRaw = targetUsd / (2 * riskPerLotUnitUsd);
+                            const steps = Math.max(0, Math.floor((perLegRaw - minLot) / stepLot));
+                            const snapped = Number(
+                              Math.min(maxLot, minLot + steps * stepLot).toFixed(lotDecimals)
+                            );
+                            setManualQuantity(String(snapped));
+                            onUpdateSymbolConfig(activeSymbol.epic, {
+                              allocationMode: 'lot',
+                              lot1Size: snapped,
+                              lot2Size: snapped,
+                            });
+                          };
+
+                          return (
+                            <div className="rounded-lg bg-white dark:bg-[#0d1118] border border-gray-200 dark:border-[#242c3b] px-2.5 py-1.5 flex items-center justify-between gap-1.5 text-[10.5px] tabular-nums">
+                              <div className="truncate text-gray-600 dark:text-slate-300">
+                                <span className="text-gray-400 dark:text-slate-500">
+                                  {slBricks}B Hard SL Risk:{' '}
+                                </span>
+                                <strong
+                                  className={
+                                    estHardSlRiskPct > 50
+                                      ? 'text-rose-600 dark:text-rose-400'
+                                      : estHardSlRiskPct > 25
+                                      ? 'text-amber-600 dark:text-amber-400'
+                                      : 'text-gray-900 dark:text-white'
+                                  }
+                                >
+                                  ${estHardSlRiskUsd.toFixed(2)}
+                                </strong>
+                                {availMarginUsd > 0 && (
+                                  <span className="text-gray-500 dark:text-slate-400">
+                                    {' '}
+                                    ({estHardSlRiskPct.toFixed(1)}%)
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-1 shrink-0">
+                                {[10, 20, 50].map(pct => (
+                                  <button
+                                    key={pct}
+                                    type="button"
+                                    disabled={availMarginUsd <= 0 || riskPerLotUnitUsd <= 0}
+                                    onClick={() => applyQuickRiskPct(pct)}
+                                    title={`Auto-size Lot 1 & Lot 2 so ${slBricks}B Hard SL risks ~${pct}% of available balance`}
+                                    className="px-1.5 py-0.5 rounded bg-gray-100 hover:bg-emerald-50 dark:bg-[#171d29] dark:hover:bg-emerald-950/40 border border-gray-200 dark:border-[#2a3345] text-[10px] font-bold text-gray-700 dark:text-slate-200 hover:text-emerald-700 dark:hover:text-emerald-300 cursor-pointer disabled:opacity-40"
+                                  >
+                                    {pct}%
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          );
+                        })()}
 
                         {/* Direct Chart Market Execution Row (SELL MARKET / BUY MARKET using active Lot 1 size) */}
                         <div className="grid grid-cols-2 gap-2 pt-0.5">

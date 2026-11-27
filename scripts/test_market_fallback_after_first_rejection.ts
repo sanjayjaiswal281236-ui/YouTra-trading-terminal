@@ -225,7 +225,11 @@ async function main() {
   assert.strictEqual(marketOrders.length, 1, `Expected 1 NVDA MARKET fallback order, got ${marketOrders.length}`);
   assert.strictEqual(marketOrders[0].epic, 'NVDA');
   assert.strictEqual(marketOrders[0].direction, 'SELL');
-  assert.strictEqual(marketOrders[0].sl, null, 'AUTO Leg 1 MARKET fallback must keep SL=null');
+  assert.strictEqual(
+    marketOrders[0].sl,
+    164.19,
+    `AUTO Leg 1 MARKET fallback must attach 3.5B Hard Catastrophe SL (expected 164.19, got ${marketOrders[0].sl})`
+  );
   assert(marketOrders[0].tp && marketOrders[0].tp < 151.31, `Expected 5-brick SELL TP below Bid 151.31, got ${marketOrders[0].tp}`);
   assert(
     waveStates.NVDA.state === 'SELL1_FILLED' || waveStates.NVDA.state === 'SELL2_PENDING',

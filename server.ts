@@ -35,9 +35,21 @@ import {
   loadBrokerAccountsFromFirestore,
   saveBrokerAccountToFirestoreAsync,
   deleteBrokerAccountFromFirestoreAsync,
+  loadOperatorPrefsFromFirestore,
+  saveOperatorPrefsToFirestoreAsync,
   getPersistenceHealth,
   type SupportedBrokerType,
 } from './server/firestorePersistence';
+import {
+  DEFAULT_PROTECTION_SETTINGS,
+  sanitizeProtectionSettings,
+  isCryptoInstrument,
+  computeProtectionStatus,
+  SpreadBaselineTracker,
+  computeHardCatastropheStopPrice,
+  computeLeg2TrailingStopCandidate,
+} from './server/protectionEngine';
+import type { ProtectionSettings, ProtectionStatusSnapshot } from './src/types/trading';
 import {
   collectHistoricalDataset,
   runCompletePortfolioBacktest,
@@ -1899,6 +1911,7 @@ interface LivePortfolio {
   lotMultiplier?: number;
   hedgingMode: boolean;
   connected: boolean;
+  manuallyDisconnected?: boolean;
   riskMode: 'percent_risk' | 'percent_capital' | 'fixed';
   riskPercent: number;
   maxMarginAllocationUsd?: number;
@@ -2105,20 +2118,30 @@ function createEnvAdminPortfolioIfConfigured(): LivePortfolio[] {
 export let portfolios: LivePortfolio[] = createEnvAdminPortfolioIfConfigured();
 
 export function getPrimaryCapitalPortfolio(): LivePortfolio | null {
-  return portfolios.find(p => (p.brokerType || 'CAPITAL_COM') === 'CAPITAL_COM') || null;
+  return (
+    portfolios.find(p => (p.brokerType || 'CAPITAL_COM') === 'CAPITAL_COM' && !p.manuallyDisconnected) || null
+  );
 }
 
 export function getPrimaryExnessPortfolio(): LivePortfolio | null {
   return (
-    portfolios.find(p => p.brokerType === 'EXNESS' && p.connected && Boolean(getExnessCredsForPortfolio(p))) ||
-    portfolios.find(p => p.brokerType === 'EXNESS' && Boolean(getExnessCredsForPortfolio(p))) ||
-    portfolios.find(p => p.brokerType === 'EXNESS') ||
+    portfolios.find(
+      p => p.brokerType === 'EXNESS' && !p.manuallyDisconnected && p.connected && Boolean(getExnessCredsForPortfolio(p))
+    ) ||
+    portfolios.find(p => p.brokerType === 'EXNESS' && !p.manuallyDisconnected && Boolean(getExnessCredsForPortfolio(p))) ||
+    portfolios.find(p => p.brokerType === 'EXNESS' && !p.manuallyDisconnected) ||
     null
   );
 }
 
 export function getActivePrimaryPortfolio(): LivePortfolio | null {
-  return getPrimaryCapitalPortfolio() || getPrimaryExnessPortfolio() || portfolios[0] || null;
+  return (
+    getPrimaryCapitalPortfolio() ||
+    getPrimaryExnessPortfolio() ||
+    portfolios.find(p => !p.manuallyDisconnected) ||
+    portfolios[0] ||
+    null
+  );
 }
 
 function maskIdentifierForClient(identifier?: string): string {
@@ -2158,6 +2181,7 @@ export interface SafePublicPortfolio {
   lotMultiplier: number;
   hedgingMode: boolean;
   connected: boolean;
+  manuallyDisconnected?: boolean;
   riskMode: 'percent_risk' | 'percent_capital' | 'fixed';
   riskPercent: number;
   maxMarginAllocationUsd: number;
@@ -2214,7 +2238,8 @@ function sanitizePortfolioForClient(p: LivePortfolio, index = 0): SafePublicPort
         ? Number(p.lotMultiplier)
         : 1,
     hedgingMode: Boolean(p.hedgingMode),
-    connected: Boolean(p.connected),
+    connected: Boolean(p.connected) && !p.manuallyDisconnected,
+    manuallyDisconnected: Boolean(p.manuallyDisconnected),
     riskMode: p.riskMode || 'percent_capital',
     riskPercent: Number(p.riskPercent) || 1.0,
     maxMarginAllocationUsd:
@@ -2298,6 +2323,7 @@ async function persistBrokerAccountToFirestore(acct: LivePortfolio): Promise<voi
       discoveryBaseUrl: brokerType === 'EXNESS' ? acct.exnessDiscoveryUrl || '' : undefined,
       accessPoint: brokerType === 'EXNESS' ? acct.exnessAccessPoint || '' : undefined,
       copyTradingEnabled: acct.copyTradingEnabled !== false,
+      manuallyDisconnected: Boolean(acct.manuallyDisconnected),
       lotMultiplier: Number(acct.lotMultiplier) > 0 ? Number(acct.lotMultiplier) : 1,
       symbols: Array.isArray(acct.symbols) ? acct.symbols : getActiveEpics(),
       encryptedCreds: encRes.envelope,
@@ -2331,6 +2357,7 @@ async function hydrateBrokerAccountsFromFirestore(): Promise<number> {
         existing.exnessDiscoveryUrl = String(dec.payload.exnessDiscoveryUrl || doc.discoveryBaseUrl || '');
         existing.exnessAccessPoint = String(dec.payload.exnessAccessPoint || doc.accessPoint || '');
         existing.copyTradingEnabled = doc.copyTradingEnabled !== false;
+        existing.manuallyDisconnected = Boolean(doc.manuallyDisconnected);
         existing.lotMultiplier = Number(doc.lotMultiplier) > 0 ? Number(doc.lotMultiplier) : 1;
         hydratedCount += 1;
       }
@@ -2365,6 +2392,7 @@ async function hydrateBrokerAccountsFromFirestore(): Promise<number> {
         lotMultiplier: Number(doc.lotMultiplier) > 0 ? Number(doc.lotMultiplier) : 1,
         hedgingMode: true,
         connected: false,
+        manuallyDisconnected: Boolean(doc.manuallyDisconnected),
         riskMode: 'percent_capital',
         riskPercent: 1.0,
         maxMarginAllocationUsd: getConfiguredMaxMarginAllocationUsd(),
@@ -2413,6 +2441,7 @@ async function hydrateBrokerAccountsFromFirestore(): Promise<number> {
         lotMultiplier: Number(doc.lotMultiplier) > 0 ? Number(doc.lotMultiplier) : 1,
         hedgingMode: true,
         connected: false,
+        manuallyDisconnected: Boolean(doc.manuallyDisconnected),
         riskMode: 'percent_capital',
         riskPercent: 1.0,
         maxMarginAllocationUsd: getConfiguredMaxMarginAllocationUsd(),
@@ -4581,6 +4610,114 @@ export async function persistDurableTradingStateForTransition(
   return result;
 }
 
+// ============================================================================
+// PROTECTION SUITE STATE (Weekend Gap Shield + Dubai Timer, 3.5B Hard SL, Spread Guard, Leg 2 Trailing)
+// ============================================================================
+export let protectionSettings: ProtectionSettings = { ...DEFAULT_PROTECTION_SETTINGS };
+const spreadBaselineTracker = new SpreadBaselineTracker();
+let lastWeekendAutoCloseKey: string | null = null;
+let lastWeekendAutoCloseAt: string | null = null;
+let lastWeekendAutoClosedCount = 0;
+let weekendShieldSweepInFlight = false;
+const spreadGuardBlockedEpics: Record<
+  string,
+  { spread: number; baseline: number; multiplier: number; reason: string }
+> = {};
+
+export function getProtectionStatusSnapshot(nowMs: number = Date.now()): ProtectionStatusSnapshot {
+  const computed = computeProtectionStatus(protectionSettings, nowMs, {
+    lastWeekendAutoCloseKey,
+    lastWeekendAutoCloseAt,
+    lastWeekendAutoClosedCount,
+    spreadGuardBlockedEpics,
+  });
+  return {
+    serverNowMs: computed.serverNowMs,
+    dubaiTimeText: computed.dubaiTimeText,
+    dubaiDayLabel: computed.dubaiDayLabel,
+    phase: computed.phase,
+    blockingNewNonCryptoAutoEntries: computed.blockingNewNonCryptoAutoEntries,
+    nextStopAtMs: computed.nextStopAtMs,
+    nextStopDubaiLabel: computed.nextStopDubaiLabel,
+    msUntilStop: computed.msUntilStop,
+    nextStartAtMs: computed.nextStartAtMs,
+    nextStartDubaiLabel: computed.nextStartDubaiLabel,
+    msUntilStart: computed.msUntilStart,
+    lastWeekendAutoCloseKey: computed.lastWeekendAutoCloseKey,
+    lastWeekendAutoCloseAt: computed.lastWeekendAutoCloseAt,
+    lastWeekendAutoClosedCount: computed.lastWeekendAutoClosedCount,
+    spreadGuardBlockedEpics: computed.spreadGuardBlockedEpics,
+  };
+}
+
+export async function runWeekendGapShieldSweepIfDue(nowMs: number = Date.now()): Promise<number> {
+  if (!protectionSettings.weekendShieldEnabled) return 0;
+  if (weekendShieldSweepInFlight || isShuttingDown || emergencyStop) return 0;
+  const computed = computeProtectionStatus(protectionSettings, nowMs, {
+    lastWeekendAutoCloseKey,
+    lastWeekendAutoCloseAt,
+    lastWeekendAutoClosedCount,
+    spreadGuardBlockedEpics,
+  });
+  if (!computed.withinAutoCloseTriggerWindow) return 0;
+  if (lastWeekendAutoCloseKey === computed.weekendAutoCloseKey) return 0;
+
+  weekendShieldSweepInFlight = true;
+  lastWeekendAutoCloseKey = computed.weekendAutoCloseKey;
+  let closedCount = 0;
+
+  try {
+    for (const ep of getActiveEpics()) {
+      const sym = symbolsState[ep];
+      if (!sym) continue;
+      // 24/7 Crypto instruments remain completely exempt from Weekend Gap Shield
+      if (isCryptoInstrument(ep, sym.category)) continue;
+
+      const ws = waveStates[ep];
+      const hasAutoPosOrOrd = positions.some(
+        p =>
+          p.epic === ep &&
+          p.origin === 'AUTO' &&
+          isExplicitlyBotOwnedDeal(p.dealId || p.id, ep, 'AUTO') &&
+          (p.orderStatus === 'FILLED' || p.orderStatus === 'WORKING')
+      );
+      const hasActiveAutoWave = Boolean(
+        ws &&
+          ws.waveId &&
+          ws.state !== 'WAITING_FOR_SIGNAL' &&
+          ws.state !== 'WAITING_FOR_NEXT_SIGNAL' &&
+          ws.state !== 'WAVE_COMPLETED'
+      );
+
+      if (!hasAutoPosOrOrd && !hasActiveAutoWave) continue;
+
+      // Close ONLY AUTO positions & cancel AUTO working orders; preserve sym.config.autoMode for Monday resume
+      // and NEVER touch MANUAL or CHART positions!
+      await closeAutonomousWaveForSymbol(
+        ep,
+        `Weekend Gap Shield Auto-Close (${computed.nextStopDubaiLabel} UAE Dubai schedule; AUTO mode preserved for Monday resume)`,
+        'AUTO'
+      );
+      closedCount += 1;
+    }
+
+    lastWeekendAutoCloseAt = new Date(nowMs).toISOString();
+    lastWeekendAutoClosedCount = closedCount;
+    addLog(
+      'WARN',
+      'Weekend-Shield',
+      'ALL',
+      `[WEEKEND_SHIELD_EXECUTED] UAE Dubai Stop Time (${computed.weekendAutoCloseKey}) reached: auto-closed ${closedCount} non-crypto AUTO instrument(s). Crypto (24/7) & Manual/Chart positions untouched; AUTO mode preserved for Monday ${computed.nextStartDubaiLabel}.`
+    );
+    savePersistentStateLocalOnly();
+  } catch (err: any) {
+    addLog('ERROR', 'Weekend-Shield', 'ALL', `[WEEKEND_SHIELD_ERROR] ${err?.message || String(err)}`);
+  } finally {
+    weekendShieldSweepInFlight = false;
+  }
+  return closedCount;
+}
+
 export async function persistSymbolConfigsDurably(
   epic: SymbolEpic | 'ALL',
   context: string
@@ -4596,6 +4733,18 @@ export async function persistSymbolConfigsDurably(
 
   let savedToFirestore = false;
   let lastReason: string | undefined;
+
+  // Always persist operator symbol configs (AUTO/MANUAL, lot sizes) & protection settings directly
+  // to Firestore youtra_operator_prefs/primary — even in STANDALONE_DIRECT_MODE!
+  if (process.env.CANDIDATE_VERIFICATION_MODE !== 'true' && !activeTestBrokerAdapter) {
+    saveOperatorPrefsToFirestoreAsync({
+      symbolConfigs: serializedConfigs,
+      modeVersions: serializedModeVersions,
+      protectionSettings: { ...protectionSettings },
+      updatedAtMs: Date.now(),
+      updatedAt: new Date().toISOString(),
+    });
+  }
 
   if (isLeaderWorker && leaderFencingToken > 0 && !isShuttingDown) {
     const fullRes = await persistDurableTradingStateForTransition(epic, context);
@@ -5237,6 +5386,10 @@ export function savePersistentStateLocalOnly() {
       manualExternalPositions,
       dailyRiskTracker,
       symbolConfigs,
+      protectionSettings,
+      lastWeekendAutoCloseKey,
+      lastWeekendAutoCloseAt,
+      lastWeekendAutoClosedCount,
       customInstruments: customInstrumentsRegistry,
       renkoCheckpoints,
       logs: logs.slice(0, 120),
@@ -5663,6 +5816,18 @@ function loadPersistentState() {
           renkoCheckpoints[ep] = cleaned;
         }
       }
+    }
+    if (raw.protectionSettings && typeof raw.protectionSettings === 'object') {
+      protectionSettings = sanitizeProtectionSettings(raw.protectionSettings, DEFAULT_PROTECTION_SETTINGS);
+    }
+    if (typeof raw.lastWeekendAutoCloseKey === 'string') {
+      lastWeekendAutoCloseKey = raw.lastWeekendAutoCloseKey;
+    }
+    if (typeof raw.lastWeekendAutoCloseAt === 'string') {
+      lastWeekendAutoCloseAt = raw.lastWeekendAutoCloseAt;
+    }
+    if (typeof raw.lastWeekendAutoClosedCount === 'number') {
+      lastWeekendAutoClosedCount = raw.lastWeekendAutoClosedCount;
     }
     const existingArchive: Array<LogEntry & { archivedAt: string; quarantineReason: string }> = Array.isArray(
       raw.legacyUnverifiedLogsArchive
@@ -12358,8 +12523,31 @@ export async function submitAutonomousLeg1Order(
       }
     }
 
+    // 2b. Spread-Spike Guard (AUTO bucket only): block new entries when live spread exceeds configured multiple of calm baseline
+    if (bucket === 'AUTO' && !activeTestBrokerAdapter && protectionSettings.spreadGuardEnabled) {
+      const liveSpreadVal =
+        sym.bid > 0 && sym.ask > 0 ? Math.max(sym.tick, sym.ask - sym.bid) : sym.spread || sym.tick;
+      const spreadEval = spreadBaselineTracker.evaluate(sym.epic, liveSpreadVal, sym.tick, protectionSettings);
+      if (spreadEval.blocked) {
+        const reason = spreadEval.reason || `Spread spike exceeded ${protectionSettings.maxSpreadMultiplier}x baseline on ${sym.epic}`;
+        spreadGuardBlockedEpics[sym.epic] = {
+          spread: spreadEval.spread,
+          baseline: spreadEval.baseline,
+          multiplier: spreadEval.multiplier,
+          reason,
+        };
+        addLog('WARN', 'Spread-Guard', sym.epic, `[SPREAD_GUARD_BLOCKED] ${reason}`);
+        recordRejectedSignalAttempt(sym.epic, signalKey, sym.totalBricks, 'INVALID_ORDER_PRICE', reason, bucket);
+        resetWaveToIdleAfterRejection(sym.epic, sym, bucket);
+        savePersistentState();
+        return false;
+      } else {
+        delete spreadGuardBlockedEpics[sym.epic];
+      }
+    }
+
     // 3. Protective Stop Loss validation:
-    // - AUTO bucket: No SL (`targetStop = null`), exits on 1 confirmed reversal brick.
+    // - AUTO bucket: Broker-side Hard Catastrophe Stop-Loss at configured brick multiple (default 3.5 B) when enabled.
     // - MANUAL bucket: 1-brick reversal SL (`targetStop = rnd(ws.reversalExitPrice, sym.tick)`).
     let targetStop: number | null = null;
     const refEntryForStop = shouldFallbackToMarket
@@ -12389,6 +12577,24 @@ export async function submitAutonomousLeg1Order(
       }
       targetStop = candidateStop;
     } else {
+      if (protectionSettings.hardSlEnabled && leg1Bs > 0 && refEntryForStop > 0) {
+        const minStopDist = Math.max(
+          specs?.minStopOrProfitDistancePts || 0,
+          ((specs?.minStopOrProfitDistancePct || 0) / 100) * refEntryForStop
+        );
+        const hardStop = computeHardCatastropheStopPrice({
+          direction,
+          refEntryPrice: refEntryForStop,
+          brickSize: leg1Bs,
+          tick: sym.tick,
+          hardSlBricks: protectionSettings.hardSlBricks,
+          minStopDistance: minStopDist,
+        });
+        if (hardStop && hardStop > 0) {
+          targetStop = hardStop;
+          diag.proposedStopPrice = hardStop;
+        }
+      }
       diag.brokerStopValid = true;
     }
 
@@ -12770,6 +12976,24 @@ export async function submitAutonomousLeg1Order(
             : rnd(mktRefPx - 5 * leg1Bs, sym.tick)
           : null;
       ws.leg1TargetTp = mktPlannedTp || 0;
+      if (bucket === 'AUTO' && protectionSettings.hardSlEnabled && leg1Bs > 0) {
+        const minStopDistMkt = Math.max(
+          specs?.minStopOrProfitDistancePts || 0,
+          ((specs?.minStopOrProfitDistancePct || 0) / 100) * mktRefPx
+        );
+        const mktHardStop = computeHardCatastropheStopPrice({
+          direction,
+          refEntryPrice: mktRefPx,
+          brickSize: leg1Bs,
+          tick: sym.tick,
+          hardSlBricks: protectionSettings.hardSlBricks,
+          minStopDistance: minStopDistMkt,
+        });
+        if (mktHardStop && mktHardStop > 0) {
+          targetStop = mktHardStop;
+          diag.proposedStopPrice = mktHardStop;
+        }
+      }
 
       const mktIntentId =
         bucket === 'MANUAL'
@@ -13142,6 +13366,32 @@ export async function submitAutonomousLeg2Order(
       }
       targetStop = candidateStop;
     } else {
+      // AUTO Leg 2 shares the exact same broker-side Hard Catastrophe SL (3.5 B from Leg 1 entry)
+      if (protectionSettings.hardSlEnabled) {
+        const leg1Anchor = ws.leg1ActualEntryPrice > 0 ? ws.leg1ActualEntryPrice : ws.leg1SetupPrice;
+        const minStopDist2 = Math.max(
+          specs?.minStopOrProfitDistancePts || 0,
+          ((specs?.minStopOrProfitDistancePct || 0) / 100) * ws.leg2MidpointPrice
+        );
+        const sharedHardStop =
+          ws.brokerStopLevel && ws.brokerStopLevel > 0
+            ? rnd(ws.brokerStopLevel, sym.tick)
+            : computeHardCatastropheStopPrice({
+                direction: ws.direction,
+                refEntryPrice: leg1Anchor > 0 ? leg1Anchor : ws.leg2MidpointPrice,
+                brickSize: leg2Bs,
+                tick: sym.tick,
+                hardSlBricks: protectionSettings.hardSlBricks,
+                minStopDistance: minStopDist2,
+              });
+        if (sharedHardStop && sharedHardStop > 0) {
+          const isValidSide =
+            ws.direction === 'BUY' ? sharedHardStop < ws.leg2MidpointPrice : sharedHardStop > ws.leg2MidpointPrice;
+          if (isValidSide) {
+            targetStop = sharedHardStop;
+          }
+        }
+      }
       diag.brokerStopValid = true;
     }
 
@@ -14484,7 +14734,7 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
         epic,
         ws.leg1PositionId,
         ws.leg1TargetTp || null,
-        bucket === 'MANUAL' ? ws.brokerStopLevel || ws.reversalExitPrice || null : null
+        ws.brokerStopLevel || (bucket === 'MANUAL' ? ws.reversalExitPrice || null : null)
       );
       delete bState.registry[ws.leg1PositionId];
 
@@ -14648,7 +14898,7 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
         epic,
         ws.leg2PositionId,
         ws.leg2TargetTp || null,
-        bucket === 'MANUAL' ? ws.brokerStopLevel || ws.reversalExitPrice || null : null
+        ws.brokerStopLevel || (bucket === 'MANUAL' ? ws.reversalExitPrice || null : null)
       );
       delete bState.registry[ws.leg2PositionId];
 
@@ -14837,6 +15087,68 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
         );
       }
     }
+
+    // 5b. Leg 2 Broker-Side Trailing Stop (AUTO runner only — locks profit once >= activationBricks in profit)
+    if (
+      bucket === 'AUTO' &&
+      protectionSettings.leg2TrailingEnabled &&
+      ws.waveId !== null &&
+      ws.direction !== null &&
+      ws.leg2Status === 'FILLED' &&
+      ws.leg2PositionId &&
+      ws.leg2ActualEntryPrice > 0 &&
+      newConfirmedBrickClosed &&
+      bs > 0
+    ) {
+      const leg2OpenPos = activeAutoOpen.find(
+        p => p.dealId === ws.leg2PositionId || p.id === ws.leg2PositionId
+      );
+      if (leg2OpenPos) {
+        const specsTrail = getAuthoritativeBrokerSpecs(epic);
+        const minStopDistTrail = Math.max(
+          specsTrail?.minStopOrProfitDistancePts || 0,
+          ((specsTrail?.minStopOrProfitDistancePct || 0) / 100) * (sym.cmp || lc)
+        );
+        const trailCandidate = computeLeg2TrailingStopCandidate({
+          direction: ws.direction,
+          entryPrice: ws.leg2ActualEntryPrice,
+          latestBrickClose: lc,
+          brickSize: bs,
+          tick: sym.tick,
+          currentSl: leg2OpenPos.brokerStopLevel || leg2OpenPos.sl || 0,
+          currentBid: sym.bid || sym.cmp,
+          currentAsk: sym.ask || sym.cmp,
+          activationBricks: protectionSettings.leg2TrailingActivationBricks,
+          distanceBricks: protectionSettings.leg2TrailingDistanceBricks,
+          useSupertrend: Boolean(sym.config.useSupertrend),
+          supertrendValue: stGate.value,
+          minStopDistance: minStopDistTrail,
+        });
+        if (trailCandidate && trailCandidate > 0) {
+          const trailUpd = await brokerUpdatePositionStopAndTp(
+            epic,
+            ws.leg2PositionId,
+            trailCandidate,
+            null,
+            undefined,
+            'AUTO'
+          );
+          if (trailUpd.ok) {
+            leg2OpenPos.sl = trailCandidate;
+            leg2OpenPos.brokerStopLevel = trailCandidate;
+            leg2OpenPos.brokerStopVerified = true;
+            ws.brokerStopLevel = trailCandidate;
+            ws.updatedAt = new Date().toISOString();
+            addLog(
+              'SUCCESS',
+              'Trailing-SL',
+              epic,
+              `[LEG2_TRAILING_SL] Trailed ${ws.direction} 2 broker SL -> $${trailCandidate} (Entry $${ws.leg2ActualEntryPrice}, Close $${lc}, Dist ${protectionSettings.leg2TrailingDistanceBricks}B).`
+            );
+          }
+        }
+      }
+    }
   }
 
   // For MANUAL bucket reconciliation, update sym.manualWaveState and return without altering AUTO signal generation
@@ -14910,6 +15222,13 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
 
     const canAttemptSignalKey = (sigKey: string | null): boolean => {
       if (!sigKey) return false;
+      // Weekend Gap Shield / Monday Cooldown blocks NEW non-crypto AUTO entries only (Crypto 24/7 exempt)
+      if (!activeTestBrokerAdapter && protectionSettings.weekendShieldEnabled && !isCryptoInstrument(epic, sym.category)) {
+        const shieldNow = computeProtectionStatus(protectionSettings);
+        if (shieldNow.blockingNewNonCryptoAutoEntries) {
+          return false;
+        }
+      }
       if (isRunAlreadyConsumed(sigKey)) return false;
       if (autoOpenPositions.length > 0 || autoWorkingOrders.length > 0) return false;
       if (hasActiveManualWave() || hasAnyManualStrategyPosition()) return false;
@@ -16201,6 +16520,7 @@ export async function syncCapitalBrokerState(): Promise<boolean> {
           sym.ask = Number(m.snapshot.offer);
           sym.cmp = rnd((sym.bid + sym.ask) / 2, sym.tick);
           sym.spread = rnd(Math.max(sym.tick, sym.ask - sym.bid), sym.tick);
+          spreadBaselineTracker.observe(appEpic, sym.spread, sym.tick);
           capitalQuoteTimestamps[appEpic] = nowMs;
           if (m.snapshot.percentageChange != null) {
             sym.change24h = Number(Number(m.snapshot.percentageChange).toFixed(2));
@@ -17577,6 +17897,11 @@ export async function syncPrimaryExnessBrokerState(forceCandles = false): Promis
           sym.maxDealSize = specs.maxDealSize;
 
           const candleOk = await syncExnessCandlesAndQuoteForSymbol(updatedCreds, ep, mapped.instrument, cond, forceCandles);
+          if (sym.bid > 0 && sym.ask > 0) {
+            const liveSpread = rnd(Math.max(sym.tick, sym.ask - sym.bid), sym.tick);
+            sym.spread = liveSpread;
+            spreadBaselineTracker.observe(ep, liveSpread, sym.tick);
+          }
           if (candleOk && candleCache[ep]?.length > 0 && sym.cmp > 0) {
             const oldBricks = sym.totalBricks;
             sym.dataSource = 'EXNESS';
@@ -17976,6 +18301,7 @@ export function startTradingWorkerBackgroundLoops(): void {
         if (!ok) return;
       }
       await syncAllLiveMarkets();
+      await runWeekendGapShieldSweepIfDue(now);
       void syncSecondaryMemberAccounts(false).catch(() => {});
       return;
     }
@@ -20196,6 +20522,8 @@ app.get('/api/bot/status', (req: Request, res: Response) => {
       manualExternalPositions,
       stagedChartTickets,
       portfolioRiskSummary: computePortfolioRiskSummary(),
+      protectionSettings,
+      protectionStatus: getProtectionStatusSnapshot(nowMs),
       waveStates,
       manualWaveStates,
       modeVersions,
@@ -20214,6 +20542,31 @@ app.get('/api/bot/status', (req: Request, res: Response) => {
   } catch (err: any) {
     res.setHeader('Content-Type', 'application/json');
     res.status(500).json({ error: err?.message || 'Error generating bot status' });
+  }
+});
+
+// API: Update Protection Suite Settings (Weekend Gap Shield + Dubai GST Schedule, Hard Catastrophe SL, Spread Guard, Leg 2 Trailing Stop)
+app.post('/api/bot/protection-settings', async (req: Request, res: Response) => {
+  try {
+    const incoming = req.body && typeof req.body === 'object' ? req.body : {};
+    protectionSettings = sanitizeProtectionSettings(incoming, protectionSettings);
+    await persistSymbolConfigsDurably('ALL', 'PROTECTION_SETTINGS_UPDATE');
+    addLog(
+      'INFO',
+      'Protection-Suite',
+      'ALL',
+      `Updated Protection Suite: Weekend Shield=${protectionSettings.weekendShieldEnabled ? 'ON' : 'OFF'} (Stop Day ${protectionSettings.dubaiStopDay} ${protectionSettings.dubaiStopTime} GST / Start Day ${protectionSettings.dubaiStartDay} ${protectionSettings.dubaiStartTime} GST), Hard SL=${protectionSettings.hardSlEnabled ? `${protectionSettings.hardSlBricks}B` : 'OFF'}, Spread Guard=${protectionSettings.spreadGuardEnabled ? `${protectionSettings.maxSpreadMultiplier}x` : 'OFF'}, Leg2 Trail=${protectionSettings.leg2TrailingEnabled ? `+${protectionSettings.leg2TrailingActivationBricks}B / ${protectionSettings.leg2TrailingDistanceBricks}B` : 'OFF'}.`
+    );
+    return res.json({
+      success: true,
+      protectionSettings,
+      protectionStatus: getProtectionStatusSnapshot(),
+    });
+  } catch (err: any) {
+    return res.status(400).json({
+      success: false,
+      error: err?.message || 'Could not save protection settings.',
+    });
   }
 });
 
@@ -20408,12 +20761,25 @@ app.get('/api/markets/search', async (req: Request, res: Response) => {
   const capAcct =
     requestedBrokerFilter === 'EXNESS'
       ? null
-      : visiblePortfolios.find(p => (p.brokerType || 'CAPITAL_COM') === 'CAPITAL_COM' && p.apiKey && p.identifier && p.password) ||
-        null;
+      : visiblePortfolios.find(
+          p =>
+            (p.brokerType || 'CAPITAL_COM') === 'CAPITAL_COM' &&
+            !p.manuallyDisconnected &&
+            p.apiKey &&
+            p.identifier &&
+            p.password
+        ) || null;
   const exnessAcct =
     requestedBrokerFilter === 'CAPITAL_COM'
       ? null
-      : visiblePortfolios.find(p => p.brokerType === 'EXNESS' && p.apiKey && p.exnessSecretKey && p.exnessDiscoveryUrl) || null;
+      : visiblePortfolios.find(
+          p =>
+            p.brokerType === 'EXNESS' &&
+            !p.manuallyDisconnected &&
+            p.apiKey &&
+            p.exnessSecretKey &&
+            p.exnessDiscoveryUrl
+        ) || null;
 
   if (!capAcct && !exnessAcct) {
     const disconnectMsg =
@@ -23746,6 +24112,141 @@ app.delete('/api/bot/portfolios/:id', (req: Request, res: Response) => {
     removedId: id,
     portfolios: sanitizePortfoliosForClient(visible),
     summary: computeMembersSummary(visible),
+  });
+});
+
+// Reversible Broker Connect / Disconnect Toggle (Preserves encrypted credentials & open broker positions!)
+app.post('/api/bot/portfolios/:id/connection', async (req: Request, res: Response) => {
+  const id = String(req.params.id || '').trim();
+  const appUser = (req as any).appUser || resolveRequestAppUser(req);
+  const acct = portfolios.find(p => p.id === id);
+  if (!acct) {
+    return res.status(404).json({
+      success: false,
+      error: 'Broker account not found.',
+    });
+  }
+  if (appUser && appUser.role !== 'admin' && acct.ownerUserId !== appUser.id && appUser.linkedPortfolioId !== acct.id) {
+    return res.status(403).json({
+      success: false,
+      error: 'You can only manage your own broker connection.',
+    });
+  }
+
+  const rawAction = String(req.body?.action || '').trim().toLowerCase();
+  const wantsConnect =
+    rawAction === 'connect' || (rawAction !== 'disconnect' && req.body?.connected === true);
+
+  if (!wantsConnect) {
+    acct.connected = false;
+    acct.manuallyDisconnected = true;
+    acct.cst = '';
+    acct.securityToken = '';
+    acct.lastError = null;
+    if (acct.brokerType === 'EXNESS' && acct.accountId) {
+      clearExnessCachesForAccount(acct.accountId);
+    }
+    const anyStillConnected = portfolios.some(p => p.connected && !p.manuallyDisconnected);
+    if (!anyStillConnected) {
+      authStatus = 'DISCONNECTED';
+      lastAuthError = null;
+    }
+    await persistBrokerAccountToFirestore(acct);
+    savePersistentState();
+    addLog(
+      'WARN',
+      acct.name,
+      acct.brokerType === 'EXNESS' ? 'EXNESS-API' : 'CAPITAL-API',
+      `Broker "${acct.name}" manually disconnected (paused). Saved encrypted credentials and existing open broker positions were left untouched.`
+    );
+    const visible = filterPortfoliosForRequest(req, portfolios);
+    return res.json({
+      success: true,
+      connected: false,
+      message: `${acct.name} disconnected. Existing open broker positions were NOT touched; click Connect anytime to resume.`,
+      portfolios: sanitizePortfoliosForClient(visible),
+    });
+  }
+
+  // Reconnect using stored credentials
+  acct.manuallyDisconnected = false;
+  acct.lastError = null;
+
+  if (acct.brokerType === 'EXNESS') {
+    const creds = getExnessCredsForPortfolio(acct);
+    if (!creds) {
+      acct.manuallyDisconnected = true;
+      return res.status(400).json({
+        success: false,
+        error: 'Stored Exness credentials are missing. Please re-enter your Exness API credentials.',
+      });
+    }
+    const verified = await verifyAndSyncExnessAccount(creds);
+    if (!verified.ok) {
+      acct.connected = false;
+      acct.lastError = verified.error;
+      await persistBrokerAccountToFirestore(acct);
+      savePersistentState();
+      return res.status(401).json({
+        success: false,
+        error: verified.error || 'Could not reconnect to Exness LIVE.',
+      });
+    }
+    acct.exnessAccessPoint = verified.accessPoint;
+    acct.leverage = verified.details.leverage || acct.leverage || 200;
+    acct.currency = verified.snapshot.currency || verified.details.currency || 'USD';
+    acct.balance = verified.snapshot.balance;
+    acct.equity = verified.snapshot.equity;
+    acct.availableMargin = verified.snapshot.freeMargin;
+    acct.marginUsed = verified.snapshot.usedMargin;
+    acct.openPositionsCount = verified.snapshot.positions.length;
+    acct.workingOrdersCount = verified.snapshot.orders.length;
+    acct.connected = true;
+    acct.lastSyncAt = new Date().toISOString();
+    authStatus = 'CONNECTED';
+    lastAuthError = null;
+    await persistBrokerAccountToFirestore(acct);
+    savePersistentState();
+    void syncPrimaryExnessBrokerState(false).catch(() => {});
+    addLog('SUCCESS', acct.name, 'EXNESS-API', `Reconnected Exness LIVE account "${acct.name}" (#${acct.accountId}).`);
+    const visible = filterPortfoliosForRequest(req, portfolios);
+    return res.json({
+      success: true,
+      connected: true,
+      message: `Connected ${acct.name} (Exness LIVE).`,
+      portfolios: sanitizePortfoliosForClient(visible),
+    });
+  }
+
+  // Capital.com reconnect
+  if (!acct.identifier || !acct.password || !acct.apiKey) {
+    acct.manuallyDisconnected = true;
+    return res.status(400).json({
+      success: false,
+      error: 'Stored Capital.com credentials are missing. Please enter your Capital.com credentials.',
+    });
+  }
+  const ok = await ensureCapitalSession(acct, true);
+  if (!ok) {
+    acct.connected = false;
+    await persistBrokerAccountToFirestore(acct);
+    savePersistentState();
+    return res.status(401).json({
+      success: false,
+      error: lastAuthError || 'Could not reconnect to Capital.com LIVE.',
+    });
+  }
+  acct.connected = true;
+  await persistBrokerAccountToFirestore(acct);
+  savePersistentState();
+  void syncCapitalBrokerState().catch(() => {});
+  addLog('SUCCESS', acct.name, 'CAPITAL-API', `Reconnected Capital.com LIVE account "${acct.name}".`);
+  const visible = filterPortfoliosForRequest(req, portfolios);
+  return res.json({
+    success: true,
+    connected: true,
+    message: `Connected ${acct.name} (Capital.com LIVE).`,
+    portfolios: sanitizePortfoliosForClient(visible),
   });
 });
 
@@ -28499,12 +29000,45 @@ export async function startServer() {
       // Purge any stale legacy Capital.com credentials in terminal_vault/primary so an unconnected
       // Capital.com account is NEVER auto-loaded or mixed into Exness accounts.
       void securityStore.purgeLegacyBrokerCredsAsync().catch(() => {});
+    }
+
+    // Hydrate authoritative per-symbol AUTO/MANUAL modes, lot sizes, and protection settings from Firestore
+    // youtra_operator_prefs/primary. NEVER resurrect stale legacy autoMode=true from old snapshots —
+    // untouched symbols strictly default to MANUAL (false) and whatever the user saved is preserved!
+    const operatorPrefs = await loadOperatorPrefsFromFirestore().catch(() => null);
+    if (operatorPrefs?.symbolConfigs && typeof operatorPrefs.symbolConfigs === 'object') {
+      for (const ep of getActiveEpics()) {
+        const cfg = operatorPrefs.symbolConfigs[ep];
+        if (cfg && typeof cfg === 'object' && symbolsState[ep]) {
+          if (typeof cfg.autoMode === 'boolean') symbolsState[ep].config.autoMode = cfg.autoMode;
+          if (typeof cfg.lot1Size === 'number' && cfg.lot1Size > 0) symbolsState[ep].config.lot1Size = cfg.lot1Size;
+          if (typeof cfg.lot2Size === 'number' && cfg.lot2Size > 0) symbolsState[ep].config.lot2Size = cfg.lot2Size;
+          if (cfg.allocationMode === 'margin' || cfg.allocationMode === 'lot') {
+            symbolsState[ep].config.allocationMode = cfg.allocationMode;
+          }
+          if (typeof cfg.useSupertrend === 'boolean') symbolsState[ep].config.useSupertrend = cfg.useSupertrend;
+          if (typeof cfg.stAtrLen === 'number' && cfg.stAtrLen > 0) symbolsState[ep].config.stAtrLen = cfg.stAtrLen;
+          if (typeof cfg.stFactor === 'number' && cfg.stFactor > 0) symbolsState[ep].config.stFactor = cfg.stFactor;
+        }
+      }
+      if (operatorPrefs.modeVersions && typeof operatorPrefs.modeVersions === 'object') {
+        for (const ep of getActiveEpics()) {
+          if (typeof operatorPrefs.modeVersions[ep] === 'number') {
+            modeVersions[ep] = Math.max(modeVersions[ep] || 1, operatorPrefs.modeVersions[ep]);
+          }
+        }
+      }
+      if (operatorPrefs.protectionSettings && typeof operatorPrefs.protectionSettings === 'object') {
+        protectionSettings = sanitizeProtectionSettings(operatorPrefs.protectionSettings, protectionSettings);
+      }
+      console.log('[STARTUP][DirectStandalone] Restored saved per-symbol modes & protection settings from Firestore operator prefs.');
+    } else {
+      // First boot before operator_prefs exists: only restore lot sizes if present in legacy state, NEVER flip autoMode to true!
       const bootstrap = await securityStore.tryOneShotBootstrapFromFirestoreVault().catch(() => null);
       if (bootstrap?.symbolConfigs && typeof bootstrap.symbolConfigs === 'object') {
         for (const ep of getActiveEpics()) {
           const cfg = bootstrap.symbolConfigs[ep];
-          if (cfg && typeof cfg === 'object') {
-            if (typeof cfg.autoMode === 'boolean') symbolsState[ep].config.autoMode = cfg.autoMode;
+          if (cfg && typeof cfg === 'object' && symbolsState[ep]) {
             if (typeof cfg.lot1Size === 'number' && cfg.lot1Size > 0) symbolsState[ep].config.lot1Size = cfg.lot1Size;
             if (typeof cfg.lot2Size === 'number' && cfg.lot2Size > 0) symbolsState[ep].config.lot2Size = cfg.lot2Size;
           }
