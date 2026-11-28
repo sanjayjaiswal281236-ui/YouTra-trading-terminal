@@ -669,8 +669,10 @@ export async function getExnessTradingSnapshot(
       p.pl ??
       null;
     const openPrice = num(p.open_price ?? p.price_open ?? p.price, 0);
-    const stopLoss = p.stop_loss_price != null ? num(p.stop_loss_price, 0) || null : null;
-    const takeProfit = p.take_profit_price != null ? num(p.take_profit_price, 0) || null : null;
+    const rawSl = p.stop_loss_price ?? p.stop_loss ?? p.sl ?? null;
+    const rawTp = p.take_profit_price ?? p.take_profit ?? p.tp ?? null;
+    const stopLoss = rawSl != null ? num(rawSl, 0) || null : null;
+    const takeProfit = rawTp != null ? num(rawTp, 0) || null : null;
     return {
       positionId: String(p.position_id ?? p.id ?? p.ticket ?? ''),
       instrument: String(p.instrument || p.symbol || ''),
@@ -691,8 +693,10 @@ export async function getExnessTradingSnapshot(
 
   const orders: ExnessPendingOrderItem[] = rawOrders.map((o: any) => {
     const price = num(o.price ?? o.order_price ?? o.open_price, 0);
-    const stopLoss = o.stop_loss_price != null ? num(o.stop_loss_price, 0) || null : null;
-    const takeProfit = o.take_profit_price != null ? num(o.take_profit_price, 0) || null : null;
+    const rawSl = o.stop_loss_price ?? o.stop_loss ?? o.sl ?? null;
+    const rawTp = o.take_profit_price ?? o.take_profit ?? o.tp ?? null;
+    const stopLoss = rawSl != null ? num(rawSl, 0) || null : null;
+    const takeProfit = rawTp != null ? num(rawTp, 0) || null : null;
     return {
       orderId: String(o.order_id ?? o.id ?? o.ticket ?? ''),
       instrument: String(o.instrument || o.symbol || ''),
@@ -1002,20 +1006,24 @@ export async function openExnessPosition(
   }
 
   if (!finalPosId) {
-    await new Promise(resolve => setTimeout(resolve, 250));
-    const postSnap = await getExnessTradingSnapshot(creds).catch(() => null);
-    if (postSnap && postSnap.ok) {
-      const targetInst = params.instrument.toUpperCase();
-      const targetVol = Number(body.volume);
-      const newMatch = postSnap.snapshot.positions.find(
-        p =>
-          !prePosIds.has(p.positionId) &&
-          p.instrument.toUpperCase() === targetInst &&
-          p.side === params.side &&
-          Math.abs(p.volume - targetVol) <= Math.max(cond.volumeStep * 0.5, 1e-6)
-      );
-      if (newMatch?.positionId) {
-        finalPosId = newMatch.positionId;
+    const targetInst = params.instrument.toUpperCase();
+    const targetVol = Number(body.volume);
+    const retryDelays = [250, 550, 950];
+    for (const delayMs of retryDelays) {
+      await new Promise(resolve => setTimeout(resolve, delayMs));
+      const postSnap = await getExnessTradingSnapshot(creds).catch(() => null);
+      if (postSnap && postSnap.ok) {
+        const newMatch = postSnap.snapshot.positions.find(
+          p =>
+            !prePosIds.has(p.positionId) &&
+            p.instrument.toUpperCase() === targetInst &&
+            p.side === params.side &&
+            Math.abs(p.volume - targetVol) <= Math.max(cond.volumeStep * 0.5, 1e-6)
+        );
+        if (newMatch?.positionId) {
+          finalPosId = newMatch.positionId;
+          break;
+        }
       }
     }
   }
@@ -1115,23 +1123,27 @@ export async function placeExnessPendingOrder(
 
   // Always resolve the authoritative Exness broker order_id from live snapshot if operation status did not return it
   if (!finalOrderId) {
-    await new Promise(resolve => setTimeout(resolve, 250));
-    const postSnap = await getExnessTradingSnapshot(creds).catch(() => null);
-    if (postSnap && postSnap.ok) {
-      const targetInst = params.instrument.toUpperCase();
-      const targetPrice = Number(body.price);
-      const targetVol = Number(body.volume);
-      const priceTol = Math.max(10 ** -cond.pointDigits * 5, Math.abs(targetPrice) * 0.0005);
-      const newMatch = postSnap.snapshot.orders.find(
-        o =>
-          !preOrderIds.has(o.orderId) &&
-          o.instrument.toUpperCase() === targetInst &&
-          o.side === params.side &&
-          Math.abs(o.price - targetPrice) <= priceTol &&
-          Math.abs(o.volume - targetVol) <= Math.max(cond.volumeStep * 0.5, 1e-6)
-      );
-      if (newMatch?.orderId) {
-        finalOrderId = newMatch.orderId;
+    const targetInst = params.instrument.toUpperCase();
+    const targetPrice = Number(body.price);
+    const targetVol = Number(body.volume);
+    const priceTol = Math.max(10 ** -cond.pointDigits * 5, Math.abs(targetPrice) * 0.0005);
+    const retryDelays = [250, 550, 950];
+    for (const delayMs of retryDelays) {
+      await new Promise(resolve => setTimeout(resolve, delayMs));
+      const postSnap = await getExnessTradingSnapshot(creds).catch(() => null);
+      if (postSnap && postSnap.ok) {
+        const newMatch = postSnap.snapshot.orders.find(
+          o =>
+            !preOrderIds.has(o.orderId) &&
+            o.instrument.toUpperCase() === targetInst &&
+            o.side === params.side &&
+            Math.abs(o.price - targetPrice) <= priceTol &&
+            Math.abs(o.volume - targetVol) <= Math.max(cond.volumeStep * 0.5, 1e-6)
+        );
+        if (newMatch?.orderId) {
+          finalOrderId = newMatch.orderId;
+          break;
+        }
       }
     }
   }
@@ -1310,8 +1322,17 @@ export async function getExnessCandles(
   const firstStyle = preferredExnessTimeframeStyle;
   const altStyle: 'upper' | 'lower' = firstStyle === 'upper' ? 'lower' : 'upper';
   const primarySpec = normalizeExnessTimeframe(params.timeframe || 'M15', firstStyle);
-  const lookbackMs = Math.ceil(requestedCount * primarySpec.minutes * 60 * 1000 * 1.6);
-  let nextFromIso = params.fromIso || new Date(Date.now() - lookbackMs).toISOString();
+  const nowMs = Date.now();
+  const barMs = primarySpec.minutes * 60 * 1000;
+  const isCrypto247 = /^(BTC|ETH|SOL|XRP|LTC|ADA|DOGE|BNB|AVAX|DOT|LINK|BCH)/i.test(
+    String(params.instrument || '').trim()
+  );
+  // 24/7 crypto has no weekend gaps; using a 1.6x lookback and stopping at requestedCount would terminate
+  // days in the past before reaching current candles! Use 1.05x for 24/7 crypto and keep advancing batches
+  // until we reach the live edge (`nowMs - 2 * barMs`) before slicing the most recent `requestedCount` bars.
+  const lookbackMultiplier = isCrypto247 ? 1.05 : requestedCount <= 32 ? 1.25 : 1.55;
+  const lookbackMs = Math.ceil(requestedCount * barMs * lookbackMultiplier);
+  let nextFromIso = params.fromIso || new Date(nowMs - lookbackMs).toISOString();
 
   const fetchBatch = async (fromCursorIso: string, batchCount: number) => {
     const fetchWithTf = async (tf: string) => {
@@ -1367,10 +1388,12 @@ export async function getExnessCandles(
   };
 
   const byTs = new Map<number, ExnessCandle>();
-  const maxBatches = requestedCount > 500 ? Math.min(4, Math.ceil(requestedCount / 500) + 1) : 1;
+  const targetLiveEdgeMs = nowMs - Math.max(barMs * 2, 120_000);
+  const maxBatches = requestedCount > 500 ? 6 : requestedCount > 60 ? 4 : 2;
+  let globalMaxTs = 0;
 
   for (let batch = 0; batch < maxBatches; batch++) {
-    const batchCount = Math.min(500, Math.max(1, requestedCount - byTs.size));
+    const batchCount = requestedCount <= 60 ? Math.min(500, Math.max(requestedCount, 60)) : 500;
     const res = await fetchBatch(nextFromIso, batchCount);
     if (!res.ok || !res.data) {
       if (batch === 0) {
@@ -1385,15 +1408,30 @@ export async function getExnessCandles(
     let added = 0;
     for (const c of batchCandles) {
       if (c.timestamp > maxBatchTs) maxBatchTs = c.timestamp;
+      if (c.timestamp > globalMaxTs) globalMaxTs = c.timestamp;
       if (!byTs.has(c.timestamp)) {
         byTs.set(c.timestamp, c);
         added += 1;
       }
     }
-    if (byTs.size >= requestedCount || batchCandles.length < 400 || added === 0 || maxBatchTs <= 0) {
+    const reachedLiveEdge = globalMaxTs >= targetLiveEdgeMs;
+    const gotShortPage = batchCandles.length < Math.min(batchCount, 400);
+    if (reachedLiveEdge || gotShortPage || added === 0 || maxBatchTs <= 0) {
       break;
     }
     nextFromIso = new Date(maxBatchTs + 1000).toISOString();
+  }
+
+  // Final safety tail fetch: if multi-batch walk still ended behind the live edge (e.g. partial rate-limit),
+  // fetch a fresh tail directly near `now` so we NEVER overwrite live price with days-old historical candles!
+  if (!params.fromIso && globalMaxTs > 0 && globalMaxTs < targetLiveEdgeMs) {
+    const tailFromIso = new Date(nowMs - Math.max(barMs * 40, 3_600_000)).toISOString();
+    const tailRes = await fetchBatch(tailFromIso, 120).catch(() => ({ ok: false as const, data: null }));
+    if (tailRes.ok && tailRes.data) {
+      for (const c of parseRawList(tailRes.data)) {
+        byTs.set(c.timestamp, c);
+      }
+    }
   }
 
   const candles = Array.from(byTs.values())

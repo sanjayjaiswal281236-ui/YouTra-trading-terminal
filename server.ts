@@ -13964,22 +13964,44 @@ export async function submitAutonomousLeg1Order(
   } else {
     const ownerBroker = getSymbolOwnerBroker(sym.epic);
     if (!activeTestBrokerAdapter && (ownerBroker === 'EXNESS' || ownerBroker === 'DHAN')) {
-      await syncSecondaryMemberAccounts(true).catch(() => {});
-      const liveItemsAfterSync = getAllLiveBrokerPositionsForEpic(sym.epic).filter(
-        p =>
-          p.epic === sym.epic &&
-          (p.orderStatus === 'FILLED' || p.orderStatus === 'WORKING') &&
-          (p.origin === 'AUTO' ||
-            p.origin === 'MANUAL' ||
-            isExplicitlyBotOwnedDeal(p.dealId || p.id, sym.epic, 'AUTO') ||
-            isExplicitlyBotOwnedDeal(p.dealId || p.id, sym.epic, 'MANUAL') ||
-            (p.orderStatus === 'WORKING' && p.direction === direction))
-      );
+      if (getPrimaryCapitalPortfolio()) {
+        await syncSecondaryMemberAccounts(true).catch(() => {});
+      } else if (ownerBroker === 'EXNESS') {
+        await syncPrimaryExnessBrokerState(false).catch(() => {});
+      } else if (ownerBroker === 'DHAN') {
+        await syncPrimaryDhanBrokerState(false).catch(() => {});
+      }
+    }
+    if (!activeTestBrokerAdapter || ownerBroker === 'EXNESS' || ownerBroker === 'DHAN') {
+      const liveItemsAfterSync = getAllLiveBrokerPositionsForEpic(sym.epic).filter(p => {
+        if (p.epic !== sym.epic) return false;
+        if (p.orderStatus !== 'FILLED' && p.orderStatus !== 'WORKING') return false;
+        const did = p.dealId || p.id;
+        if (
+          p.origin === 'AUTO' ||
+          p.origin === 'MANUAL' ||
+          isExplicitlyBotOwnedDeal(did, sym.epic, 'AUTO') ||
+          isExplicitlyBotOwnedDeal(did, sym.epic, 'MANUAL')
+        ) {
+          return true;
+        }
+        // Never stack a duplicate AUTO entry on top of an already-open live position OR working order
+        // in the same direction on the owning broker (protects against cross-deploy/operation-ID re-entries).
+        if (p.direction === direction) {
+          if (ownerBroker === 'EXNESS' || ownerBroker === 'DHAN') return true;
+          if (!activeTestBrokerAdapter && (!did || !manualDealRegistry[did])) return true;
+        }
+        return false;
+      });
       if (liveItemsAfterSync.length > 0) {
-        const dupReason = `Duplicate ${ownerBroker} exposure detected after live sync (${liveItemsAfterSync.length} active position/working order on ${sym.epic}).`;
+        const dupReason = `Duplicate ${ownerBroker} exposure detected after live sync (${liveItemsAfterSync.length} active ${direction} position/working order on ${sym.epic}).`;
         bState.consumedSignalKeys[sym.epic] = signalKey;
+        bState.completedWaveDir[sym.epic] = direction === 'BUY' ? 1 : -1;
         recordRejectedSignalAttempt(sym.epic, signalKey, sym.totalBricks, 'DUPLICATE_ORDER_RESPONSE', dupReason, bucket);
         resetWaveToIdleAfterRejection(sym.epic, sym, bucket);
+        if (bucket === 'AUTO') {
+          void persistSymbolConfigsDurably(sym.epic, 'DUPLICATE_EXPOSURE_BLOCKED', { immediate: true }).catch(() => {});
+        }
         return false;
       }
     }
@@ -14737,10 +14759,14 @@ export async function submitAutonomousLeg1Order(
           tp: ws.leg1TargetTp || ws.leg2TargetTp || 0,
         };
 
+        const leg1MktOwnerAcct = getPrimaryPortfolioForSymbol(sym.epic) || portfolios[0];
         positions.push({
           id: mktRes.dealId,
           dealId: mktRes.dealId,
-          accountName: portfolios[0]?.name || 'Sanjay Jaiswal (Live)',
+          portfolioId: leg1MktOwnerAcct?.id,
+          accountId: leg1MktOwnerAcct?.accountId,
+          brokerType: getSymbolOwnerBroker(sym.epic),
+          accountName: leg1MktOwnerAcct?.name || 'Sanjay Jaiswal (Live)',
           epic: sym.epic,
           direction,
           lotIndex: 0,
@@ -14765,11 +14791,14 @@ export async function submitAutonomousLeg1Order(
 
         addLog(
           'SUCCESS',
-          portfolios[0]?.name || 'Strategy-Engine',
+          leg1MktOwnerAcct?.name || portfolios[0]?.name || 'Strategy-Engine',
           sym.epic,
           `[${ws.state}] Wave ${ws.waveId} (${bucket}): MARKET FALLBACK executed ${direction} 1 (${sizing.qty1} Lots @ $${fillPx}, SL: ${targetStop ? `$${targetStop}` : 'None'}, 5-Brick TP: ${ws.leg1TargetTp > 0 ? `$${ws.leg1TargetTp}` : 'None'}) [Order ID: ${mktRes.dealId}].`
         );
         await persistDurableTradingStateForTransition(sym.epic, 'LEG1_MARKET_FALLBACK_FILLED', { enterManualReviewOnFailure: !isUserInitiated });
+        if (bucket === 'AUTO') {
+          void persistSymbolConfigsDurably(sym.epic, 'LEG1_MARKET_FALLBACK_FILLED', { immediate: true }).catch(() => {});
+        }
         return true;
       } else {
         const mktCat = mktRes.category || 'BROKER_REJECTED';
@@ -14826,7 +14855,7 @@ export async function submitAutonomousLeg2Order(
   }
 
   // Requirement 2: Do not submit Leg 2 while any residual Leg 1 working order remains active
-  const residualLeg1Working = positions.filter(
+  const residualLeg1Working = getAllLiveBrokerPositionsForEpic(sym.epic).filter(
     p =>
       p.epic === sym.epic &&
       p.origin === bucket &&
@@ -15185,6 +15214,9 @@ export async function submitAutonomousLeg2Order(
         `[${ws.state}] Wave ${ws.waveId} (${bucket}): Confirmed ${ws.direction} 1 fill @ $${ws.leg1ActualEntryPrice} -> Submitted ${ws.direction} 2 Midpoint LIMIT (${size2} Lots @ $${ws.leg2MidpointPrice}, SL: ${targetStop ? `$${targetStop}` : 'None'}, TP: ${leg2PlannedTp ? `$${leg2PlannedTp}` : 'None'}) [Order ID: ${res.dealId}].`
       );
       await persistDurableTradingStateForTransition(sym.epic, 'LEG2_SUBMITTED', { enterManualReviewOnFailure: !isUserInitiated });
+      if (bucket === 'AUTO') {
+        void persistSymbolConfigsDurably(sym.epic, 'LEG2_SUBMITTED', { immediate: true }).catch(() => {});
+      }
       return true;
     } else {
       const cat = res.category || 'BROKER_REJECTED';
@@ -15247,6 +15279,23 @@ export function computeSignalKeyForSymbol(sym: SymbolMarket): string | null {
     return `SELL-${startIdx}${tsPart}`;
   }
   return null;
+}
+
+/**
+ * Compare two Renko signal keys (`BUY-992@1795108500` vs `BUY-998@1795108500`).
+ * Two keys refer to the EXACT SAME continuous signal run if they match verbatim OR share the same
+ * direction (`BUY`/`SELL`) and run-start timestamp (`@ts`), even if historical candle window length
+ * shifted the brick array index during startup or backfill.
+ */
+export function isSameRunSignalKey(keyA: string | null | undefined, keyB: string | null | undefined): boolean {
+  if (!keyA || !keyB) return false;
+  if (keyA === keyB) return true;
+  const mA = /^(BUY|SELL)-\d+@(\d+)$/.exec(keyA);
+  const mB = /^(BUY|SELL)-\d+@(\d+)$/.exec(keyB);
+  if (mA && mB && mA[1] === mB[1] && mA[2] === mB[2]) {
+    return true;
+  }
+  return false;
 }
 
 function updateDiagnosticsForSymbol(
@@ -15400,13 +15449,13 @@ function updateDiagnosticsForSymbol(
         : dir === 'BUY'
         ? `Blocked [SUPERTREND_FILTER]: Brick close $${sym.lastClose} must be above Supertrend $${stGate.value}`
         : `Blocked [SUPERTREND_FILTER]: Brick close $${sym.lastClose} must be below Supertrend $${stGate.value}`;
-  } else if (currentSignalKey && modeSwitchAnchorSignalKey[epic] === currentSignalKey) {
+  } else if (currentSignalKey && isSameRunSignalKey(modeSwitchAnchorSignalKey[epic], currentSignalKey)) {
     diag.blockingCondition = 'Mode-switch anchor — waiting for next new signal';
-  } else if (currentSignalKey && firstCrossoverWaitSignalKey[epic] === currentSignalKey) {
+  } else if (currentSignalKey && isSameRunSignalKey(firstCrossoverWaitSignalKey[epic], currentSignalKey)) {
     diag.blockingCondition = 'entryMode=first_crossover — waiting for fresh crossover';
-  } else if (currentSignalKey && consumedSignalKeys[epic] === currentSignalKey) {
+  } else if (currentSignalKey && isSameRunSignalKey(consumedSignalKeys[epic], currentSignalKey)) {
     diag.blockingCondition = 'Signal already consumed for this run — awaiting next wave';
-  } else if (lastReject && currentSignalKey && lastReject.signalKey === currentSignalKey) {
+  } else if (lastReject && currentSignalKey && isSameRunSignalKey(lastReject.signalKey, currentSignalKey)) {
     diag.blockingCondition = `Blocked [${lastReject.category}]: ${lastReject.reason}`;
   } else if (!sizing.valid) {
     diag.blockingCondition = `Blocked [${sizing.category}]: ${sizing.reason}`;
@@ -16010,8 +16059,13 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
       ws.state === 'SELL1_FILLED')
   ) {
     const isL2Pending = ws.state === 'BUY2_PENDING' || ws.state === 'SELL2_PENDING';
-    const expectedOrdId = isL2Pending ? ws.leg2OrderId : ws.leg1OrderId;
-    const expectedPrice = isL2Pending ? ws.leg2MidpointPrice : ws.leg1SetupPrice;
+    const isL1Filled = ws.state === 'BUY1_FILLED' || ws.state === 'SELL1_FILLED';
+    const expectedOrdId = isL2Pending ? ws.leg2OrderId : isL1Filled ? ws.leg1PositionId || ws.leg1OrderId : ws.leg1OrderId;
+    const expectedPrice = isL2Pending
+      ? ws.leg2MidpointPrice
+      : isL1Filled && ws.leg1ActualEntryPrice > 0
+      ? ws.leg1ActualEntryPrice
+      : ws.leg1SetupPrice;
     const epicBrokerPositions = getAllLiveBrokerPositionsForEpic(epic);
     const isMultiBrokerSymbol = getSymbolOwnerBroker(epic) !== 'CAPITAL_COM';
     const priceMatchTol = Math.max(sym.tick * 5, expectedPrice > 0 ? expectedPrice * 0.0005 : 0.01);
@@ -16054,7 +16108,7 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
             matchedLiveWorking.waveId = ws.waveId;
             matchedLiveWorking.leg = isL2Pending ? 'LEG2' : 'LEG1';
             if (bucket === 'AUTO') {
-              void persistSymbolConfigsDurably(epic, 'BROKER_ORDER_ID_CORRELATED').catch(() => {});
+              void persistSymbolConfigsDurably(epic, 'BROKER_ORDER_ID_CORRELATED', { immediate: true }).catch(() => {});
             }
           }
         }
@@ -16074,6 +16128,7 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
       ) {
         continue;
       }
+      const multiBrokerPriceTol = Math.max(priceMatchTol, bs > 0 ? bs * 1.5 : expectedPrice * 0.01);
       const matchesWaveOrder =
         p.origin === waveOrigin ||
         (p.waveId && p.waveId === ws.waveId) ||
@@ -16081,10 +16136,14 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
         bState.registry[did]?.waveId === ws.waveId ||
         (isMultiBrokerSymbol &&
           expectedPrice > 0 &&
-          Math.abs(p.entryPrice - expectedPrice) <= Math.max(priceMatchTol, bs * 0.6));
+          Math.abs(p.entryPrice - expectedPrice) <= multiBrokerPriceTol);
       if (matchesWaveOrder && !isExplicitlyBotOwnedDeal(did, epic, bucket)) {
         const inferredLeg =
           isL2Pending && (p.leg === 'LEG2' || (ws.leg1PositionId && did !== ws.leg1PositionId)) ? 'LEG2' : 'LEG1';
+        if (isMultiBrokerSymbol && inferredLeg === 'LEG1' && expectedOrdId && expectedOrdId !== did && isL1Filled) {
+          delete bState.registry[expectedOrdId];
+          ws.leg1PositionId = did;
+        }
         registerAutonomousDeal({
           dealId: did,
           epic,
@@ -16099,6 +16158,9 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
         p.ownershipCategory = bucket === 'MANUAL' ? 'YOUTRA_MANUAL' : 'YOUTRA_AUTO';
         p.waveId = ws.waveId;
         p.leg = inferredLeg;
+        if (isMultiBrokerSymbol && bucket === 'AUTO') {
+          void persistSymbolConfigsDurably(epic, 'BROKER_POSITION_ID_CORRELATED', { immediate: true }).catch(() => {});
+        }
       }
     }
   }
@@ -16965,13 +17027,37 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
   }
 
   const currentSignalKey = computeSignalKeyForSymbol(sym);
-  if (firstCrossoverWaitSignalKey[epic] && firstCrossoverWaitSignalKey[epic] !== currentSignalKey) {
-    firstCrossoverWaitSignalKey[epic] = null;
+  if (firstCrossoverWaitSignalKey[epic] && !isSameRunSignalKey(firstCrossoverWaitSignalKey[epic], currentSignalKey)) {
+    const waitIsSell = firstCrossoverWaitSignalKey[epic]!.startsWith('SELL');
+    const waitIsBuy = firstCrossoverWaitSignalKey[epic]!.startsWith('BUY');
+    const trendStillSameDir =
+      (waitIsSell && finalTrend === -1 && sym.redRun >= rSell) ||
+      (waitIsBuy && finalTrend === 1 && sym.greenRun >= gBuy);
+    if (!trendStillSameDir) {
+      firstCrossoverWaitSignalKey[epic] = null;
+    } else if (currentSignalKey) {
+      firstCrossoverWaitSignalKey[epic] = currentSignalKey;
+    }
   }
-  if (modeSwitchAnchorSignalKey[epic] && modeSwitchAnchorSignalKey[epic] !== currentSignalKey) {
-    modeSwitchAnchorSignalKey[epic] = null;
+  if (modeSwitchAnchorSignalKey[epic] && !isSameRunSignalKey(modeSwitchAnchorSignalKey[epic], currentSignalKey)) {
+    // Only clear a mode-switch / cold-boot anchor once the Renko trend actually reverses out of the
+    // anchored direction! Never drop the anchor simply because candle backfill shifted the brick index
+    // (e.g., SELL-998@ts -> SELL-992@ts) inside the exact same continuous run.
+    const anchorIsSell = modeSwitchAnchorSignalKey[epic]!.startsWith('SELL');
+    const anchorIsBuy = modeSwitchAnchorSignalKey[epic]!.startsWith('BUY');
+    const stillInAnchoredDirectionRun =
+      (anchorIsSell && finalTrend === -1 && sym.redRun >= rSell) ||
+      (anchorIsBuy && finalTrend === 1 && sym.greenRun >= gBuy);
+    if (!stillInAnchoredDirectionRun) {
+      modeSwitchAnchorSignalKey[epic] = null;
+    } else if (currentSignalKey) {
+      modeSwitchAnchorSignalKey[epic] = currentSignalKey;
+    }
   }
-  if (bState.lastRejectedSignalAttempt[epic] && bState.lastRejectedSignalAttempt[epic]!.signalKey !== currentSignalKey) {
+  if (
+    bState.lastRejectedSignalAttempt[epic] &&
+    !isSameRunSignalKey(bState.lastRejectedSignalAttempt[epic]!.signalKey, currentSignalKey)
+  ) {
     bState.lastRejectedSignalAttempt[epic] = null;
   }
 
@@ -16988,7 +17074,10 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
   const isRunAlreadyConsumed = (sigKey: string | null): boolean => {
     if (!sigKey) return false;
     if (!bState.consumedSignalKeys[epic]) return false;
-    return bState.consumedSignalKeys[epic] === sigKey || bState.completedWaveDir[epic] === finalTrend;
+    return (
+      isSameRunSignalKey(bState.consumedSignalKeys[epic], sigKey) ||
+      bState.completedWaveDir[epic] === finalTrend
+    );
   };
 
   const hasActiveManualWave = (): boolean => {
@@ -17009,6 +17098,18 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
         (p.orderStatus === 'FILLED' || p.orderStatus === 'WORKING')
     );
 
+  const liveOwnerBroker = getSymbolOwnerBroker(epic);
+  const currentDirForGuard: 'BUY' | 'SELL' = finalTrend === 1 ? 'BUY' : 'SELL';
+  const sameDirectionLiveBrokerExposure = (!activeTestBrokerAdapter || liveOwnerBroker === 'EXNESS' || liveOwnerBroker === 'DHAN')
+    ? getAllLiveBrokerPositionsForEpic(epic).filter(p => {
+        if (p.epic !== epic || p.direction !== currentDirForGuard) return false;
+        if (p.orderStatus !== 'FILLED' && p.orderStatus !== 'WORKING') return false;
+        const did = p.dealId || p.id;
+        if (liveOwnerBroker === 'EXNESS' || liveOwnerBroker === 'DHAN') return true;
+        return !did || !manualDealRegistry[did];
+      })
+    : [];
+
   if (waveIdle) {
     // Cold-boot / initial broker candle load safety anchor:
     // If the server restarts or a broker reconnects while an AUTO symbol is ALREADY deep inside an existing
@@ -17028,6 +17129,7 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
             epic,
             `[COLD_BOOT_ANCHOR] Anchored pre-existing run ${currentSignalKey} (${sym.greenRun}G/${sym.redRun}R, source=${liveSource}) on startup/reconnect; waiting for next fresh signal.`
           );
+          void persistSymbolConfigsDurably(epic, 'COLD_BOOT_ANCHOR').catch(() => {});
         }
       }
     }
@@ -17048,15 +17150,16 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
       }
       if (isRunAlreadyConsumed(sigKey)) return false;
       if (autoOpenPositions.length > 0 || autoWorkingOrders.length > 0) return false;
+      if (sameDirectionLiveBrokerExposure.length > 0) return false;
       if (hasActiveManualWave() || hasAnyManualStrategyPosition()) return false;
-      if (modeSwitchAnchorSignalKey[epic] && modeSwitchAnchorSignalKey[epic] === sigKey) {
+      if (modeSwitchAnchorSignalKey[epic] && isSameRunSignalKey(modeSwitchAnchorSignalKey[epic], sigKey)) {
         return false;
       }
-      if (sym.config.entryMode === 'first_crossover' && firstCrossoverWaitSignalKey[epic] === sigKey) {
+      if (sym.config.entryMode === 'first_crossover' && isSameRunSignalKey(firstCrossoverWaitSignalKey[epic], sigKey)) {
         return false;
       }
       const lastAttempt = bState.lastRejectedSignalAttempt[epic];
-      if (lastAttempt && lastAttempt.signalKey === sigKey && !autoJustActivated) {
+      if (lastAttempt && isSameRunSignalKey(lastAttempt.signalKey, sigKey) && !autoJustActivated) {
         if (lastAttempt.permanent) {
           if (!(newConfirmedBrickClosed && sym.totalBricks > lastAttempt.attemptBrickIdx)) {
             return false;
@@ -17215,16 +17318,19 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
     } else if (autoOpenPositions.length > 0 || autoWorkingOrders.length > 0) {
       decisionOutcome = 'SKIPPED';
       decisionReason = `EXISTING_AUTO_EXPOSURE(open=${autoOpenPositions.length},working=${autoWorkingOrders.length})`;
+    } else if (sameDirectionLiveBrokerExposure.length > 0) {
+      decisionOutcome = 'SKIPPED';
+      decisionReason = `EXISTING_SAME_DIRECTION_BROKER_EXPOSURE(${currentDirForGuard},count=${sameDirectionLiveBrokerExposure.length})`;
     } else if (hasActiveManualWave() || hasAnyManualStrategyPosition()) {
       decisionOutcome = 'SKIPPED';
       decisionReason = 'ACTIVE_MANUAL_STRATEGY_ON_SYMBOL';
-    } else if (currentSignalKey && modeSwitchAnchorSignalKey[epic] === currentSignalKey) {
+    } else if (currentSignalKey && isSameRunSignalKey(modeSwitchAnchorSignalKey[epic], currentSignalKey)) {
       decisionOutcome = 'SKIPPED';
       decisionReason = `MODE_SWITCH_ANCHOR_WAIT_NEXT_SIGNAL(${currentSignalKey})`;
-    } else if (sym.config.entryMode === 'first_crossover' && firstCrossoverWaitSignalKey[epic] === currentSignalKey) {
+    } else if (sym.config.entryMode === 'first_crossover' && isSameRunSignalKey(firstCrossoverWaitSignalKey[epic], currentSignalKey)) {
       decisionOutcome = 'SKIPPED';
       decisionReason = `FIRST_CROSSOVER_WAIT_NEXT_WAVE(${currentSignalKey})`;
-    } else if (lastAttempt && currentSignalKey && lastAttempt.signalKey === currentSignalKey) {
+    } else if (lastAttempt && currentSignalKey && isSameRunSignalKey(lastAttempt.signalKey, currentSignalKey)) {
       if (!lastAttempt.permanent && Date.now() < lastAttempt.nextRetryTs) {
         decisionOutcome = 'RETRYING';
         decisionReason = `${lastAttempt.category}_BACKOFF_${Math.max(1, Math.ceil((lastAttempt.nextRetryTs - Date.now()) / 1000))}S: ${lastAttempt.reason}`;
