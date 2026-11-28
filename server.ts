@@ -7442,8 +7442,7 @@ async function mirrorLimitOrderToSecondaryAccounts(
       p.connected &&
       normalizeBt(p.brokerType) === ownerBroker &&
       p.copyTradingEnabled !== false &&
-      (!p.symbols?.length || p.symbols.includes(params.epic)) &&
-      (!symCfg?.brokerAutoMode || isAutoEnabledForBroker(symCfg, p.brokerType))
+      (!p.symbols?.length || p.symbols.includes(params.epic))
   );
   if (targets.length === 0 || !primaryDealId) return;
 
@@ -7672,8 +7671,7 @@ async function mirrorMarketOrderToSecondaryAccounts(
       p.connected &&
       normalizeBt(p.brokerType) === ownerBroker &&
       p.copyTradingEnabled !== false &&
-      (!p.symbols?.length || p.symbols.includes(params.epic)) &&
-      (!symCfg?.brokerAutoMode || isAutoEnabledForBroker(symCfg, p.brokerType))
+      (!p.symbols?.length || p.symbols.includes(params.epic))
   );
   if (targets.length === 0 || !primaryDealId) return;
 
@@ -19171,13 +19169,14 @@ export async function syncPrimaryExnessBrokerState(forceCandles = false): Promis
       }
       positions = syncedPositions;
 
-      // Sync Exness specs, live quotes, and 15m candles for each supported active instrument
-      const allEpics = getActiveEpics();
+      // Sync Exness specs, live quotes, and 15m candles for each supported Exness/standalone instrument
+      const allEpics = getActiveEpics().filter(ep => getSymbolOwnerBroker(ep) !== 'DHAN');
       await Promise.allSettled(
         allEpics.map(async ep => {
           const sym = symbolsState[ep];
           if (!sym) return;
-          const mapped = await resolveExnessInstrumentForOrder(updatedCreds, ep, BROKER_EPIC_MAP[ep] || ep);
+          const targetExInst = sym.brokerEpic || BROKER_EPIC_MAP[ep] || ep;
+          const mapped = await resolveExnessInstrumentForOrder(updatedCreds, ep, targetExInst);
           if (!mapped.supported) {
             // Unsupported instruments on Exness (e.g. stock indices like US100) keep Yahoo fallback chart
             if (sym.yahooTicker) {
@@ -19566,7 +19565,12 @@ async function syncAllLiveMarkets() {
       await syncExnessInstrumentsForAllConnected(false);
     } else {
       const exnessSynced = await syncPrimaryExnessBrokerState(false);
-      if (!exnessSynced) {
+      if (exnessSynced) {
+        // If Dhan is also connected alongside Exness while Capital.com is offline, refresh Dhan positions/orders too
+        if (getPrimaryDhanPortfolio()) {
+          await syncSecondaryMemberAccounts(false).catch(() => {});
+        }
+      } else {
         const dhanSynced = await syncPrimaryDhanBrokerState(false);
         if (!dhanSynced) {
           const epics: SymbolEpic[] = getActiveEpics().filter(ep => Boolean(symbolsState[ep]?.yahooTicker));
@@ -22292,32 +22296,27 @@ app.post('/api/bot/symbol-config', async (req: Request, res: Response) => {
     (config.atrLen !== undefined && config.atrLen !== sym.config.atrLen) ||
     (config.atrDiv !== undefined && config.atrDiv !== sym.config.atrDiv);
 
+  const ownerBroker = getSymbolOwnerBroker(sym);
   let nextBrokerAutoMode = sym.config.brokerAutoMode ? { ...sym.config.brokerAutoMode } : undefined;
   let effectiveAutoMode = typeof config.autoMode === 'boolean' ? config.autoMode : sym.config.autoMode;
   if (typeof config.autoMode === 'boolean') {
-    if (brokerScope === 'CAPITAL_COM' || brokerScope === 'EXNESS' || brokerScope === 'DHAN') {
-      nextBrokerAutoMode = {
-        CAPITAL_COM: sym.config.brokerAutoMode?.CAPITAL_COM ?? prevAuto,
-        EXNESS: sym.config.brokerAutoMode?.EXNESS ?? prevAuto,
-        DHAN: sym.config.brokerAutoMode?.DHAN ?? prevAuto,
-        [brokerScope]: config.autoMode,
-      };
-      effectiveAutoMode = Boolean(nextBrokerAutoMode.CAPITAL_COM || nextBrokerAutoMode.EXNESS || nextBrokerAutoMode.DHAN);
-    } else {
-      nextBrokerAutoMode = {
-        CAPITAL_COM: config.autoMode,
-        EXNESS: config.autoMode,
-        DHAN: config.autoMode,
-      };
-      effectiveAutoMode = config.autoMode;
-    }
-  } else if (config.brokerAutoMode) {
     nextBrokerAutoMode = {
-      CAPITAL_COM: config.brokerAutoMode.CAPITAL_COM ?? sym.config.brokerAutoMode?.CAPITAL_COM ?? prevAuto,
-      EXNESS: config.brokerAutoMode.EXNESS ?? sym.config.brokerAutoMode?.EXNESS ?? prevAuto,
-      DHAN: config.brokerAutoMode.DHAN ?? sym.config.brokerAutoMode?.DHAN ?? prevAuto,
+      CAPITAL_COM: false,
+      EXNESS: false,
+      DHAN: false,
+      [ownerBroker]: config.autoMode,
     };
-    effectiveAutoMode = Boolean(nextBrokerAutoMode.CAPITAL_COM || nextBrokerAutoMode.EXNESS || nextBrokerAutoMode.DHAN);
+    effectiveAutoMode = config.autoMode;
+  } else if (config.brokerAutoMode) {
+    const ownerFlag = config.brokerAutoMode[ownerBroker];
+    const resolvedFlag = typeof ownerFlag === 'boolean' ? ownerFlag : prevAuto;
+    nextBrokerAutoMode = {
+      CAPITAL_COM: false,
+      EXNESS: false,
+      DHAN: false,
+      [ownerBroker]: resolvedFlag,
+    };
+    effectiveAutoMode = resolvedFlag;
   }
 
   // Approved Renko strategy baseline: redExit = 1 and greenCover = 1 (1 confirmed opposite brick)
