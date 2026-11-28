@@ -2635,7 +2635,7 @@ async function persistBrokerAccountToFirestore(acct: LivePortfolio): Promise<boo
       return false;
     }
 
-    return await saveBrokerAccountToFirestoreNow({
+    const docToSave: Record<string, any> = {
       id: acct.id,
       brokerType,
       name: acct.name,
@@ -2643,10 +2643,6 @@ async function persistBrokerAccountToFirestore(acct: LivePortfolio): Promise<boo
       ownerUserId: acct.ownerUserId ?? null,
       accountId: acct.accountId || '',
       currency: acct.currency || (brokerType === 'DHAN' ? 'INR' : 'USD'),
-      discoveryBaseUrl: brokerType === 'EXNESS' ? acct.exnessDiscoveryUrl || '' : undefined,
-      accessPoint: brokerType === 'EXNESS' ? acct.exnessAccessPoint || '' : undefined,
-      dhanProductType: brokerType === 'DHAN' ? normalizeDhanProductType(acct.dhanProductType) : undefined,
-      dhanTokenExpiresAt: brokerType === 'DHAN' ? acct.dhanTokenExpiresAt || null : undefined,
       copyTradingEnabled: acct.copyTradingEnabled !== false,
       manuallyDisconnected: Boolean(acct.manuallyDisconnected),
       lotMultiplier: Number(acct.lotMultiplier) > 0 ? Number(acct.lotMultiplier) : 1,
@@ -2654,7 +2650,23 @@ async function persistBrokerAccountToFirestore(acct: LivePortfolio): Promise<boo
       encryptedCreds: encRes.envelope,
       updatedAt: new Date().toISOString(),
       updatedByRevision: process.env.K_REVISION || 'node-server',
-    });
+    };
+    if (brokerType === 'EXNESS') {
+      docToSave.discoveryBaseUrl = acct.exnessDiscoveryUrl || '';
+      docToSave.accessPoint = acct.exnessAccessPoint || '';
+    } else if (brokerType === 'DHAN') {
+      docToSave.dhanProductType = normalizeDhanProductType(acct.dhanProductType);
+      docToSave.dhanTokenExpiresAt = acct.dhanTokenExpiresAt || null;
+    }
+
+    const saved = await saveBrokerAccountToFirestoreNow(docToSave as any);
+    if (!saved) {
+      const pHealth = getPersistenceHealth();
+      console.warn(
+        `[BrokerPersistence] Firestore write returned false for ${acct.id} (${brokerType}): ${pHealth.lastError || 'unknown error'}`
+      );
+    }
+    return saved;
   } catch (err: any) {
     console.warn('[BrokerPersistence] Error persisting broker account:', err?.message || err);
     return false;
@@ -26857,6 +26869,9 @@ app.post('/api/bot/portfolios', async (req: Request, res: Response) => {
     }
   }
 
+  if (portfolioObj.identifier && portfolioObj.password && portfolioObj.apiKey) {
+    await persistBrokerAccountToFirestore(portfolioObj);
+  }
   savePersistentState();
   await persistDurableTradingStateForTransition('ALL', 'PORTFOLIO_SETTINGS_UPDATED').catch(() => {});
   addLog(

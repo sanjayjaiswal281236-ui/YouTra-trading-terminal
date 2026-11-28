@@ -99,6 +99,22 @@ function parseServiceAccountEnv(): Record<string, any> | null {
   return null;
 }
 
+function stripUndefinedDeep<T>(value: T): T {
+  if (value === null || value === undefined) return value;
+  if (Array.isArray(value)) {
+    return value.map(item => stripUndefinedDeep(item)).filter(item => item !== undefined) as unknown as T;
+  }
+  if (typeof value === 'object') {
+    const out: Record<string, any> = {};
+    for (const [k, v] of Object.entries(value as Record<string, any>)) {
+      if (v === undefined) continue;
+      out[k] = stripUndefinedDeep(v);
+    }
+    return out as T;
+  }
+  return value;
+}
+
 function getPersistenceFirestoreDb(): Firestore | null {
   if (initAttempted) return cachedDb;
   initAttempted = true;
@@ -137,6 +153,11 @@ function getPersistenceFirestoreDb(): Firestore | null {
     }
 
     cachedDb = effectiveDbId && effectiveDbId !== '(default)' ? getFirestore(app, effectiveDbId) : getFirestore(app);
+    try {
+      cachedDb.settings({ ignoreUndefinedProperties: true });
+    } catch {
+      // Ignore if Firestore settings were already initialized on this instance
+    }
     return cachedDb;
   } catch (err: any) {
     lastFirestoreError = err?.message || 'Could not initialize Firestore persistence';
@@ -168,7 +189,7 @@ export async function loadUsersStateFromFirestore<T = Record<string, any>>(): Pr
   try {
     const snap = await Promise.race([
       db.collection(USERS_STATE_COLLECTION).doc(USERS_STATE_DOC_ID).get(),
-      new Promise<null>(resolve => setTimeout(() => resolve(null), 4000)),
+      new Promise<null>(resolve => setTimeout(() => resolve(null), 8000)),
     ]);
     if (!snap) {
       lastFirestoreError = 'Users hydration timed out (falling back to local state)';
@@ -195,10 +216,10 @@ async function flushPendingUsersStateToFirestore(db: Firestore, payload: Record<
       .collection(USERS_STATE_COLLECTION)
       .doc(USERS_STATE_DOC_ID)
       .set(
-        {
+        stripUndefinedDeep({
           ...payload,
           updatedByRevision: process.env.K_REVISION || 'node-server',
-        },
+        }),
         { merge: true }
       );
     firestoreConnectedFlag = true;
@@ -251,7 +272,7 @@ export async function loadBrokerAccountsFromFirestore(): Promise<PersistedBroker
   try {
     const snap = await Promise.race([
       db.collection(BROKER_ACCOUNTS_COLLECTION).get(),
-      new Promise<null>(resolve => setTimeout(() => resolve(null), 4000)),
+      new Promise<null>(resolve => setTimeout(() => resolve(null), 8000)),
     ]);
     if (!snap) {
       lastFirestoreError = 'Broker accounts hydration timed out';
@@ -277,17 +298,12 @@ export async function saveBrokerAccountToFirestoreNow(doc: PersistedBrokerAccoun
   if (!db) return false;
   if (!doc.id || !/^[a-zA-Z0-9_-]{2,80}$/.test(doc.id)) return false;
   try {
-    await db
-      .collection(BROKER_ACCOUNTS_COLLECTION)
-      .doc(doc.id)
-      .set(
-        {
-          ...doc,
-          updatedAt: new Date().toISOString(),
-          updatedByRevision: process.env.K_REVISION || 'node-server',
-        },
-        { merge: true }
-      );
+    const cleanDoc = stripUndefinedDeep({
+      ...doc,
+      updatedAt: new Date().toISOString(),
+      updatedByRevision: process.env.K_REVISION || 'node-server',
+    });
+    await db.collection(BROKER_ACCOUNTS_COLLECTION).doc(doc.id).set(cleanDoc, { merge: true });
     firestoreConnectedFlag = true;
     lastFirestoreError = null;
     lastFirestoreSyncAt = new Date().toISOString();
@@ -329,7 +345,7 @@ export async function loadOperatorPrefsFromFirestore(): Promise<PersistedOperato
   try {
     const snap = await Promise.race([
       db.collection(OPERATOR_PREFS_COLLECTION).doc(OPERATOR_PREFS_DOC_ID).get(),
-      new Promise<null>(resolve => setTimeout(() => resolve(null), 4000)),
+      new Promise<null>(resolve => setTimeout(() => resolve(null), 8000)),
     ]);
     if (!snap) {
       lastFirestoreError = 'Operator prefs hydration timed out';
@@ -354,15 +370,17 @@ async function flushOperatorPrefsPayload(db: Firestore, toWrite: PersistedOperat
     await db
       .collection(OPERATOR_PREFS_COLLECTION)
       .doc(OPERATOR_PREFS_DOC_ID)
-      .set({
-        symbolConfigs: toWrite.symbolConfigs || {},
-        modeVersions: toWrite.modeVersions || {},
-        protectionSettings: toWrite.protectionSettings || null,
-        customInstruments: toWrite.customInstruments || {},
-        updatedAtMs: toWrite.updatedAtMs || Date.now(),
-        updatedAt: new Date().toISOString(),
-        updatedByRevision: process.env.K_REVISION || 'node-server',
-      });
+      .set(
+        stripUndefinedDeep({
+          symbolConfigs: toWrite.symbolConfigs || {},
+          modeVersions: toWrite.modeVersions || {},
+          protectionSettings: toWrite.protectionSettings || null,
+          customInstruments: toWrite.customInstruments || {},
+          updatedAtMs: toWrite.updatedAtMs || Date.now(),
+          updatedAt: new Date().toISOString(),
+          updatedByRevision: process.env.K_REVISION || 'node-server',
+        })
+      );
     firestoreConnectedFlag = true;
     lastFirestoreError = null;
     lastFirestoreSyncAt = new Date().toISOString();
@@ -412,7 +430,7 @@ export async function loadSubscriptionPaymentsFromFirestore<T = Record<string, a
   try {
     const snap = await Promise.race([
       db.collection(SUBSCRIPTION_PAYMENTS_COLLECTION).get(),
-      new Promise<null>(resolve => setTimeout(() => resolve(null), 4000)),
+      new Promise<null>(resolve => setTimeout(() => resolve(null), 8000)),
     ]);
     if (!snap) {
       lastFirestoreError = 'Subscription payments hydration timed out';
@@ -440,10 +458,10 @@ export function saveSubscriptionPaymentToFirestoreAsync(doc: Record<string, any>
     .collection(SUBSCRIPTION_PAYMENTS_COLLECTION)
     .doc(id)
     .set(
-      {
+      stripUndefinedDeep({
         ...doc,
         updatedByRevision: process.env.K_REVISION || 'node-server',
-      },
+      }),
       { merge: true }
     )
     .then(() => {

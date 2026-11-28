@@ -612,6 +612,11 @@ export class RealFirestoreAdapter implements BackingStoreAdapter {
         this.credentialMode = parseServiceAccountFromEnv() ? 'service_account_json' : 'application_default_iam';
       }
       this.db = getFirestore(app, effectiveDbId);
+      try {
+        this.db.settings({ ignoreUndefinedProperties: true });
+      } catch {
+        // Ignore if settings already frozen on this Firestore instance
+      }
     } catch (err: any) {
       this.initError = classifyFirestoreError(err);
       this.db = null;

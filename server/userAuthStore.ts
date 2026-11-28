@@ -207,6 +207,7 @@ let usersList: AppUserRecord[] = [];
 let sessionsList: UserSessionRecord[] = [];
 let subscriptionSettings: SubscriptionSettings = { ...DEFAULT_SETTINGS };
 let storeLoaded = false;
+let remoteStoreHydrated = false;
 let googleTokenVerifierApp: FirebaseAdminApp | null = null;
 
 function getFirebaseProjectId(): string | null {
@@ -321,7 +322,7 @@ function persistStore(skipFirestoreWrite = false, immediateFirestore = false): v
   }
 }
 
-function ensureAdminSeeded(): void {
+function ensureAdminSeeded(allowFirestoreWrite = true): void {
   const existingAdmin = usersList.find(u => u.email === PRIMARY_ADMIN_EMAIL);
   if (!existingAdmin) {
     usersList.unshift({
@@ -342,12 +343,12 @@ function ensureAdminSeeded(): void {
       linkedPortfolioId: null,
       brokerName: 'Capital.com LIVE',
     });
-    persistStore();
+    persistStore(!allowFirestoreWrite);
   } else if (existingAdmin.role !== 'admin') {
     existingAdmin.role = 'admin';
     existingAdmin.status = 'active';
     existingAdmin.expiresAtMs = null;
-    persistStore();
+    persistStore(!allowFirestoreWrite);
   }
 }
 
@@ -373,13 +374,16 @@ export function loadUserAuthStore(): void {
     console.warn('[UserAuthStore] Could not read existing youtra_users_state.json, initializing fresh:', err);
   }
   loadPaymentStore();
-  ensureAdminSeeded();
+  // Never overwrite remote Firestore users/sessions before startup hydration finishes
+  ensureAdminSeeded(remoteStoreHydrated);
 }
 
 export async function hydrateUserAuthStoreFromFirestore(): Promise<{ hydrated: boolean; userCount: number }> {
   loadUserAuthStore();
   const remote = await loadUsersStateFromFirestore<Partial<PersistedUserStoreState>>();
+  remoteStoreHydrated = true;
   if (!remote) {
+    ensureAdminSeeded(true);
     return { hydrated: false, userCount: usersList.length };
   }
 
@@ -425,7 +429,7 @@ export async function hydrateUserAuthStoreFromFirestore(): Promise<{ hydrated: b
     subscriptionSettings = mergeSettings(remote.settings);
   }
 
-  ensureAdminSeeded();
+  ensureAdminSeeded(true);
   persistStore(true);
   await hydratePaymentStoreFromFirestore().catch(() => {});
   console.log(`[UserAuthStore] Hydrated ${usersList.length} user(s) & ${sessionsList.length} active session(s) from Firestore.`);
