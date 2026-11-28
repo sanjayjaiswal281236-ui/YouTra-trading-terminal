@@ -89,7 +89,9 @@ export const LeftChartToolbar: React.FC<LeftChartToolbarProps> = ({
   onToggleScriptsDrawer,
   onRefresh,
 }) => {
-  const [collapsedMobile, setCollapsedMobile] = useState(false);
+  const [collapsedMobile, setCollapsedMobile] = useState<boolean>(
+    () => typeof window !== 'undefined' && window.innerWidth < 640
+  );
   const [settingsOpen, setSettingsOpen] = useState(false);
 
   const tools: Array<{
@@ -153,14 +155,14 @@ export const LeftChartToolbar: React.FC<LeftChartToolbarProps> = ({
         onMouseDown={stopGesturePropagation}
         onTouchStart={stopGesturePropagation}
         onPointerDown={stopGesturePropagation}
-        className="flex flex-col items-center py-1.5 px-1 bg-white dark:bg-[#050608] border-r border-gray-200 dark:border-[#1f242d] z-30 shrink-0"
+        className="absolute top-1.5 left-1.5 z-35 sm:static sm:flex sm:flex-col sm:items-center sm:py-1.5 sm:px-1 sm:bg-white sm:dark:bg-[#050608] sm:border-r sm:border-gray-200 sm:dark:border-[#1f242d] shrink-0"
       >
         <button
           type="button"
           onClick={() => setCollapsedMobile(false)}
           title="Expand Chart Toolbar"
           aria-label="Expand Chart Toolbar"
-          className="w-10 h-10 rounded-lg flex items-center justify-center bg-gray-100 hover:bg-gray-200 dark:bg-[#11151d] dark:hover:bg-[#1a202c] text-blue-600 dark:text-cyan-300 border border-gray-200 dark:border-[#2a3140] transition touch-manipulation"
+          className="w-9 h-9 sm:w-9 sm:h-9 rounded-lg flex items-center justify-center bg-white/95 hover:bg-gray-100 dark:bg-[#11151d]/95 dark:hover:bg-[#1a202c] backdrop-blur-sm text-blue-600 dark:text-cyan-300 border border-gray-200 dark:border-[#2a3140] shadow-sm transition touch-manipulation"
         >
           <PanelLeftOpen className="w-4 h-4" />
         </button>
@@ -169,25 +171,31 @@ export const LeftChartToolbar: React.FC<LeftChartToolbarProps> = ({
   }
 
   return (
-    <aside
+    <div
       onMouseDown={stopGesturePropagation}
       onTouchStart={stopGesturePropagation}
       onPointerDown={stopGesturePropagation}
-      aria-label="Chart tools toolbar"
-      className="relative flex flex-col items-center justify-between py-1.5 px-1 bg-white dark:bg-[#050608] border-r border-gray-200 dark:border-[#1f242d] z-35 shrink-0 select-none w-12 sm:w-11"
+      className="relative h-full shrink-0 flex z-35 select-none"
     >
-      {/* Top Group: Drawing, Measurement & Navigation Tools */}
-      <div className="flex flex-col items-center gap-1 w-full">
-        {/* Collapse toggle on narrow viewports */}
-        <button
-          type="button"
-          onClick={() => setCollapsedMobile(true)}
-          title="Collapse Toolbar"
-          aria-label="Collapse Chart Toolbar"
-          className="sm:hidden w-10 h-9 rounded-lg flex items-center justify-center text-gray-500 hover:text-black hover:bg-gray-100 dark:text-slate-400 dark:hover:text-white dark:hover:bg-slate-800/80 transition touch-manipulation"
-        >
-          <PanelLeftClose className="w-4 h-4" />
-        </button>
+      <aside
+        aria-label="Chart tools toolbar"
+        className="h-full max-h-full overflow-y-auto overflow-x-hidden lg:overflow-visible no-scrollbar flex flex-col items-center justify-between py-1.5 px-1 bg-white dark:bg-[#050608] border-r border-gray-200 dark:border-[#1f242d] w-11"
+      >
+        {/* Top Group: Drawing, Measurement & Navigation Tools */}
+        <div className="flex flex-col items-center gap-1 w-full">
+          {/* Collapse toggle on narrow viewports */}
+          <button
+            type="button"
+            onClick={() => {
+              setCollapsedMobile(true);
+              setSettingsOpen(false);
+            }}
+            title="Collapse Toolbar"
+            aria-label="Collapse Chart Toolbar"
+            className="sm:hidden w-9 h-9 rounded-lg flex items-center justify-center text-gray-500 hover:text-black hover:bg-gray-100 dark:text-slate-400 dark:hover:text-white dark:hover:bg-slate-800/80 transition touch-manipulation"
+          >
+            <PanelLeftClose className="w-4 h-4" />
+          </button>
 
         {tools.map(t => {
           const isActive =
@@ -377,11 +385,12 @@ export const LeftChartToolbar: React.FC<LeftChartToolbarProps> = ({
           >
             <RefreshCw className="w-4 h-4" />
           </button>
-          <div className="hidden md:group-hover:flex items-center gap-2 absolute left-full ml-2 top-1/2 -translate-y-1/2 z-50 px-2.5 py-1 rounded-md bg-white dark:bg-[#0e121a] border border-gray-200 dark:border-[#2a3140] text-[11px] font-sans text-gray-900 dark:text-slate-100 whitespace-nowrap shadow-lg pointer-events-none">
+          <div className="hidden lg:group-hover:flex items-center gap-2 absolute left-full ml-2 top-1/2 -translate-y-1/2 z-50 px-2.5 py-1 rounded-md bg-white dark:bg-[#0e121a] border border-gray-200 dark:border-[#2a3140] text-[11px] font-sans text-gray-900 dark:text-slate-100 whitespace-nowrap shadow-lg pointer-events-none">
             <span>Sync Feed</span>
           </div>
         </div>
       </div>
+      </aside>
 
       {/* Expandable Chart Overlays & Settings Flyout (Zero chart width loss when closed) */}
       {settingsOpen && (
@@ -389,7 +398,7 @@ export const LeftChartToolbar: React.FC<LeftChartToolbarProps> = ({
           onMouseDown={stopGesturePropagation}
           onTouchStart={stopGesturePropagation}
           onPointerDown={stopGesturePropagation}
-          className="absolute left-full bottom-1 ml-1.5 z-50 w-64 rounded-xl bg-white dark:bg-[#0b0d11] border border-gray-200 dark:border-[#2a3140] shadow-2xl p-3 font-sans text-xs space-y-2 backdrop-blur-md"
+          className="fixed inset-x-3 bottom-16 sm:inset-x-auto sm:absolute sm:left-full sm:bottom-1 sm:ml-1.5 z-50 sm:w-64 max-h-[65vh] overflow-y-auto rounded-xl bg-white dark:bg-[#0b0d11] border border-gray-200 dark:border-[#2a3140] shadow-2xl p-3 font-sans text-xs space-y-2 backdrop-blur-md"
         >
           <div className="flex items-center justify-between border-b border-gray-200 dark:border-[#1f242d] pb-1.5">
             <span className="font-extrabold text-gray-900 dark:text-white text-[11px] uppercase tracking-wider">
@@ -518,6 +527,6 @@ export const LeftChartToolbar: React.FC<LeftChartToolbarProps> = ({
           </div>
         </div>
       )}
-    </aside>
+    </div>
   );
 };

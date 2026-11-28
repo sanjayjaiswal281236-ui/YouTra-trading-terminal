@@ -473,7 +473,7 @@ export const TradeHub: React.FC<TradeHubProps> = ({
     <div className="w-full min-h-full flex flex-col">
       {/* Horizontal Sub-Tab Bar matching screenshots */}
       <div className="sticky top-0 z-20 bg-white/95 dark:bg-[#090c12]/95 backdrop-blur-md border-b border-slate-200 dark:border-[#1f2937]">
-        <div className="max-w-5xl w-full mx-auto px-3.5 sm:px-5 grid grid-cols-5 text-[13px] font-medium">
+        <div className="max-w-5xl w-full mx-auto px-2.5 sm:px-5 grid grid-cols-5 text-[12px] sm:text-[13px] font-medium">
           {(
             [
               { id: 'watchlists', label: 'Watchlists' },
@@ -497,7 +497,7 @@ export const TradeHub: React.FC<TradeHubProps> = ({
               >
                 <span className="truncate">{t.label}</span>
                 {active && (
-                  <span className="absolute bottom-0 left-3 right-3 h-[2.5px] rounded-full bg-slate-950 dark:bg-emerald-400" />
+                  <span className="absolute bottom-0 left-2 sm:left-3 right-2 sm:right-3 h-[2.5px] rounded-full bg-slate-950 dark:bg-emerald-400" />
                 )}
               </button>
             );
@@ -531,23 +531,33 @@ export const TradeHub: React.FC<TradeHubProps> = ({
         {subTab === 'watchlists' && (
           <>
             {/* Account & Broker Workspace Strip (Strict Option A Per-Broker Isolation) */}
-            <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200/80 dark:border-[#1f2937]">
-              <div className="flex items-center gap-2 min-w-0">
-                <span className="text-[15px] font-bold text-slate-900 dark:text-white truncate">
-                  {accountDisplayName}
-                </span>
-                <span className="text-slate-300 dark:text-slate-600">·</span>
-                <span className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                  <span
-                    className={`w-1.5 h-1.5 rounded-full ${
-                      activeBrokerConnected ? 'bg-emerald-500' : 'bg-slate-400'
-                    }`}
-                  />
-                  {brokerStatusText}
-                </span>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-slate-200/80 dark:border-[#1f2937]">
+              <div className="flex items-center justify-between gap-2 min-w-0">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="text-[15px] font-bold text-slate-900 dark:text-white truncate">
+                    {accountDisplayName}
+                  </span>
+                  <span className="text-slate-300 dark:text-slate-600 shrink-0">·</span>
+                  <span className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0">
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full ${
+                        activeBrokerConnected ? 'bg-emerald-500' : 'bg-slate-400'
+                      }`}
+                    />
+                    {brokerStatusText}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={triggerRefresh}
+                  aria-label="Refresh quotes"
+                  className="sm:hidden w-9 h-9 rounded-full flex items-center justify-center text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#141b26] transition-colors cursor-pointer shrink-0"
+                >
+                  <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`} />
+                </button>
               </div>
-              <div className="flex items-center gap-2">
-                <div className="inline-flex p-0.5 rounded-lg bg-slate-100 dark:bg-[#131924] border border-slate-200/80 dark:border-[#1f2937]">
+              <div className="flex items-center gap-2 min-w-0 max-w-full">
+                <div className="inline-flex p-0.5 rounded-lg bg-slate-100 dark:bg-[#131924] border border-slate-200/80 dark:border-[#1f2937] overflow-x-auto no-scrollbar max-w-full">
                   {ALL_BROKERS.map(b => {
                     const active = effectiveBrokerScope === b;
                     const live = isBrokerLive(b);
@@ -559,7 +569,7 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                           onChangeActiveBroker(b);
                           setAccountFilter('ALL');
                         }}
-                        className={`h-7 px-2.5 rounded-md text-[11.5px] font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                        className={`h-8 sm:h-7 px-2.5 rounded-md text-[11.5px] font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                           active
                             ? 'bg-white dark:bg-[#1e293b] text-slate-950 dark:text-white shadow-2xs'
                             : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
@@ -582,7 +592,7 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                   type="button"
                   onClick={triggerRefresh}
                   aria-label="Refresh quotes"
-                  className="w-9 h-9 rounded-full flex items-center justify-center text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#141b26] transition-colors cursor-pointer"
+                  className="hidden sm:flex w-9 h-9 rounded-full items-center justify-center text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#141b26] transition-colors cursor-pointer shrink-0"
                 >
                   <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`} />
                 </button>
@@ -642,35 +652,50 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                     key={sym.epic}
                     className="rounded-2xl bg-white dark:bg-[#0e131b] border border-slate-200/90 dark:border-[#1f2937] p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)] space-y-3.5"
                   >
-                    {/* Top Row: Symbol + H/S/L + Sparkline + SELL/BUY Boxes */}
-                    <div className="flex items-start justify-between gap-2.5">
+                    {/* Band 1: Full Symbol Header + 24h Delta */}
+                    <button
+                      type="button"
+                      onClick={() => onSelectInstrumentForChart(sym.epic)}
+                      className="w-full flex items-start justify-between gap-2 text-left cursor-pointer group"
+                    >
+                      <div className="flex items-baseline gap-1.5 flex-wrap min-w-0">
+                        <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0 self-center" strokeWidth={2.6} />
+                        <span className="text-[15.5px] font-extrabold tracking-tight text-slate-950 dark:text-white group-hover:text-emerald-600 dark:group-hover:text-emerald-400 transition-colors">
+                          {names.primary}
+                        </span>
+                        <span className="text-[11.5px] font-medium text-slate-400 dark:text-slate-500 whitespace-nowrap">
+                          {names.secondary}
+                        </span>
+                      </div>
+                      <div
+                        className={`text-[12px] font-semibold tabular-nums whitespace-nowrap shrink-0 pt-0.5 ${
+                          sym.change24h >= 0
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-rose-600 dark:text-rose-400'
+                        }`}
+                      >
+                        {deltaSign}
+                        {deltaApprox.toFixed(2)} ({pctSign}
+                        {sym.change24h.toFixed(2)}%)
+                      </div>
+                    </button>
+
+                    {/* Band 2: Sparkline & Unit Specs + H/S/L & SELL/BUY Boxes */}
+                    <div className="flex items-end justify-between gap-3">
                       <button
                         type="button"
                         onClick={() => onSelectInstrumentForChart(sym.epic)}
-                        className="flex-1 min-w-0 text-left space-y-1.5 cursor-pointer group"
+                        className="flex-1 min-w-0 flex flex-col justify-between gap-2 text-left cursor-pointer"
                       >
-                        <div className="flex items-baseline gap-1.5 min-w-0">
-                          <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0 self-center" strokeWidth={2.6} />
-                          <span className="text-[15px] font-extrabold tracking-tight text-slate-950 dark:text-white group-hover:text-emerald-600 dark:group-hover:text-emerald-400 transition-colors truncate">
-                            {names.primary}
+                        <MiniRenkoSparkline bricks={sym.bricksHistory || []} />
+                        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] font-medium text-slate-500 dark:text-slate-400 tabular-nums">
+                          <span>
+                            Unit: <strong className="font-semibold text-slate-700 dark:text-slate-200">{fmtPrice(sym.brickSize, sym.tick)}</strong>
                           </span>
-                          <span className="text-[11.5px] font-medium text-slate-400 dark:text-slate-500 truncate">
-                            {names.secondary}
+                          <span className="text-slate-300 dark:text-slate-600">·</span>
+                          <span>
+                            Min {minLot} · {leverage}x
                           </span>
-                        </div>
-                        <div
-                          className={`text-[12px] font-semibold tabular-nums ${
-                            sym.change24h >= 0
-                              ? 'text-emerald-600 dark:text-emerald-400'
-                              : 'text-rose-600 dark:text-rose-400'
-                          }`}
-                        >
-                          {deltaSign}
-                          {deltaApprox.toFixed(2)} ({pctSign}
-                          {sym.change24h.toFixed(2)}%)
-                        </div>
-                        <div className="pt-1">
-                          <MiniRenkoSparkline bricks={sym.bricksHistory || []} />
                         </div>
                       </button>
 
@@ -679,11 +704,11 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                         <div className="text-[10.5px] font-medium text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
                           H: {fmtPrice(sym.high23h, sym.tick)} &nbsp;S: {fmtPrice(spread, sym.tick)} &nbsp;L: {fmtPrice(sym.low23h, sym.tick)}
                         </div>
-                        <div className="grid grid-cols-2 gap-1.5 w-[156px]">
+                        <div className="grid grid-cols-2 gap-1.5 w-[154px] sm:w-[164px]">
                           <button
                             type="button"
                             onClick={() => onSelectInstrumentForChart(sym.epic)}
-                            className="rounded-xl border border-emerald-500/50 dark:border-emerald-500/40 bg-white dark:bg-[#090d14] hover:bg-emerald-50/60 dark:hover:bg-emerald-950/30 px-2 py-1.5 text-center transition-colors cursor-pointer"
+                            className="rounded-xl border border-emerald-500/50 dark:border-emerald-500/40 bg-white dark:bg-[#090d14] hover:bg-emerald-50/60 dark:hover:bg-emerald-950/30 px-2 py-2 text-center transition-colors cursor-pointer"
                           >
                             <div className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400 leading-none">
                               SELL
@@ -695,7 +720,7 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                           <button
                             type="button"
                             onClick={() => onSelectInstrumentForChart(sym.epic)}
-                            className="rounded-xl border border-emerald-500/50 dark:border-emerald-500/40 bg-white dark:bg-[#090d14] hover:bg-emerald-50/60 dark:hover:bg-emerald-950/30 px-2 py-1.5 text-center transition-colors cursor-pointer"
+                            className="rounded-xl border border-emerald-500/50 dark:border-emerald-500/40 bg-white dark:bg-[#090d14] hover:bg-emerald-50/60 dark:hover:bg-emerald-950/30 px-2 py-2 text-center transition-colors cursor-pointer"
                           >
                             <div className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400 leading-none">
                               BUY
@@ -704,12 +729,6 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                               {fmtPrice(sym.ask || sym.cmp, sym.tick)}
                             </div>
                           </button>
-                        </div>
-                        <div className="w-full flex items-center justify-between text-[11px] font-medium text-slate-500 dark:text-slate-400 tabular-nums">
-                          <span>Unit: {fmtPrice(sym.brickSize, sym.tick)}</span>
-                          <span>
-                            Min {minLot} · {leverage}x
-                          </span>
                         </div>
                       </div>
                     </div>
@@ -942,10 +961,10 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                     </div>
 
                     {/* Bottom Signal Summary + Deploy / Locked CTA */}
-                    <div className="flex items-center justify-between gap-2.5 pt-0.5">
-                      <div className="min-w-0 flex-1">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-1">
+                      <div className="min-w-0 flex-1 space-y-0.5">
                         <div
-                          className={`text-[11.5px] font-semibold flex items-center gap-1 truncate ${
+                          className={`text-[12px] font-semibold flex items-center gap-1.5 leading-snug ${
                             sym.trend === 1
                               ? 'text-emerald-700 dark:text-emerald-400'
                               : 'text-rose-600 dark:text-rose-400'
@@ -956,13 +975,13 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                           ) : (
                             <TrendingDown className="w-3.5 h-3.5 shrink-0" />
                           )}
-                          <span className="truncate">
+                          <span>
                             {sym.trend === 1
                               ? `Bullish bias · ${qualifiedBuy ? 'BUY qualified' : 'Watching'}`
                               : `Bearish bias · ${qualifiedSell ? 'SELL qualified' : 'Watching'}`}
                           </span>
                         </div>
-                        <div className="text-[10.5px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
                           {isAuto
                             ? `AUTO: Autonomous execution · ${hardSlEnabled ? `Hard SL ${hardSlBricks}x` : 'No Hard SL'}${activeProtection.leg2TrailingEnabled ? ' · Trailing' : ''}`
                             : 'MANUAL: Ready for manual signal or direct chart order'}
@@ -970,7 +989,7 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                       </div>
 
                       {isAuto ? (
-                        <div className="h-9 px-3 rounded-xl bg-slate-100 dark:bg-[#131924] border border-slate-200 dark:border-[#243043] text-slate-500 dark:text-slate-400 text-[11.5px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0">
+                        <div className="h-10 sm:h-9 px-3 rounded-xl bg-slate-100 dark:bg-[#131924] border border-slate-200 dark:border-[#243043] text-slate-500 dark:text-slate-400 text-[11.5px] font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 w-full sm:w-auto">
                           <Lock className="w-3.5 h-3.5" />
                           AUTO Active · Manual Locked
                         </div>
@@ -979,7 +998,7 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                           type="button"
                           disabled={!qualifiedDir || deployingEpic === sym.epic || Boolean(sym.activeSide)}
                           onClick={() => qualifiedDir && handleQuickDeploy(sym, qualifiedDir)}
-                          className={`h-9 px-3.5 rounded-xl text-[11.5px] font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                          className={`h-10 sm:h-9 px-3.5 rounded-xl text-[11.5px] font-bold whitespace-nowrap shrink-0 w-full sm:w-auto transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
                             qualifiedDir === 'SELL'
                               ? 'bg-rose-600 hover:bg-rose-700 text-white'
                               : 'bg-emerald-600 hover:bg-emerald-700 text-white'

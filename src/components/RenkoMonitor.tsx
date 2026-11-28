@@ -495,6 +495,24 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
   const lastYAxisTapRef = useRef<number>(0);
   const pinchStartRef = useRef<{ dist: number; visible: number } | null>(null);
   const plotAreaRef = useRef<HTMLDivElement | null>(null);
+  const [plotWidthPx, setPlotWidthPx] = useState<number>(360);
+
+  useEffect(() => {
+    const el = plotAreaRef.current;
+    if (!el) return;
+    const measure = () => {
+      const w = el.clientWidth;
+      if (w > 0) setPlotWidthPx(w);
+    };
+    measure();
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(measure);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
+  }, []);
 
   // Interactive Crosshair & Hover Brick state
   const [crosshairPos, setCrosshairPos] = useState<{ xPct: number; yPct: number; price: number } | null>(null);
@@ -3242,7 +3260,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
           </div>
 
           {/* Right: Direct SELL/BUY Market Order Controls, Indicators, Go to Latest, Scripts, Panel Toggle & Fullscreen */}
-          <div className="flex flex-wrap items-center gap-1 ml-auto">
+          <div className="w-full md:w-auto flex flex-wrap items-center justify-between md:justify-end gap-1 md:ml-auto">
             {/* Always-Visible Direct SELL MARKET / BUY MARKET Buttons on Chart */}
             {(() => {
               const quickQty =
@@ -3851,7 +3869,8 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                 </div>
               ) : (
                 <span className="text-gray-500 dark:text-slate-300">
-                  Drag to pan · Pinch or bottom buttons to zoom · Double-tap or right-click for limit order ticket
+                  <span className="sm:hidden">Drag to pan · Pinch to zoom · Double-tap to order</span>
+                  <span className="hidden sm:inline">Drag to pan · Pinch or bottom buttons to zoom · Double-tap or right-click for limit order ticket</span>
                 </span>
               )}
 
@@ -4430,19 +4449,25 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                     />
                   ))}
 
-                  {/* Vertical Brick Grid Columns (Time stamps rendered cleanly in dedicated bottom X-axis ruler) */}
-                  {visibleBricks.map((b, idx) => {
-                    const stride = Math.max(4, Math.ceil(visibleBricks.length / 7));
-                    if (idx % stride !== 0) return null;
-                    const cx = brickIndexToPlotXPct(b.index);
-                    return (
-                      <div
-                        key={`vgrid-${b.index}`}
-                        style={{ left: `${cx}%` }}
-                        className="absolute top-0 bottom-0 border-l border-gray-200/70 dark:border-slate-800/35"
-                      />
-                    );
-                  })}
+                  {/* Vertical Brick Grid Columns (Pixel-distance aligned with bottom X-axis ruler) */}
+                  {(() => {
+                    const minGapPx = plotWidthPx < 480 ? 88 : 96;
+                    let lastPx = -Infinity;
+                    return visibleBricks.map(b => {
+                      const cx = brickIndexToPlotXPct(b.index);
+                      if (cx < 3 || cx > 97) return null;
+                      const xPx = (cx / 100) * plotWidthPx;
+                      if (xPx - lastPx < minGapPx) return null;
+                      lastPx = xPx;
+                      return (
+                        <div
+                          key={`vgrid-${b.index}`}
+                          style={{ left: `${cx}%` }}
+                          className="absolute top-0 bottom-0 border-l border-gray-200/70 dark:border-slate-800/35"
+                        />
+                      );
+                    });
+                  })()}
 
                   {/* Crisp Precision Step Connector Line */}
                   {visibleBricks.length > 1 && (
@@ -4916,30 +4941,36 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                 />
               )}
 
-              {/* Dedicated Crisp Bottom X-Axis Brick & Timestamp Ruler (Zero Edge Clipping) */}
+              {/* Dedicated Crisp Bottom X-Axis Brick & Timestamp Ruler (Pixel-guarded Zero Overlap) */}
               <div className="h-6 shrink-0 flex bg-white/98 dark:bg-[#050608]/98 border-t border-gray-200 dark:border-[#1f242d] select-none pointer-events-none">
                 <div className="flex-1 relative overflow-hidden">
-                  {visibleBricks.map((b, idx) => {
-                    const stride = Math.max(4, Math.ceil(visibleBricks.length / 7));
-                    if (idx % stride !== 0) return null;
-                    const cx = brickIndexToPlotXPct(b.index);
-                    if (cx < 2 || cx > 98) return null;
-                    const alignClass =
-                      cx < 8 ? 'translate-x-0' : cx > 92 ? '-translate-x-full' : '-translate-x-1/2';
-                    return (
-                      <span
-                        key={`xaxis-${b.index}`}
-                        style={{ left: `${cx}%` }}
-                        className={`absolute top-1/2 -translate-y-1/2 ${alignClass} text-[11px] font-sans font-medium text-gray-600 dark:text-slate-300 whitespace-nowrap tabular-nums`}
-                      >
-                        #{b.index} ({b.time})
-                      </span>
-                    );
-                  })}
+                  {(() => {
+                    const minGapPx = plotWidthPx < 480 ? 88 : 96;
+                    let lastPx = -Infinity;
+                    return visibleBricks.map(b => {
+                      const cx = brickIndexToPlotXPct(b.index);
+                      if (cx < 3 || cx > 97) return null;
+                      const xPx = (cx / 100) * plotWidthPx;
+                      if (xPx - lastPx < minGapPx) return null;
+                      lastPx = xPx;
+                      const alignClass =
+                        cx < 12 ? 'translate-x-0' : cx > 88 ? '-translate-x-full' : '-translate-x-1/2';
+                      return (
+                        <span
+                          key={`xaxis-${b.index}`}
+                          style={{ left: `${cx}%` }}
+                          className={`absolute top-1/2 -translate-y-1/2 ${alignClass} text-[10px] sm:text-[11px] font-sans font-medium text-gray-600 dark:text-slate-300 whitespace-nowrap tabular-nums`}
+                        >
+                          #{b.index} ({b.time})
+                        </span>
+                      );
+                    });
+                  })()}
                 </div>
                 <div className="w-20 sm:w-24 shrink-0 border-l border-gray-200 dark:border-[#1f242d] px-1 flex items-center justify-center">
-                  <span className="text-[9px] font-sans font-semibold text-gray-500 dark:text-slate-400 uppercase tracking-tight truncate">
-                    Price (USD)
+                  <span className="text-[9px] font-sans font-semibold text-gray-500 dark:text-slate-400 uppercase tracking-tight whitespace-nowrap">
+                    <span className="sm:hidden">Price ({activeBroker === 'DHAN' ? '₹' : '$'})</span>
+                    <span className="hidden sm:inline">Price ({activeBroker === 'DHAN' ? 'INR' : 'USD'})</span>
                   </span>
                 </div>
               </div>
