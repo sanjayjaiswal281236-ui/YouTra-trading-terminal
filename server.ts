@@ -2340,10 +2340,11 @@ function isDhanInstrumentSymbol(epic: string): boolean {
 
 function isExnessInstrumentSymbol(epic: string): boolean {
   const sym = symbolsState[epic];
-  if (!sym) return false;
+  if (!sym) return String(epic || '').toUpperCase().startsWith('EXN_');
   if (sym.ownerBroker === 'EXNESS') return true;
   if (sym.ownerBroker === 'CAPITAL_COM' || sym.ownerBroker === 'DHAN') return false;
   if (isDhanInstrumentSymbol(epic)) return false;
+  if (String(sym.epic || epic).toUpperCase().startsWith('EXN_')) return true;
   if (
     sym.isCustom &&
     (sym.dataSource === 'EXNESS' ||
@@ -2357,28 +2358,34 @@ function isExnessInstrumentSymbol(epic: string): boolean {
 
 export function getSymbolOwnerBroker(epicOrSym: string | SymbolMarket): SupportedBrokerType {
   const sym = typeof epicOrSym === 'string' ? symbolsState[epicOrSym] : epicOrSym;
+  const rawEpic = String(typeof epicOrSym === 'string' ? epicOrSym : sym?.epic || '').trim().toUpperCase();
   if (!sym) {
-    if (!getPrimaryCapitalPortfolio() && getPrimaryExnessPortfolio()) return 'EXNESS';
-    if (!getPrimaryCapitalPortfolio() && !getPrimaryExnessPortfolio() && getPrimaryDhanPortfolio()) return 'DHAN';
+    if (rawEpic.startsWith('DHAN_')) return 'DHAN';
+    if (rawEpic.startsWith('EXN_')) return 'EXNESS';
     return 'CAPITAL_COM';
   }
   if (sym.ownerBroker === 'CAPITAL_COM' || sym.ownerBroker === 'EXNESS' || sym.ownerBroker === 'DHAN') {
     return sym.ownerBroker;
   }
-  if (sym.dhanSecurityId || sym.dataSource === 'DHAN' || String(sym.brokerEpic || '').startsWith('DHAN:')) {
+  if (
+    rawEpic.startsWith('DHAN_') ||
+    sym.dhanSecurityId ||
+    sym.dataSource === 'DHAN' ||
+    String(sym.brokerEpic || '').startsWith('DHAN:')
+  ) {
     return 'DHAN';
   }
   if (
-    sym.isCustom &&
-    (sym.dataSource === 'EXNESS' ||
-      String(sym.name || '').includes('· Exness') ||
-      String(sym.unitDescription || '').startsWith('Exness '))
+    rawEpic.startsWith('EXN_') ||
+    (sym.isCustom &&
+      (sym.dataSource === 'EXNESS' ||
+        String(sym.name || '').includes('· Exness') ||
+        String(sym.unitDescription || '').startsWith('Exness ')))
   ) {
     return 'EXNESS';
   }
-  if (!getPrimaryCapitalPortfolio() && getPrimaryExnessPortfolio()) {
-    return 'EXNESS';
-  }
+  // Built-in default symbols (XAUUSD, US100, ETHUSD, BTCUSD, USOIL) and Capital.com custom scripts
+  // ALWAYS belong strictly to CAPITAL_COM — never silently migrate them to Exness or Dhan if Capital.com disconnects.
   return 'CAPITAL_COM';
 }
 
@@ -4187,6 +4194,7 @@ export let instrumentDiagnostics: Record<SymbolEpic, ExecutionDiagnostics> = {
 export const symbolsState: Record<SymbolEpic, SymbolMarket> = {
   XAUUSD: {
     epic: 'XAUUSD',
+    ownerBroker: 'CAPITAL_COM',
     shortTag: 'GOL',
     name: 'Gold (XAU/USD)',
     category: 'Commodities',
@@ -4249,6 +4257,7 @@ export const symbolsState: Record<SymbolEpic, SymbolMarket> = {
   },
   US100: {
     epic: 'US100',
+    ownerBroker: 'CAPITAL_COM',
     shortTag: 'US1',
     name: 'Nasdaq 100 Index',
     category: 'Indices',
@@ -4311,6 +4320,7 @@ export const symbolsState: Record<SymbolEpic, SymbolMarket> = {
   },
   ETHUSD: {
     epic: 'ETHUSD',
+    ownerBroker: 'CAPITAL_COM',
     shortTag: 'ETH',
     name: 'Ethereum (ETH/USD)',
     category: 'Crypto',
@@ -4373,6 +4383,7 @@ export const symbolsState: Record<SymbolEpic, SymbolMarket> = {
   },
   BTCUSD: {
     epic: 'BTCUSD',
+    ownerBroker: 'CAPITAL_COM',
     shortTag: 'BTC',
     name: 'Bitcoin (BTC/USD)',
     category: 'Crypto',
@@ -4435,6 +4446,7 @@ export const symbolsState: Record<SymbolEpic, SymbolMarket> = {
   },
   USOIL: {
     epic: 'USOIL',
+    ownerBroker: 'CAPITAL_COM',
     shortTag: 'OIL',
     name: 'WTI Crude Oil (USOIL)',
     category: 'Commodities',
@@ -4822,9 +4834,11 @@ export function registerCustomInstrumentInMemory(
   const inferredOwnerBroker: SupportedBrokerType =
     meta.ownerBroker === 'CAPITAL_COM' || meta.ownerBroker === 'EXNESS' || meta.ownerBroker === 'DHAN'
       ? meta.ownerBroker
-      : meta.dhanSecurityId || String(brokerEpic).startsWith('DHAN:')
+      : epic.startsWith('DHAN_') || meta.dhanSecurityId || String(brokerEpic).startsWith('DHAN:')
       ? 'DHAN'
-      : String(meta.name || '').includes('· Exness') || String(meta.unitDescription || '').startsWith('Exness ')
+      : epic.startsWith('EXN_') ||
+        String(meta.name || '').includes('· Exness') ||
+        String(meta.unitDescription || '').startsWith('Exness ')
       ? 'EXNESS'
       : 'CAPITAL_COM';
   const normalizedMeta: CustomInstrumentMetadata = {
@@ -19606,15 +19620,7 @@ function resolveAppEpicFromExnessInstrument(exInstrument: string): SymbolEpic | 
     const bEpic = String(s.brokerEpic || BROKER_EPIC_MAP[ep] || ep).trim().toUpperCase().replace(/[MCRZ]$/, '');
     if (bEpic === stripped) return ep;
   }
-  // 2. Fallback when Exness is the sole connected broker (standalone mode)
-  if (!getPrimaryCapitalPortfolio()) {
-    if (symbolsState[cleanUpper]) return cleanUpper;
-    if (REVERSE_BROKER_EPIC_MAP[cleanUpper] && symbolsState[REVERSE_BROKER_EPIC_MAP[cleanUpper]]) {
-      return REVERSE_BROKER_EPIC_MAP[cleanUpper];
-    }
-    if (symbolsState[stripped]) return stripped;
-    if (stripped === 'XTIUSD' && symbolsState.USOIL) return 'USOIL';
-  }
+  // Strict per-broker isolation: never map an Exness broker position/order onto a CAPITAL_COM or DHAN symbol.
   return null;
 }
 
@@ -19869,8 +19875,7 @@ export async function syncPrimaryExnessBrokerState(
       >();
 
       for (const p of snap.positions) {
-        const appEpic = resolveAppEpicFromExnessInstrument(p.instrument);
-        if (!appEpic || !symbolsState[appEpic]) continue;
+        const appEpic = resolveAppEpicFromExnessInstrument(p.instrument) || p.instrument;
         const sym = symbolsState[appEpic];
         const dealId = p.positionId;
         const isAutoOwned = isExplicitlyBotOwnedDeal(dealId, appEpic, 'AUTO');
@@ -19883,14 +19888,15 @@ export async function syncPrimaryExnessBrokerState(
         const brokerStop = p.stopLoss && p.stopLoss > 0 ? p.stopLoss : null;
         const brokerTp = p.takeProfit && p.takeProfit > 0 ? p.takeProfit : null;
 
-        const liveClosePx =
-          dir === 'BUY'
+        const liveClosePx = sym
+          ? dir === 'BUY'
             ? sym.bid > 0
               ? sym.bid
               : sym.cmp
             : sym.ask > 0
             ? sym.ask
-            : sym.cmp;
+            : sym.cmp
+          : p.currentPrice;
         const markPx =
           p.hasBrokerCurrentPrice && p.currentPrice > 0
             ? p.currentPrice
@@ -19908,7 +19914,7 @@ export async function syncPrimaryExnessBrokerState(
                   p.openPrice,
                   markPx,
                   p.volume,
-                  sym.brokerSpecs?.lotSize
+                  sym?.brokerSpecs?.lotSize
                 ) +
                 p.swap +
                 p.commission
@@ -19945,7 +19951,7 @@ export async function syncPrimaryExnessBrokerState(
           entryPrice: p.openPrice,
           currentPrice: markPx,
           size: p.volume,
-          marginPct: isLeg2 ? sym.config.lot2MarginPct : sym.config.lot1MarginPct,
+          marginPct: isLeg2 ? sym?.config?.lot2MarginPct ?? 0 : sym?.config?.lot1MarginPct ?? 0,
           sl: brokerStop || 0,
           tp: brokerTp,
           brokerStopLevel: brokerStop,
@@ -19960,8 +19966,7 @@ export async function syncPrimaryExnessBrokerState(
       }
 
       for (const o of snap.orders) {
-        const appEpic = resolveAppEpicFromExnessInstrument(o.instrument);
-        if (!appEpic || !symbolsState[appEpic]) continue;
+        const appEpic = resolveAppEpicFromExnessInstrument(o.instrument) || o.instrument;
         const sym = symbolsState[appEpic];
         const dealId = o.orderId;
         const isAutoOwned = isExplicitlyBotOwnedDeal(dealId, appEpic, 'AUTO');
@@ -19994,9 +19999,9 @@ export async function syncPrimaryExnessBrokerState(
           waveId: isStrategyOrd ? ws?.waveId || null : null,
           orderStatus: 'WORKING',
           entryPrice: o.price,
-          currentPrice: sym.cmp || o.price,
+          currentPrice: sym?.cmp || o.price,
           size: o.volume,
-          marginPct: isLeg1 ? sym.config.lot1MarginPct : sym.config.lot2MarginPct,
+          marginPct: isLeg1 ? sym?.config?.lot1MarginPct ?? 0 : sym?.config?.lot2MarginPct ?? 0,
           sl: brokerStop || 0,
           tp: brokerTp,
           brokerStopLevel: brokerStop,
@@ -20011,8 +20016,9 @@ export async function syncPrimaryExnessBrokerState(
       }
       positions = syncedPositions;
 
-      // Sync Exness specs, live quotes, and 15m candles for each supported Exness/standalone instrument
-      const allEpics = getActiveEpics().filter(ep => getSymbolOwnerBroker(ep) !== 'DHAN');
+      // Sync Exness specs, live quotes, and 15m candles strictly for Exness-owned instruments
+      // (never hijack Capital.com or Dhan scripts when Capital.com is offline/disconnected)
+      const allEpics = getActiveEpics().filter(ep => getSymbolOwnerBroker(ep) === 'EXNESS');
       await Promise.allSettled(
         allEpics.map(async ep => {
           const sym = symbolsState[ep];
