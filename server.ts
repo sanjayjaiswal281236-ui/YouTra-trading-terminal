@@ -4030,6 +4030,7 @@ let modeSwitchAnchorSignalKey: Record<SymbolEpic, string | null> = {
   USOIL: null,
 };
 
+const coldBootAnchoredSourceByEpic: Record<SymbolEpic, string> = {};
 const lastOrderAuditBySymbol: Record<SymbolEpic, { sentAt: string; triggerBrickTime: string | null }> = {};
 const lastLoggedSetupKeyBySymbol: Record<SymbolEpic, string> = {};
 
@@ -5407,14 +5408,19 @@ export async function persistSymbolConfigsDurably(
   let savedToFirestore = false;
   let lastReason: string | undefined;
 
-  // Always persist operator symbol configs (AUTO/MANUAL, lot sizes), custom instruments & protection settings
-  // directly to Firestore youtra_operator_prefs/primary — even in STANDALONE_DIRECT_MODE!
+  // Always persist operator symbol configs (AUTO/MANUAL, lot sizes), custom instruments, protection settings,
+  // consumed signal keys, mode-switch anchors & AUTO deal ownership directly to Firestore youtra_operator_prefs/primary
+  // — even in STANDALONE_DIRECT_MODE!
   if (process.env.CANDIDATE_VERIFICATION_MODE !== 'true' && !activeTestBrokerAdapter) {
     const prefsPayload = {
       symbolConfigs: serializedConfigs,
       modeVersions: serializedModeVersions,
       customInstruments: { ...customInstrumentsRegistry },
       protectionSettings: { ...protectionSettings },
+      consumedSignalKeys: { ...consumedSignalKeys },
+      completedWaveDir: { ...completedWaveDir },
+      modeSwitchAnchorSignalKey: { ...modeSwitchAnchorSignalKey },
+      autoDealRegistry: { ...autoDealRegistry },
       updatedAtMs: Date.now(),
       updatedAt: new Date().toISOString(),
     };
@@ -13962,14 +13968,16 @@ export async function submitAutonomousLeg1Order(
       const liveItemsAfterSync = getAllLiveBrokerPositionsForEpic(sym.epic).filter(
         p =>
           p.epic === sym.epic &&
+          (p.orderStatus === 'FILLED' || p.orderStatus === 'WORKING') &&
           (p.origin === 'AUTO' ||
             p.origin === 'MANUAL' ||
             isExplicitlyBotOwnedDeal(p.dealId || p.id, sym.epic, 'AUTO') ||
-            isExplicitlyBotOwnedDeal(p.dealId || p.id, sym.epic, 'MANUAL')) &&
-          (p.orderStatus === 'FILLED' || p.orderStatus === 'WORKING')
+            isExplicitlyBotOwnedDeal(p.dealId || p.id, sym.epic, 'MANUAL') ||
+            (p.orderStatus === 'WORKING' && p.direction === direction))
       );
       if (liveItemsAfterSync.length > 0) {
         const dupReason = `Duplicate ${ownerBroker} exposure detected after live sync (${liveItemsAfterSync.length} active position/working order on ${sym.epic}).`;
+        bState.consumedSignalKeys[sym.epic] = signalKey;
         recordRejectedSignalAttempt(sym.epic, signalKey, sym.totalBricks, 'DUPLICATE_ORDER_RESPONSE', dupReason, bucket);
         resetWaveToIdleAfterRejection(sym.epic, sym, bucket);
         return false;
@@ -14488,6 +14496,9 @@ export async function submitAutonomousLeg1Order(
           `[${ws.state}] Wave ${ws.waveId} (${bucket}): Submitted ${direction} 1 LIMIT (${sizing.qty1} Lots @ Frozen $${ws.leg1SetupPrice}, SL: ${targetStop ? `$${targetStop}` : 'None'}, 5-Brick TP: ${ws.leg1TargetTp > 0 ? `$${ws.leg1TargetTp}` : 'None'}) [Order ID: ${res.dealId}].`
         );
         await persistDurableTradingStateForTransition(sym.epic, 'LEG1_SUBMITTED', { enterManualReviewOnFailure: !isUserInitiated });
+        if (bucket === 'AUTO') {
+          void persistSymbolConfigsDurably(sym.epic, 'LEG1_SUBMITTED', { immediate: true }).catch(() => {});
+        }
         return true;
       } else {
         const cat = res.category || 'BROKER_REJECTED';
@@ -15444,10 +15455,38 @@ export async function inspectBrokerPositionClosureReason(
   }
 
   if (!acct) {
-    return { reason: 'UNKNOWN', details: 'No connected Capital.com portfolio to inspect closure reason' };
+    return { reason: 'UNKNOWN', details: 'No connected broker portfolio to inspect closure reason' };
   }
 
   const tickTol = Math.max((symbolsState[epic]?.tick || 0.01) * 3, 1e-4);
+
+  if (acct.brokerType === 'EXNESS') {
+    const sym = symbolsState[epic];
+    const cmp = sym?.cmp || sym?.lastClose || 0;
+    if (cmp > 0) {
+      if (expectedTp && expectedTp > 0 && Math.abs(cmp - expectedTp) <= Math.max(tickTol, (sym?.brickSize || 0) * 0.5)) {
+        return { reason: 'TAKE_PROFIT', details: `Exness position ${dealId} closed near 5-Brick TP $${expectedTp} (CMP $${cmp})`, closedPrice: cmp };
+      }
+      if (expectedSl && expectedSl > 0 && Math.abs(cmp - expectedSl) <= Math.max(tickTol, (sym?.brickSize || 0) * 0.5)) {
+        return { reason: 'STOP_LOSS', details: `Exness position ${dealId} closed near SL $${expectedSl} (CMP $${cmp})`, closedPrice: cmp };
+      }
+    }
+    return { reason: 'UNKNOWN', details: `Exness position ${dealId} absent from live snapshot (CMP $${cmp || 'N/A'})` };
+  }
+
+  if (acct.brokerType === 'DHAN') {
+    const sym = symbolsState[epic];
+    const cmp = sym?.cmp || sym?.lastClose || 0;
+    if (cmp > 0) {
+      if (expectedTp && expectedTp > 0 && Math.abs(cmp - expectedTp) <= Math.max(tickTol, (sym?.brickSize || 0) * 0.5)) {
+        return { reason: 'TAKE_PROFIT', details: `Dhan position ${dealId} closed near 5-Brick TP ₹${expectedTp} (CMP ₹${cmp})`, closedPrice: cmp };
+      }
+      if (expectedSl && expectedSl > 0 && Math.abs(cmp - expectedSl) <= Math.max(tickTol, (sym?.brickSize || 0) * 0.5)) {
+        return { reason: 'STOP_LOSS', details: `Dhan position ${dealId} closed near SL ₹${expectedSl} (CMP ₹${cmp})`, closedPrice: cmp };
+      }
+    }
+    return { reason: 'UNKNOWN', details: `Dhan position ${dealId} absent from live snapshot (CMP ₹${cmp || 'N/A'})` };
+  }
 
   try {
     const actRes = await capitalFetch(acct, '/history/activity', { method: 'GET' });
@@ -15562,7 +15601,67 @@ export async function inspectBrokerWorkingOrderDisappearance(
     };
   }
   if (!acct) {
-    return { status: 'UNVERIFIED_DISAPPEARANCE', details: 'No connected Capital.com portfolio to inspect working order activity' };
+    return { status: 'UNVERIFIED_DISAPPEARANCE', details: 'No connected broker portfolio to inspect working order activity' };
+  }
+  if (acct.brokerType === 'EXNESS') {
+    const exCreds = getExnessCredsForPortfolio(acct);
+    if (!exCreds) {
+      return { status: 'UNVERIFIED_DISAPPEARANCE', details: 'Exness credentials unavailable for working order inspection' };
+    }
+    const snapRes = await getExnessTradingSnapshot(exCreds).catch(() => null);
+    if (!snapRes || !snapRes.ok) {
+      return { status: 'UNVERIFIED_DISAPPEARANCE', details: `Exness snapshot unavailable while inspecting order ${orderDealId}` };
+    }
+    const stillWorking = snapRes.snapshot.orders.some(
+      o => o.orderId === orderDealId || resolveAppEpicFromExnessInstrument(o.instrument) === epic
+    );
+    if (stillWorking) {
+      return {
+        status: 'UNVERIFIED_DISAPPEARANCE',
+        details: `Exness live snapshot still shows active working order on ${epic} (awaiting ID correlation)`,
+      };
+    }
+    const hasOpenPos = snapRes.snapshot.positions.some(
+      p => p.positionId === orderDealId || resolveAppEpicFromExnessInstrument(p.instrument) === epic
+    );
+    if (hasOpenPos) {
+      return {
+        status: 'UNVERIFIED_DISAPPEARANCE',
+        details: `Exness live snapshot shows open position on ${epic}; order ${orderDealId} appears filled`,
+      };
+    }
+    return {
+      status: 'CONFIRMED_CANCELLED_OR_EXPIRED',
+      details: `Exness live snapshot confirmed working order ${orderDealId} is no longer open and no position exists on ${epic}`,
+    };
+  }
+  if (acct.brokerType === 'DHAN') {
+    const dhanCreds = getDhanCredsForPortfolio(acct);
+    if (!dhanCreds) {
+      return { status: 'UNVERIFIED_DISAPPEARANCE', details: 'Dhan credentials unavailable for working order inspection' };
+    }
+    const ordRes = await getDhanOrders(dhanCreds).catch(() => null);
+    if (!ordRes || !ordRes.ok) {
+      return { status: 'UNVERIFIED_DISAPPEARANCE', details: `Dhan order book unavailable while inspecting order ${orderDealId}` };
+    }
+    const match = ordRes.orders.find(o => o.orderId === orderDealId);
+    if (match) {
+      const st = String(match.orderStatus || '').toUpperCase();
+      if (st === 'CANCELLED' || st === 'REJECTED' || st === 'EXPIRED') {
+        return {
+          status: 'CONFIRMED_CANCELLED_OR_EXPIRED',
+          details: `Dhan order book confirmed order ${orderDealId} status=${st}`,
+        };
+      }
+      return {
+        status: 'UNVERIFIED_DISAPPEARANCE',
+        details: `Dhan order ${orderDealId} currently has status=${st}`,
+      };
+    }
+    return {
+      status: 'CONFIRMED_CANCELLED_OR_EXPIRED',
+      details: `Dhan order ${orderDealId} absent from active order book`,
+    };
   }
   try {
     const actRes = await capitalFetch(acct, '/history/activity?detailed=true', { method: 'GET' });
@@ -15912,14 +16011,64 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
   ) {
     const isL2Pending = ws.state === 'BUY2_PENDING' || ws.state === 'SELL2_PENDING';
     const expectedOrdId = isL2Pending ? ws.leg2OrderId : ws.leg1OrderId;
-    for (const p of positions) {
+    const expectedPrice = isL2Pending ? ws.leg2MidpointPrice : ws.leg1SetupPrice;
+    const epicBrokerPositions = getAllLiveBrokerPositionsForEpic(epic);
+    const isMultiBrokerSymbol = getSymbolOwnerBroker(epic) !== 'CAPITAL_COM';
+    const priceMatchTol = Math.max(sym.tick * 5, expectedPrice > 0 ? expectedPrice * 0.0005 : 0.01);
+
+    // 0a. Correlate Exness/Dhan pending working orders whose real broker order_id differs from an initial operation_id UUID
+    if (isMultiBrokerSymbol && expectedOrdId && (ws.state === 'BUY1_PENDING' || ws.state === 'SELL1_PENDING' || isL2Pending)) {
+      const hasExactWorking = epicBrokerPositions.some(
+        p => p.orderStatus === 'WORKING' && (p.dealId === expectedOrdId || p.id === expectedOrdId)
+      );
+      if (!hasExactWorking) {
+        const matchedLiveWorking = epicBrokerPositions.find(
+          p =>
+            p.orderStatus === 'WORKING' &&
+            p.direction === ws.direction &&
+            expectedPrice > 0 &&
+            Math.abs(p.entryPrice - expectedPrice) <= priceMatchTol &&
+            !manualDealRegistry[p.dealId || p.id]
+        );
+        if (matchedLiveWorking) {
+          const realId = matchedLiveWorking.dealId || matchedLiveWorking.id;
+          if (realId && realId !== expectedOrdId) {
+            delete bState.registry[expectedOrdId];
+            if (isL2Pending) {
+              ws.leg2OrderId = realId;
+            } else {
+              ws.leg1OrderId = realId;
+            }
+            registerAutonomousDeal({
+              dealId: realId,
+              epic,
+              waveId: ws.waveId,
+              leg: isL2Pending ? 'LEG2' : 'LEG1',
+              direction: ws.direction || matchedLiveWorking.direction,
+              orderId: realId,
+              bucket,
+            });
+            matchedLiveWorking.origin = waveOrigin;
+            matchedLiveWorking.executionCategory = bucket;
+            matchedLiveWorking.ownershipCategory = bucket === 'MANUAL' ? 'YOUTRA_MANUAL' : 'YOUTRA_AUTO';
+            matchedLiveWorking.waveId = ws.waveId;
+            matchedLiveWorking.leg = isL2Pending ? 'LEG2' : 'LEG1';
+            if (bucket === 'AUTO') {
+              void persistSymbolConfigsDurably(epic, 'BROKER_ORDER_ID_CORRELATED').catch(() => {});
+            }
+          }
+        }
+      }
+    }
+
+    for (const p of epicBrokerPositions) {
       const did = p.dealId || p.id;
       if (!did || p.epic !== epic || p.orderStatus !== 'FILLED' || p.direction !== ws.direction) continue;
       if (
         manualDealRegistry[did] ||
         observedManualDealIds[did] ||
         p.origin === 'UNKNOWN' ||
-        p.origin === 'CHART' ||
+        (!isMultiBrokerSymbol && p.origin === 'CHART') ||
         (bucket === 'AUTO' && (p.origin === 'MANUAL' || manualStrategyDealRegistry[did])) ||
         (bucket === 'MANUAL' && (p.origin === 'AUTO' || autoDealRegistry[did]))
       ) {
@@ -15929,7 +16078,10 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
         p.origin === waveOrigin ||
         (p.waveId && p.waveId === ws.waveId) ||
         (expectedOrdId && did === expectedOrdId) ||
-        bState.registry[did]?.waveId === ws.waveId;
+        bState.registry[did]?.waveId === ws.waveId ||
+        (isMultiBrokerSymbol &&
+          expectedPrice > 0 &&
+          Math.abs(p.entryPrice - expectedPrice) <= Math.max(priceMatchTol, bs * 0.6));
       if (matchesWaveOrder && !isExplicitlyBotOwnedDeal(did, epic, bucket)) {
         const inferredLeg =
           isL2Pending && (p.leg === 'LEG2' || (ws.leg1PositionId && did !== ws.leg1PositionId)) ? 'LEG2' : 'LEG1';
@@ -16198,7 +16350,8 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
       } else {
         delete missingWorkingOrderGraceTicks[graceKey];
         const cancelledOrderId = ws.leg1OrderId;
-        const disEvidence = await inspectBrokerWorkingOrderDisappearance(portfolios[0], epic, cancelledOrderId || '');
+        const ownerAcctForInspect = getPrimaryPortfolioForSymbol(epic) || portfolios[0];
+        const disEvidence = await inspectBrokerWorkingOrderDisappearance(ownerAcctForInspect, epic, cancelledOrderId || '');
         if (disEvidence.status !== 'CONFIRMED_CANCELLED_OR_EXPIRED') {
           ws.leg1Status = 'MANUAL_REVIEW_REQUIRED';
           ws.state = 'MANUAL_REVIEW_REQUIRED';
@@ -16322,7 +16475,8 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
       (!ws.leg1PositionId || activeAutoOpen.some(p => p.dealId === ws.leg1PositionId || p.id === ws.leg1PositionId))
     ) {
       const cancelledLeg2Id = ws.leg2OrderId;
-      const disEvidence2 = await inspectBrokerWorkingOrderDisappearance(portfolios[0], epic, cancelledLeg2Id || '');
+      const ownerAcctForInspect2 = getPrimaryPortfolioForSymbol(epic) || portfolios[0];
+      const disEvidence2 = await inspectBrokerWorkingOrderDisappearance(ownerAcctForInspect2, epic, cancelledLeg2Id || '');
       if (disEvidence2.status !== 'CONFIRMED_CANCELLED_OR_EXPIRED') {
         ws.leg2Status = 'MANUAL_REVIEW_REQUIRED';
         ws.state = 'MANUAL_REVIEW_REQUIRED';
@@ -16365,8 +16519,9 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
         (ws.direction === 'SELL' && lc <= ws.leg1TargetTp));
 
     if (!leg1StillOpen && hasAuthoritativeBrokerPositions) {
+      const ownerAcctForClosure = getPrimaryPortfolioForSymbol(epic) || portfolios[0];
       const closureEvidence = await inspectBrokerPositionClosureReason(
-        portfolios[0],
+        ownerAcctForClosure,
         epic,
         ws.leg1PositionId,
         ws.leg1TargetTp || null,
@@ -16529,8 +16684,9 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
         (ws.direction === 'SELL' && lc <= ws.leg2TargetTp!));
 
     if (!leg2StillOpen && hasAuthoritativeBrokerPositions) {
+      const ownerAcctForLeg2Closure = getPrimaryPortfolioForSymbol(epic) || portfolios[0];
       const leg2Closure = await inspectBrokerPositionClosureReason(
-        portfolios[0],
+        ownerAcctForLeg2Closure,
         epic,
         ws.leg2PositionId,
         ws.leg2TargetTp || null,
@@ -16854,6 +17010,28 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
     );
 
   if (waveIdle) {
+    // Cold-boot / initial broker candle load safety anchor:
+    // If the server restarts or a broker reconnects while an AUTO symbol is ALREADY deep inside an existing
+    // qualified run (e.g. 8 consecutive red bricks), anchor the pre-existing run so it never fires stale
+    // duplicate orders on startup — it waits cleanly for the next fresh reversal signal.
+    if (!activeTestBrokerAdapter && sym.config.autoMode && sym.totalBricks > 0) {
+      const liveSource = String(candleCacheSource[epic] || sym.dataSource || '');
+      if (liveSource && liveSource !== 'NONE' && liveSource !== 'CACHED_SEED' && coldBootAnchoredSourceByEpic[epic] !== liveSource) {
+        coldBootAnchoredSourceByEpic[epic] = liveSource;
+        const hasPreExistingQualifiedRun =
+          (finalTrend === 1 && sym.greenRun >= gBuy) || (finalTrend === -1 && sym.redRun >= rSell);
+        if (hasPreExistingQualifiedRun && currentSignalKey && !isRunAlreadyConsumed(currentSignalKey) && !autoJustActivated) {
+          modeSwitchAnchorSignalKey[epic] = currentSignalKey;
+          addLog(
+            'INFO',
+            'Cold-Boot-Anchor',
+            epic,
+            `[COLD_BOOT_ANCHOR] Anchored pre-existing run ${currentSignalKey} (${sym.greenRun}G/${sym.redRun}R, source=${liveSource}) on startup/reconnect; waiting for next fresh signal.`
+          );
+        }
+      }
+    }
+
     sym.isFrozenSignal = false;
     sym.activeSide = null;
     sym.activeLots = 0;
@@ -32452,7 +32630,29 @@ export async function startServer() {
       if (operatorPrefs.protectionSettings && typeof operatorPrefs.protectionSettings === 'object') {
         protectionSettings = sanitizeProtectionSettings(operatorPrefs.protectionSettings, protectionSettings);
       }
-      console.log('[STARTUP][DirectStandalone] Restored saved per-symbol modes & protection settings from Firestore operator prefs.');
+      if (operatorPrefs.consumedSignalKeys && typeof operatorPrefs.consumedSignalKeys === 'object') {
+        for (const [ep, key] of Object.entries(operatorPrefs.consumedSignalKeys)) {
+          if (typeof key === 'string' && key) consumedSignalKeys[ep] = key;
+        }
+      }
+      if (operatorPrefs.completedWaveDir && typeof operatorPrefs.completedWaveDir === 'object') {
+        for (const [ep, dir] of Object.entries(operatorPrefs.completedWaveDir)) {
+          if (dir === 1 || dir === -1 || dir === null) completedWaveDir[ep] = dir;
+        }
+      }
+      if (operatorPrefs.modeSwitchAnchorSignalKey && typeof operatorPrefs.modeSwitchAnchorSignalKey === 'object') {
+        for (const [ep, key] of Object.entries(operatorPrefs.modeSwitchAnchorSignalKey)) {
+          if (typeof key === 'string' && key) modeSwitchAnchorSignalKey[ep] = key;
+        }
+      }
+      if (operatorPrefs.autoDealRegistry && typeof operatorPrefs.autoDealRegistry === 'object') {
+        for (const [did, meta] of Object.entries(operatorPrefs.autoDealRegistry)) {
+          if (did && meta && typeof meta === 'object') {
+            autoDealRegistry[did] = meta as any;
+          }
+        }
+      }
+      console.log('[STARTUP][DirectStandalone] Restored saved per-symbol modes, signal anchors & protection settings from Firestore operator prefs.');
     } else {
       // First boot before operator_prefs exists: only restore lot sizes if present in legacy state, NEVER flip autoMode to true!
       const bootstrap = await securityStore.tryOneShotBootstrapFromFirestoreVault().catch(() => null);

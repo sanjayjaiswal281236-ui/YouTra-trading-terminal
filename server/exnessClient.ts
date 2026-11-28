@@ -497,6 +497,137 @@ export async function getExnessAccountDetails(
   };
 }
 
+export function parseExnessSide(
+  raw: Record<string, any>,
+  entryPrice: number,
+  stopLoss: number | null,
+  takeProfit: number | null
+): 'buy' | 'sell' {
+  const explicitCandidates = [
+    raw.side,
+    raw.order_side,
+    raw.position_side,
+    raw.direction,
+    raw.action,
+    raw.order_type,
+    raw.type,
+    raw.cmd,
+  ];
+  let parsedExplicit: 'buy' | 'sell' | null = null;
+  for (const cand of explicitCandidates) {
+    if (cand == null) continue;
+    if (typeof cand === 'number') {
+      // MetaTrader-style numeric order/position types: 0=BUY, 1=SELL, 2=BUY_LIMIT, 3=SELL_LIMIT, 4=BUY_STOP, 5=SELL_STOP
+      if (cand === 1 || cand === 3 || cand === 5) {
+        parsedExplicit = 'sell';
+        break;
+      }
+      if (cand === 0 || cand === 2 || cand === 4) {
+        parsedExplicit = 'buy';
+        break;
+      }
+      continue;
+    }
+    const s = String(cand).trim().toLowerCase();
+    if (!s) continue;
+    if (
+      s === 'sell' ||
+      s === 'short' ||
+      s.startsWith('sell_') ||
+      s.startsWith('sell ') ||
+      s.endsWith('_sell') ||
+      s.includes('sell') ||
+      s.includes('short')
+    ) {
+      parsedExplicit = 'sell';
+      break;
+    }
+    if (
+      s === 'buy' ||
+      s === 'long' ||
+      s.startsWith('buy_') ||
+      s.startsWith('buy ') ||
+      s.endsWith('_buy') ||
+      s.includes('buy') ||
+      s.includes('long')
+    ) {
+      parsedExplicit = 'buy';
+      break;
+    }
+  }
+
+  // Geometric TP/SL invariant check:
+  // On any broker, a BUY order ALWAYS has TP > entry and SL < entry; a SELL order ALWAYS has TP < entry and SL > entry.
+  let geomSide: 'buy' | 'sell' | null = null;
+  if (entryPrice > 0) {
+    const tpSaysSell = takeProfit != null && takeProfit > 0 && takeProfit < entryPrice;
+    const tpSaysBuy = takeProfit != null && takeProfit > 0 && takeProfit > entryPrice;
+    const slSaysSell = stopLoss != null && stopLoss > 0 && stopLoss > entryPrice;
+    const slSaysBuy = stopLoss != null && stopLoss > 0 && stopLoss < entryPrice;
+    if ((tpSaysSell && !slSaysBuy) || (slSaysSell && !tpSaysBuy)) {
+      geomSide = 'sell';
+    } else if ((tpSaysBuy && !slSaysSell) || (slSaysBuy && !tpSaysSell)) {
+      geomSide = 'buy';
+    }
+  }
+
+  if (parsedExplicit) {
+    // If both TP and SL are present and BOTH unanimously contradict the parsed string, trust broker TP/SL geometry
+    if (
+      geomSide &&
+      geomSide !== parsedExplicit &&
+      entryPrice > 0 &&
+      takeProfit != null &&
+      takeProfit > 0 &&
+      stopLoss != null &&
+      stopLoss > 0
+    ) {
+      return geomSide;
+    }
+    return parsedExplicit;
+  }
+
+  if (geomSide) return geomSide;
+  return 'buy';
+}
+
+function parseExnessTimestampIso(raw: Record<string, any>): string {
+  const candidates = [
+    raw.created_at,
+    raw.create_time,
+    raw.created_time,
+    raw.open_time,
+    raw.time_setup,
+    raw.setup_time,
+    raw.time_created,
+    raw.created,
+    raw.timestamp,
+    raw.time,
+  ];
+  for (const val of candidates) {
+    if (val == null || val === '') continue;
+    if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
+      const ms = val < 1e12 ? val * 1000 : val;
+      const d = new Date(ms);
+      if (!Number.isNaN(d.getTime())) return d.toISOString();
+    } else if (typeof val === 'string') {
+      const trimmed = val.trim();
+      if (!trimmed) continue;
+      if (/^\d+(\.\d+)?$/.test(trimmed)) {
+        const n = Number(trimmed);
+        if (Number.isFinite(n) && n > 0) {
+          const ms = n < 1e12 ? n * 1000 : n;
+          const d = new Date(ms);
+          if (!Number.isNaN(d.getTime())) return d.toISOString();
+        }
+      }
+      const parsed = Date.parse(trimmed);
+      if (Number.isFinite(parsed)) return new Date(parsed).toISOString();
+    }
+  }
+  return new Date().toISOString();
+}
+
 export async function getExnessTradingSnapshot(
   creds: ExnessCredentials
 ): Promise<
@@ -538,36 +669,43 @@ export async function getExnessTradingSnapshot(
       p.pl ??
       null;
     const openPrice = num(p.open_price ?? p.price_open ?? p.price, 0);
+    const stopLoss = p.stop_loss_price != null ? num(p.stop_loss_price, 0) || null : null;
+    const takeProfit = p.take_profit_price != null ? num(p.take_profit_price, 0) || null : null;
     return {
-      positionId: String(p.position_id ?? p.id ?? ''),
+      positionId: String(p.position_id ?? p.id ?? p.ticket ?? ''),
       instrument: String(p.instrument || p.symbol || ''),
-      side: String(p.side || 'buy').toLowerCase() === 'sell' ? 'sell' : 'buy',
+      side: parseExnessSide(p, openPrice, stopLoss, takeProfit),
       volume: num(p.volume, 0),
       openPrice,
       currentPrice: rawCurrentPrice != null ? num(rawCurrentPrice, openPrice) : openPrice,
       profit: rawProfit != null ? num(rawProfit, 0) : 0,
       swap: num(p.swap, 0),
       commission: num(p.commission, 0),
-      stopLoss: p.stop_loss_price != null ? num(p.stop_loss_price, 0) || null : null,
-      takeProfit: p.take_profit_price != null ? num(p.take_profit_price, 0) || null : null,
-      openTime: String(p.open_time || p.created_at || new Date().toISOString()),
+      stopLoss,
+      takeProfit,
+      openTime: parseExnessTimestampIso(p),
       hasBrokerProfit: rawProfit != null && Number.isFinite(Number(rawProfit)),
       hasBrokerCurrentPrice: rawCurrentPrice != null && Number(rawCurrentPrice) > 0,
     };
   });
 
-  const orders: ExnessPendingOrderItem[] = rawOrders.map((o: any) => ({
-    orderId: String(o.order_id ?? o.id ?? ''),
-    instrument: String(o.instrument || o.symbol || ''),
-    type: String(o.type || 'limit').toLowerCase(),
-    side: String(o.side || 'buy').toLowerCase() === 'sell' ? 'sell' : 'buy',
-    volume: num(o.volume, 0),
-    price: num(o.price, 0),
-    stopLoss: o.stop_loss_price != null ? num(o.stop_loss_price, 0) || null : null,
-    takeProfit: o.take_profit_price != null ? num(o.take_profit_price, 0) || null : null,
-    positionId: o.position_id != null ? String(o.position_id) : null,
-    createdAt: String(o.created_at || o.open_time || new Date().toISOString()),
-  }));
+  const orders: ExnessPendingOrderItem[] = rawOrders.map((o: any) => {
+    const price = num(o.price ?? o.order_price ?? o.open_price, 0);
+    const stopLoss = o.stop_loss_price != null ? num(o.stop_loss_price, 0) || null : null;
+    const takeProfit = o.take_profit_price != null ? num(o.take_profit_price, 0) || null : null;
+    return {
+      orderId: String(o.order_id ?? o.id ?? o.ticket ?? ''),
+      instrument: String(o.instrument || o.symbol || ''),
+      type: String(o.type || o.order_type || 'limit').toLowerCase(),
+      side: parseExnessSide(o, price, stopLoss, takeProfit),
+      volume: num(o.volume, 0),
+      price,
+      stopLoss,
+      takeProfit,
+      positionId: o.position_id != null ? String(o.position_id) : null,
+      createdAt: parseExnessTimestampIso(o),
+    };
+  });
 
   const balance = num(acct.balance, 0);
   const unrealizedFromPos = positions.reduce((s, p) => s + p.profit + p.swap + p.commission, 0);
@@ -756,15 +894,31 @@ async function pollExnessOperationStatus(
       pathWithQuery: `/v1/trading/accounts/${accountId}/operations/${encodeURIComponent(operationId)}`,
     });
     if (res.ok && res.data) {
-      const st = String(res.data.status || '').toLowerCase();
+      const d = res.data;
+      const st = String(d.status || '').toLowerCase();
       if (st === 'confirmed' || st === 'success' || st === 'completed' || st === 'rejected' || st === 'failed') {
+        const resolvedPosId =
+          d.position_id ??
+          d.position?.position_id ??
+          d.position?.id ??
+          d.result?.position_id ??
+          d.result?.position?.position_id ??
+          d.data?.position_id;
+        const resolvedOrdId =
+          d.order_id ??
+          d.order?.order_id ??
+          d.order?.id ??
+          d.result?.order_id ??
+          d.result?.order?.order_id ??
+          d.data?.order_id ??
+          d.ticket;
         return {
           status: st,
-          positionId: res.data.position_id ? String(res.data.position_id) : res.data.position?.position_id ? String(res.data.position.position_id) : undefined,
-          orderId: res.data.order_id ? String(res.data.order_id) : res.data.order?.order_id ? String(res.data.order.order_id) : undefined,
-          errorCode: res.data.error_code ? String(res.data.error_code) : undefined,
-          errorMessage: res.data.error_message ? String(res.data.error_message) : undefined,
-          raw: res.data,
+          positionId: resolvedPosId != null && String(resolvedPosId).trim() ? String(resolvedPosId) : undefined,
+          orderId: resolvedOrdId != null && String(resolvedOrdId).trim() ? String(resolvedOrdId) : undefined,
+          errorCode: d.error_code ? String(d.error_code) : undefined,
+          errorMessage: d.error_message ? String(d.error_message) : undefined,
+          raw: d,
         };
       }
     }
@@ -789,6 +943,11 @@ export async function openExnessPosition(
   const cond: ExnessInstrumentCondition = condRes.ok
     ? condRes.condition
     : { instrument: params.instrument, volumeMin: 0.01, volumeMax: 100, volumeStep: 0.01, pointDigits: 2, contractSize: 100, tradeMode: 'enabled', raw: {} };
+
+  const preSnap = await getExnessTradingSnapshot(creds).catch(() => null);
+  const prePosIds = new Set<string>(
+    preSnap && preSnap.ok ? preSnap.snapshot.positions.map(p => p.positionId) : []
+  );
 
   const body: Record<string, any> = {
     instrument: params.instrument,
@@ -822,12 +981,12 @@ export async function openExnessPosition(
   }
 
   const operationId = res.data?.operation_id ? String(res.data.operation_id) : undefined;
-  let finalPosId: string | undefined;
+  let finalPosId: string | undefined = res.data?.position_id ? String(res.data.position_id) : undefined;
   let finalStatus = String(res.data?.status || 'accepted');
   if (operationId) {
     const polled = await pollExnessOperationStatus(creds, operationId);
     finalStatus = polled.status;
-    finalPosId = polled.positionId;
+    if (polled.positionId) finalPosId = polled.positionId;
     if (polled.status === 'rejected' || polled.status === 'failed') {
       return {
         ok: false,
@@ -839,6 +998,25 @@ export async function openExnessPosition(
         error: polled.errorMessage || polled.errorCode || 'Exness order rejected.',
         raw: polled.raw,
       };
+    }
+  }
+
+  if (!finalPosId) {
+    await new Promise(resolve => setTimeout(resolve, 250));
+    const postSnap = await getExnessTradingSnapshot(creds).catch(() => null);
+    if (postSnap && postSnap.ok) {
+      const targetInst = params.instrument.toUpperCase();
+      const targetVol = Number(body.volume);
+      const newMatch = postSnap.snapshot.positions.find(
+        p =>
+          !prePosIds.has(p.positionId) &&
+          p.instrument.toUpperCase() === targetInst &&
+          p.side === params.side &&
+          Math.abs(p.volume - targetVol) <= Math.max(cond.volumeStep * 0.5, 1e-6)
+      );
+      if (newMatch?.positionId) {
+        finalPosId = newMatch.positionId;
+      }
     }
   }
 
@@ -872,6 +1050,11 @@ export async function placeExnessPendingOrder(
   const cond: ExnessInstrumentCondition = condRes.ok
     ? condRes.condition
     : { instrument: params.instrument, volumeMin: 0.01, volumeMax: 100, volumeStep: 0.01, pointDigits: 2, contractSize: 100, tradeMode: 'enabled', raw: {} };
+
+  const preSnap = await getExnessTradingSnapshot(creds).catch(() => null);
+  const preOrderIds = new Set<string>(
+    preSnap && preSnap.ok ? preSnap.snapshot.orders.map(o => o.orderId) : []
+  );
 
   const body: Record<string, any> = {
     type: params.type,
@@ -910,12 +1093,12 @@ export async function placeExnessPendingOrder(
   }
 
   const operationId = res.data?.operation_id ? String(res.data.operation_id) : undefined;
-  let finalOrderId: string | undefined;
+  let finalOrderId: string | undefined = res.data?.order_id ? String(res.data.order_id) : undefined;
   let finalStatus = String(res.data?.status || 'accepted');
   if (operationId) {
     const polled = await pollExnessOperationStatus(creds, operationId);
     finalStatus = polled.status;
-    finalOrderId = polled.orderId;
+    if (polled.orderId) finalOrderId = polled.orderId;
     if (polled.status === 'rejected' || polled.status === 'failed') {
       return {
         ok: false,
@@ -927,6 +1110,29 @@ export async function placeExnessPendingOrder(
         error: polled.errorMessage || polled.errorCode || 'Exness pending order rejected.',
         raw: polled.raw,
       };
+    }
+  }
+
+  // Always resolve the authoritative Exness broker order_id from live snapshot if operation status did not return it
+  if (!finalOrderId) {
+    await new Promise(resolve => setTimeout(resolve, 250));
+    const postSnap = await getExnessTradingSnapshot(creds).catch(() => null);
+    if (postSnap && postSnap.ok) {
+      const targetInst = params.instrument.toUpperCase();
+      const targetPrice = Number(body.price);
+      const targetVol = Number(body.volume);
+      const priceTol = Math.max(10 ** -cond.pointDigits * 5, Math.abs(targetPrice) * 0.0005);
+      const newMatch = postSnap.snapshot.orders.find(
+        o =>
+          !preOrderIds.has(o.orderId) &&
+          o.instrument.toUpperCase() === targetInst &&
+          o.side === params.side &&
+          Math.abs(o.price - targetPrice) <= priceTol &&
+          Math.abs(o.volume - targetVol) <= Math.max(cond.volumeStep * 0.5, 1e-6)
+      );
+      if (newMatch?.orderId) {
+        finalOrderId = newMatch.orderId;
+      }
     }
   }
 

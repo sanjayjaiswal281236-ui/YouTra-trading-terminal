@@ -25,6 +25,10 @@ export interface PersistedOperatorPrefsDoc {
   modeVersions: Record<string, number>;
   protectionSettings?: Record<string, any> | null;
   customInstruments?: Record<string, any>;
+  consumedSignalKeys?: Record<string, string | null>;
+  completedWaveDir?: Record<string, number | null>;
+  modeSwitchAnchorSignalKey?: Record<string, string | null>;
+  autoDealRegistry?: Record<string, any>;
   updatedAtMs: number;
   updatedAt: string;
   updatedByRevision?: string;
@@ -376,6 +380,10 @@ async function flushOperatorPrefsPayload(db: Firestore, toWrite: PersistedOperat
           modeVersions: toWrite.modeVersions || {},
           protectionSettings: toWrite.protectionSettings || null,
           customInstruments: toWrite.customInstruments || {},
+          ...(toWrite.consumedSignalKeys ? { consumedSignalKeys: toWrite.consumedSignalKeys } : {}),
+          ...(toWrite.completedWaveDir ? { completedWaveDir: toWrite.completedWaveDir } : {}),
+          ...(toWrite.modeSwitchAnchorSignalKey ? { modeSwitchAnchorSignalKey: toWrite.modeSwitchAnchorSignalKey } : {}),
+          ...(toWrite.autoDealRegistry ? { autoDealRegistry: toWrite.autoDealRegistry } : {}),
           updatedAtMs: toWrite.updatedAtMs || Date.now(),
           updatedAt: new Date().toISOString(),
           updatedByRevision: process.env.K_REVISION || 'node-server',
