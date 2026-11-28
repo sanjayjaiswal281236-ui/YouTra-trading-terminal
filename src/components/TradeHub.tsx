@@ -7,6 +7,7 @@ import {
   TrendingUp,
   TrendingDown,
   X,
+  Copy,
 } from 'lucide-react';
 import {
   SymbolMarket,
@@ -75,7 +76,7 @@ function estimatePositionPnlUsd(
   return Number.isFinite(pnl) ? Number(pnl.toFixed(2)) : 0;
 }
 
-type TradeSubTab = 'watchlists' | 'positions' | 'orders' | 'history';
+type TradeSubTab = 'watchlists' | 'positions' | 'orders' | 'history' | 'audit';
 type CategoryFilter = 'ALL' | 'AUTO' | 'MANUAL' | 'CHART';
 
 function isAutoActiveForScope(
@@ -227,6 +228,8 @@ export const TradeHub: React.FC<TradeHubProps> = ({
   const [stModalEpic, setStModalEpic] = useState<string | null>(null);
   const [stLenDraft, setStLenDraft] = useState<string>('1');
   const [stFactorDraft, setStFactorDraft] = useState<string>('2.1');
+  const [copiedCronUrl, setCopiedCronUrl] = useState(false);
+  const [auditScopeFilter, setAuditScopeFilter] = useState<'ALL' | 'AUTO' | 'MANUAL'>('ALL');
 
   const activeProtection = protectionSettings || FALLBACK_PROTECTION_SETTINGS;
   const hardSlBricks = activeProtection.hardSlBricks || 3.5;
@@ -470,13 +473,14 @@ export const TradeHub: React.FC<TradeHubProps> = ({
     <div className="w-full min-h-full flex flex-col">
       {/* Horizontal Sub-Tab Bar matching screenshots */}
       <div className="sticky top-0 z-20 bg-white/95 dark:bg-[#090c12]/95 backdrop-blur-md border-b border-slate-200 dark:border-[#1f2937]">
-        <div className="max-w-5xl w-full mx-auto px-3.5 sm:px-5 grid grid-cols-4 text-[13px] font-medium">
+        <div className="max-w-5xl w-full mx-auto px-3.5 sm:px-5 grid grid-cols-5 text-[13px] font-medium">
           {(
             [
               { id: 'watchlists', label: 'Watchlists' },
               { id: 'positions', label: `Positions (${filledPositions.total})` },
               { id: 'orders', label: `Orders (${workingOrders.total})` },
               { id: 'history', label: 'History' },
+              { id: 'audit', label: 'Audit' },
             ] as Array<{ id: TradeSubTab; label: string }>
           ).map(t => {
             const active = subTab === t.id;
@@ -1693,6 +1697,309 @@ export const TradeHub: React.FC<TradeHubProps> = ({
             </div>
           </div>
         )}
+
+        {/* ==================== READ-ONLY AUDIT TAB ==================== */}
+        {subTab === 'audit' && (() => {
+          const cronSweepUrl =
+            typeof window !== 'undefined' ? `${window.location.origin}/api/cron/sweep` : '/api/cron/sweep';
+
+          const allAuditSymbols = Object.values(symbols)
+            .filter(s => {
+              const symBroker = getSymbolBroker(s);
+              const isAuto = isAutoActiveForScope(s.config, symBroker);
+              if (auditScopeFilter === 'AUTO' && !isAuto) return false;
+              if (auditScopeFilter === 'MANUAL' && isAuto) return false;
+              if (!query) return true;
+              const names = displayShortName(s);
+              const clean = getCleanTicker(s).toLowerCase();
+              return (
+                s.epic.toLowerCase().includes(query) ||
+                clean.includes(query) ||
+                s.name.toLowerCase().includes(query) ||
+                names.primary.toLowerCase().includes(query) ||
+                names.secondary.toLowerCase().includes(query)
+              );
+            })
+            .sort((a, b) => {
+              const autoA = isAutoActiveForScope(a.config, getSymbolBroker(a)) ? 0 : 1;
+              const autoB = isAutoActiveForScope(b.config, getSymbolBroker(b)) ? 0 : 1;
+              if (autoA !== autoB) return autoA - autoB;
+              return a.epic.localeCompare(b.epic);
+            });
+
+          const handleCopyCronUrl = async () => {
+            try {
+              if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+                await navigator.clipboard.writeText(cronSweepUrl);
+                setCopiedCronUrl(true);
+                setTimeout(() => setCopiedCronUrl(false), 2000);
+              }
+            } catch {
+              // ignore clipboard permission issues
+            }
+          };
+
+          return (
+            <div className="space-y-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-[15px] font-bold text-slate-900 dark:text-white">
+                    Strategy &amp; Timestamp Audit ({allAuditSymbols.length})
+                  </h2>
+                  <p className="text-[11.5px] text-slate-500 dark:text-slate-400">
+                    Read-only inspection of Renko brick closes, backend 15m closes, Supertrend gates, AUTO mode switches, and broker orders (Asia/Dubai GST).
+                  </p>
+                </div>
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  {(['ALL', 'AUTO', 'MANUAL'] as const).map(modeOpt => (
+                    <button
+                      key={modeOpt}
+                      type="button"
+                      onClick={() => setAuditScopeFilter(modeOpt)}
+                      className={`h-8 px-3 rounded-lg text-[11.5px] font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                        auditScopeFilter === modeOpt
+                          ? 'bg-slate-950 dark:bg-emerald-600 text-white'
+                          : 'bg-slate-100 dark:bg-[#131924] text-slate-600 dark:text-slate-300 hover:bg-slate-200/80 dark:hover:bg-[#1b2433]'
+                      }`}
+                    >
+                      {modeOpt}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={triggerRefresh}
+                    className="h-8 px-3 rounded-lg bg-slate-100 dark:bg-[#131924] text-slate-600 dark:text-slate-300 text-[11.5px] font-semibold whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+                    <span>Refresh</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* 24x7 External Cron Sweep Endpoint */}
+              <div className="rounded-2xl bg-white dark:bg-[#0e131b] border border-slate-200/90 dark:border-[#1f2937] p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="min-w-0 space-y-1">
+                  <div className="text-[12px] font-bold text-slate-900 dark:text-white">
+                    24x7 External Cron Sweep URL (GET / POST)
+                  </div>
+                  <div className="font-mono text-[11.5px] text-slate-700 dark:text-slate-200 tabular-nums break-all select-all">
+                    {cronSweepUrl}
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Point Cloud Scheduler or cron-job.org here every 5–15 minutes to keep candle boundary syncs and AUTO sweeps awake 24x7.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleCopyCronUrl}
+                  className="h-9 px-3.5 rounded-xl bg-slate-950 hover:bg-slate-800 dark:bg-[#162032] dark:hover:bg-[#1d2a40] text-white text-[12px] font-semibold whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 cursor-pointer self-start sm:self-center"
+                >
+                  {copiedCronUrl ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                  <span>{copiedCronUrl ? 'Copied' : 'Copy URL'}</span>
+                </button>
+              </div>
+
+              {/* Read-Only Per-Instrument Audit Table */}
+              <div className="rounded-2xl bg-white dark:bg-[#0e131b] border border-slate-200/90 dark:border-[#1f2937] overflow-hidden">
+                {allAuditSymbols.length > 0 ? (
+                  <div className="overflow-x-auto">
+                    <table className="min-w-full text-left border-collapse">
+                      <thead>
+                        <tr className="border-b border-slate-200 dark:border-[#1f2937] bg-slate-50/70 dark:bg-[#121824] text-[10.5px] uppercase tracking-wider font-semibold text-slate-500 dark:text-slate-400">
+                          <th className="py-2.5 px-3.5 whitespace-nowrap">Instrument &amp; Mode</th>
+                          <th className="py-2.5 px-3.5 whitespace-nowrap">UX Brick &amp; Signal</th>
+                          <th className="py-2.5 px-3.5 whitespace-nowrap">Backend 15m Close</th>
+                          <th className="py-2.5 px-3.5 whitespace-nowrap">Supertrend Gate</th>
+                          <th className="py-2.5 px-3.5 whitespace-nowrap">Broker Position / Order</th>
+                          <th className="py-2.5 px-3.5 whitespace-nowrap">Status / Blocking</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-[#1c2432] text-[12px]">
+                        {allAuditSymbols.map(sym => {
+                          const symBroker = getSymbolBroker(sym);
+                          const names = displayShortName(sym);
+                          const diag = sym.diagnostics;
+                          const isAuto = isAutoActiveForScope(sym.config, symBroker);
+                          const autoSwitchedAt = diag?.autoSwitchedAt || sym.config?.autoSwitchedAt || null;
+                          const modeChangedBy = diag?.modeChangedBy || sym.config?.modeChangedBy || null;
+
+                          const buyThresh = sym.config?.greenBuy ?? 2;
+                          const sellThresh = sym.config?.redSell ?? 2;
+                          const signalLabel =
+                            sym.greenRun >= buyThresh ? 'BUY' : sym.redRun >= sellThresh ? 'SELL' : 'WAIT';
+                          const runLabel = sym.trend === 1 ? `${sym.greenRun}G` : `${sym.redRun}R`;
+
+                          const uxBrickClose = diag?.lastConfirmedBrickTime || sym.lastConfirmedBrickTime || '—';
+                          const firstQualTime = diag?.firstQualifiedSignalTime || null;
+
+                          const decidingClose = diag?.decidingBrickCloseTime || '—';
+                          const latest15mClose =
+                            diag?.latestConfirmedCandleCloseTime || sym.lastConfirmedCandleCloseTime || null;
+                          const hasSidewaysTail = Boolean(latest15mClose && latest15mClose !== decidingClose);
+
+                          const stEnabled = Boolean(sym.config?.useSupertrend);
+                          const stVal =
+                            diag?.supertrendValue != null && Number.isFinite(diag.supertrendValue)
+                              ? fmtPrice(diag.supertrendValue, sym.tick)
+                              : '—';
+                          const stGateLabel = diag?.supertrendGatePassed ? 'PASS' : 'BLOCK';
+                          const stEvalTime = diag?.supertrendEvalCloseTime || '—';
+
+                          const matchingInternal = positions.filter(
+                            p => p.epic === sym.epic && resolvePortfolioBroker(p.brokerType) === symBroker
+                          );
+                          const matchingExternal = manualExternalPositions.filter(
+                            e =>
+                              resolvePortfolioBroker(e.brokerType) === symBroker &&
+                              (e.brokerEpic === sym.epic || (sym.brokerEpic && e.brokerEpic === sym.brokerEpic))
+                          );
+                          const openInternal = matchingInternal.filter(
+                            p =>
+                              p.orderStatus === 'FILLED' ||
+                              p.lotType === 'EDGE_STOP' ||
+                              p.lotType === 'MANUAL_POSITION'
+                          );
+                          const workInternal = matchingInternal.filter(
+                            p =>
+                              p.orderStatus === 'WORKING' ||
+                              p.lotType === 'PULLBACK_50' ||
+                              p.lotType === 'MANUAL_LIMIT'
+                          );
+                          const openExternal = matchingExternal.filter(e => e.orderStatus === 'FILLED');
+                          const workExternal = matchingExternal.filter(e => e.orderStatus === 'WORKING');
+
+                          const totalOpen = openInternal.length + openExternal.length;
+                          const totalWorking = workInternal.length + workExternal.length;
+                          const primaryLive =
+                            openInternal[0] || workInternal[0] || openExternal[0] || workExternal[0] || null;
+                          const sentAtRaw = diag?.lastOrderSentAt || primaryLive?.openTime || null;
+                          const triggerBrick = diag?.lastOrderTriggerBrickTime || null;
+                          const blockingText = diag?.blockingCondition || sym.statusBanner || '—';
+
+                          return (
+                            <tr
+                              key={sym.epic}
+                              className="align-top hover:bg-slate-50/70 dark:hover:bg-[#121824] transition-colors"
+                            >
+                              <td className="py-3 px-3.5 space-y-0.5 min-w-[165px]">
+                                <div className="font-bold text-slate-950 dark:text-white">
+                                  {names.primary}
+                                </div>
+                                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                                  {getBrokerDisplayLabel(symBroker)} ·{' '}
+                                  <span
+                                    className={`font-bold ${
+                                      isAuto
+                                        ? 'text-emerald-600 dark:text-emerald-400'
+                                        : 'text-slate-700 dark:text-slate-300'
+                                    }`}
+                                  >
+                                    {isAuto ? 'AUTO' : 'MANUAL'}
+                                  </span>
+                                </div>
+                                {autoSwitchedAt && (
+                                  <div className="text-[10.5px] text-slate-500 dark:text-slate-400 tabular-nums">
+                                    Switched: {formatDubaiDateTime(autoSwitchedAt)}
+                                    {modeChangedBy ? ` · ${modeChangedBy}` : ''}
+                                  </div>
+                                )}
+                              </td>
+
+                              <td className="py-3 px-3.5 space-y-0.5 tabular-nums min-w-[175px]">
+                                <div className="font-semibold text-slate-900 dark:text-slate-100">
+                                  {runLabel} · {sym.totalBricks} bricks ·{' '}
+                                  <span
+                                    className={
+                                      signalLabel === 'BUY'
+                                        ? 'text-emerald-600 dark:text-emerald-400 font-bold'
+                                        : signalLabel === 'SELL'
+                                        ? 'text-rose-600 dark:text-rose-400 font-bold'
+                                        : 'text-slate-500 dark:text-slate-400 font-semibold'
+                                    }
+                                  >
+                                    {signalLabel}
+                                  </span>
+                                </div>
+                                <div className="text-[11px] text-slate-600 dark:text-slate-300">
+                                  Close: {uxBrickClose}
+                                </div>
+                                {firstQualTime && (
+                                  <div className="text-[10.5px] text-slate-500 dark:text-slate-400">
+                                    1st Qual: {firstQualTime}
+                                  </div>
+                                )}
+                              </td>
+
+                              <td className="py-3 px-3.5 space-y-0.5 tabular-nums min-w-[165px]">
+                                <div className="font-medium text-slate-900 dark:text-slate-100">
+                                  Deciding: {decidingClose}
+                                </div>
+                                {hasSidewaysTail && (
+                                  <div className="text-[10.5px] text-slate-500 dark:text-slate-400">
+                                    Latest 15m: {latest15mClose} (sideways)
+                                  </div>
+                                )}
+                              </td>
+
+                              <td className="py-3 px-3.5 space-y-0.5 tabular-nums min-w-[140px]">
+                                {stEnabled ? (
+                                  <>
+                                    <div className="font-medium text-slate-900 dark:text-slate-100">
+                                      {stVal} ·{' '}
+                                      <span
+                                        className={
+                                          diag?.supertrendGatePassed
+                                            ? 'text-emerald-600 dark:text-emerald-400 font-bold'
+                                            : 'text-amber-600 dark:text-amber-400 font-bold'
+                                        }
+                                      >
+                                        {stGateLabel}
+                                      </span>
+                                    </div>
+                                    <div className="text-[10.5px] text-slate-500 dark:text-slate-400">
+                                      Eval: {stEvalTime}
+                                    </div>
+                                  </>
+                                ) : (
+                                  <div className="text-slate-500 dark:text-slate-400">OFF</div>
+                                )}
+                              </td>
+
+                              <td className="py-3 px-3.5 space-y-0.5 tabular-nums min-w-[180px]">
+                                <div className="font-medium text-slate-900 dark:text-slate-100">
+                                  {totalOpen > 0 || totalWorking > 0
+                                    ? `Open ${totalOpen} · Working ${totalWorking}`
+                                    : 'None live'}
+                                  {primaryLive ? ` · ${primaryLive.direction} @ ${fmtPrice(primaryLive.entryPrice, sym.tick)}` : ''}
+                                </div>
+                                <div className="text-[10.5px] text-slate-500 dark:text-slate-400">
+                                  Sent: {sentAtRaw ? formatDubaiDateTime(sentAtRaw) : '—'}
+                                </div>
+                                {triggerBrick && (
+                                  <div className="text-[10.5px] text-slate-500 dark:text-slate-400">
+                                    Trigger: {triggerBrick}
+                                  </div>
+                                )}
+                              </td>
+
+                              <td className="py-3 px-3.5 text-[11px] text-slate-600 dark:text-slate-300 max-w-[240px] break-words leading-snug">
+                                {blockingText}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <div className="p-10 text-center text-xs text-slate-500 dark:text-slate-400">
+                    No instruments match the selected audit filter.
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        })()}
       </div>
 
       {/* Supertrend Settings Modal */}

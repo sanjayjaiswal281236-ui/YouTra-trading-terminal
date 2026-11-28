@@ -186,10 +186,16 @@ export function getRuntimeInfo(): NativeRuntimeInfo {
   };
 }
 
+export interface ApiUnauthorizedInfo {
+  status: number;
+  path: string;
+  code?: string;
+}
+
 let fetchInterceptorInstalled = false;
 let savedOriginalFetch: typeof fetch | null = null;
 let inMemoryUserAuthToken: string | null = null;
-const unauthorizedListeners = new Set<() => void>();
+const unauthorizedListeners = new Set<(info: ApiUnauthorizedInfo) => void>();
 
 export function getUserAuthToken(): string | null {
   return inMemoryUserAuthToken;
@@ -211,18 +217,25 @@ export function setDeviceSessionToken(token: string | null): void {
   }
 }
 
-export function onApiUnauthorized(listener: () => void): () => void {
+export function onApiUnauthorized(listener: (info: ApiUnauthorizedInfo) => void): () => void {
   unauthorizedListeners.add(listener);
   return () => {
     unauthorizedListeners.delete(listener);
   };
 }
 
-function notifyUnauthorized(): void {
-  setDeviceSessionToken(null);
+function notifyUnauthorized(info: ApiUnauthorizedInfo): void {
+  const isTerminalDeviceSessionError =
+    info.code === 'AUTH_REQUIRED' ||
+    info.code === 'SESSION_EXPIRED' ||
+    info.code === 'SESSION_REVOKED' ||
+    info.code === 'INVALID_SESSION';
+  if (isTerminalDeviceSessionError && !info.path.startsWith('/api/users/')) {
+    setDeviceSessionToken(null);
+  }
   for (const listener of unauthorizedListeners) {
     try {
-      listener();
+      listener(info);
     } catch {
       // Ignore listener errors
     }
@@ -358,9 +371,29 @@ async function executeApiFetch(
   try {
     const response = await baseFetch(targetUrl, finalInit);
     const isAuthLoginOrSession =
-      relativeApiPath.startsWith('/api/auth/login') || relativeApiPath.startsWith('/api/auth/session');
+      relativeApiPath.startsWith('/api/auth/login') ||
+      relativeApiPath.startsWith('/api/auth/session') ||
+      relativeApiPath.startsWith('/api/users/login') ||
+      relativeApiPath.startsWith('/api/users/register') ||
+      relativeApiPath.startsWith('/api/users/google-login') ||
+      relativeApiPath.startsWith('/api/users/claim-admin');
     if (response.status === 401 && !isAuthLoginOrSession) {
-      notifyUnauthorized();
+      let code: string | undefined;
+      try {
+        const data = await response.clone().json();
+        if (typeof data?.code === 'string') {
+          code = data.code;
+        }
+      } catch {
+        // Non-JSON 401 response
+      }
+      const isBrokerEndpoint =
+        relativeApiPath.startsWith('/api/brokers/') ||
+        relativeApiPath.startsWith('/api/members') ||
+        relativeApiPath.startsWith('/api/setup/');
+      if (!isBrokerEndpoint || code === 'USER_AUTH_REQUIRED') {
+        notifyUnauthorized({ status: response.status, path: relativeApiPath, code });
+      }
     }
     return response;
   } finally {

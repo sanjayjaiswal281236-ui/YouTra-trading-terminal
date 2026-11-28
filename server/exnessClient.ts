@@ -1098,66 +1098,101 @@ export async function getExnessCandles(
   params: { instrument: string; timeframe?: string; fromIso?: string; count?: number; priceType?: 'bid' | 'ask' }
 ): Promise<{ ok: true; candles: ExnessCandle[] } | { ok: false; error: string }> {
   const accountId = validateExnessAccountId(creds.accountId);
-  const count = Math.max(1, Math.min(500, params.count || 120));
+  const requestedCount = Math.max(1, Math.min(2000, params.count || 120));
   const priceType = params.priceType || 'bid';
 
   const firstStyle = preferredExnessTimeframeStyle;
   const altStyle: 'upper' | 'lower' = firstStyle === 'upper' ? 'lower' : 'upper';
   const primarySpec = normalizeExnessTimeframe(params.timeframe || 'M15', firstStyle);
-  const lookbackMs = Math.ceil(count * primarySpec.minutes * 60 * 1000 * 1.6);
-  const fromIso = params.fromIso || new Date(Date.now() - lookbackMs).toISOString();
+  const lookbackMs = Math.ceil(requestedCount * primarySpec.minutes * 60 * 1000 * 1.6);
+  let nextFromIso = params.fromIso || new Date(Date.now() - lookbackMs).toISOString();
 
-  const fetchWithTf = async (tf: string) => {
-    const query = `instrument=${encodeURIComponent(params.instrument)}&timeframe=${encodeURIComponent(tf)}&from=${encodeURIComponent(fromIso)}&count=${count}&price_type=${priceType}`;
-    return callExnessAccessPoint<any>({
-      creds,
-      method: 'GET',
-      pathWithQuery: `/v1/market-data/accounts/${accountId}/candles?${query}`,
-    });
-  };
+  const fetchBatch = async (fromCursorIso: string, batchCount: number) => {
+    const fetchWithTf = async (tf: string) => {
+      const query = `instrument=${encodeURIComponent(params.instrument)}&timeframe=${encodeURIComponent(tf)}&from=${encodeURIComponent(fromCursorIso)}&count=${batchCount}&price_type=${priceType}`;
+      return callExnessAccessPoint<any>({
+        creds,
+        method: 'GET',
+        pathWithQuery: `/v1/market-data/accounts/${accountId}/candles?${query}`,
+      });
+    };
 
-  let res = await fetchWithTf(primarySpec.tf);
-  if (!res.ok && (res.status === 400 || res.status === 422)) {
-    const altSpec = normalizeExnessTimeframe(params.timeframe || 'M15', altStyle);
-    if (altSpec.tf !== primarySpec.tf) {
-      const retry = await fetchWithTf(altSpec.tf);
-      if (retry.ok) {
-        preferredExnessTimeframeStyle = altStyle;
-        res = retry;
+    let res = await fetchWithTf(primarySpec.tf);
+    if (!res.ok && (res.status === 400 || res.status === 422)) {
+      const altSpec = normalizeExnessTimeframe(params.timeframe || 'M15', altStyle);
+      if (altSpec.tf !== primarySpec.tf) {
+        const retry = await fetchWithTf(altSpec.tf);
+        if (retry.ok) {
+          preferredExnessTimeframeStyle = altStyle;
+          res = retry;
+        }
       }
     }
-  }
+    return res;
+  };
 
-  if (!res.ok || !res.data) {
-    return { ok: false, error: res.error || 'Could not load Exness candles.' };
-  }
+  const parseRawList = (rawData: any): ExnessCandle[] => {
+    const list = Array.isArray(rawData?.candles) ? rawData.candles : Array.isArray(rawData) ? rawData : [];
+    return list
+      .map((c: any) => {
+        let ts = 0;
+        if (typeof c.time === 'number') {
+          ts = c.time < 1e12 ? c.time * 1000 : c.time;
+        } else if (typeof c.timestamp === 'number') {
+          ts = c.timestamp < 1e12 ? c.timestamp * 1000 : c.timestamp;
+        } else {
+          ts = Date.parse(String(c.open_time || c.time || c.timestamp || ''));
+        }
+        const o = num(c.open ?? c.o, 0);
+        const h = num(c.high ?? c.h, o);
+        const l = num(c.low ?? c.l, o);
+        const cl = num(c.close ?? c.c, o);
+        return {
+          timestamp: Number.isFinite(ts) ? ts : 0,
+          open: o,
+          high: h,
+          low: l,
+          close: cl,
+          volume: num(c.volume ?? c.v, 0),
+        };
+      })
+      .filter((c: ExnessCandle) => c.timestamp > 0 && c.close > 0)
+      .sort((a: ExnessCandle, b: ExnessCandle) => a.timestamp - b.timestamp);
+  };
 
-  const list = Array.isArray(res.data.candles) ? res.data.candles : Array.isArray(res.data) ? res.data : [];
-  const candles: ExnessCandle[] = list
-    .map((c: any) => {
-      let ts = 0;
-      if (typeof c.time === 'number') {
-        ts = c.time < 1e12 ? c.time * 1000 : c.time;
-      } else if (typeof c.timestamp === 'number') {
-        ts = c.timestamp < 1e12 ? c.timestamp * 1000 : c.timestamp;
-      } else {
-        ts = Date.parse(String(c.open_time || c.time || c.timestamp || ''));
+  const byTs = new Map<number, ExnessCandle>();
+  const maxBatches = requestedCount > 500 ? Math.min(4, Math.ceil(requestedCount / 500) + 1) : 1;
+
+  for (let batch = 0; batch < maxBatches; batch++) {
+    const batchCount = Math.min(500, Math.max(1, requestedCount - byTs.size));
+    const res = await fetchBatch(nextFromIso, batchCount);
+    if (!res.ok || !res.data) {
+      if (batch === 0) {
+        return { ok: false, error: res.error || 'Could not load Exness candles.' };
       }
-      const o = num(c.open ?? c.o, 0);
-      const h = num(c.high ?? c.h, o);
-      const l = num(c.low ?? c.l, o);
-      const cl = num(c.close ?? c.c, o);
-      return {
-        timestamp: Number.isFinite(ts) ? ts : 0,
-        open: o,
-        high: h,
-        low: l,
-        close: cl,
-        volume: num(c.volume ?? c.v, 0),
-      };
-    })
-    .filter((c: ExnessCandle) => c.timestamp > 0 && c.close > 0)
-    .sort((a: ExnessCandle, b: ExnessCandle) => a.timestamp - b.timestamp);
+      break;
+    }
+    const batchCandles = parseRawList(res.data);
+    if (batchCandles.length === 0) break;
+
+    let maxBatchTs = 0;
+    let added = 0;
+    for (const c of batchCandles) {
+      if (c.timestamp > maxBatchTs) maxBatchTs = c.timestamp;
+      if (!byTs.has(c.timestamp)) {
+        byTs.set(c.timestamp, c);
+        added += 1;
+      }
+    }
+    if (byTs.size >= requestedCount || batchCandles.length < 400 || added === 0 || maxBatchTs <= 0) {
+      break;
+    }
+    nextFromIso = new Date(maxBatchTs + 1000).toISOString();
+  }
+
+  const candles = Array.from(byTs.values())
+    .sort((a, b) => a.timestamp - b.timestamp)
+    .slice(-requestedCount);
 
   return { ok: true, candles };
 }

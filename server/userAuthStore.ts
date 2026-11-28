@@ -147,7 +147,7 @@ interface PersistedUserStoreState {
 
 const USERS_STATE_FILE = path.resolve(process.cwd(), 'youtra_users_state.json');
 const USER_SESSION_COOKIE = 'youtra_pro_user_session';
-const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days sliding
+const SESSION_TTL_MS = 365 * 24 * 60 * 60 * 1000; // 365 days sliding (persistent until sign out)
 const DAY_MS = 24 * 60 * 60 * 1000;
 const PRIMARY_ADMIN_EMAIL = (process.env.YOUTRA_ADMIN_EMAIL || 'sanjayjaiswal281236@gmail.com')
   .trim()
@@ -295,7 +295,7 @@ function isValidPin(pin: string): boolean {
   return /^\d{4,6}$/.test(pin);
 }
 
-function persistStore(skipFirestoreWrite = false): void {
+function persistStore(skipFirestoreWrite = false, immediateFirestore = false): void {
   const now = Date.now();
   // Prune expired sessions on save
   sessionsList = sessionsList.filter(s => s.expiresAtMs > now);
@@ -314,7 +314,10 @@ function persistStore(skipFirestoreWrite = false): void {
     console.error('[UserAuthStore] Failed to persist user state to local file:', err);
   }
   if (!skipFirestoreWrite) {
-    scheduleUsersStateFirestoreWrite(payload as unknown as Record<string, any>);
+    scheduleUsersStateFirestoreWrite(
+      payload as unknown as Record<string, any>,
+      immediateFirestore ? { immediate: true } : undefined
+    );
   }
 }
 
@@ -600,19 +603,19 @@ function createUserSession(user: AppUserRecord, req: Request): { token: string; 
     userAgent: String(req.headers['user-agent'] || '').slice(0, 140),
   };
   sessionsList.push(session);
-  // Cap sessions per user to latest 10
+  // Cap sessions per user to latest 50 so web, mobile, and desktop clients never evict one another
   const userSessions = sessionsList.filter(s => s.userId === user.id);
-  if (userSessions.length > 10) {
+  if (userSessions.length > 50) {
     const oldestIds = new Set(
       userSessions
         .sort((a, b) => a.lastSeenAtMs - b.lastSeenAtMs)
-        .slice(0, userSessions.length - 10)
+        .slice(0, userSessions.length - 50)
         .map(s => s.sessionId)
     );
     sessionsList = sessionsList.filter(s => !oldestIds.has(s.sessionId));
   }
   user.lastLoginAtMs = now;
-  persistStore();
+  persistStore(false, true);
   return { token, session };
 }
 
@@ -626,7 +629,13 @@ export function resolveRequestAppUser(req: Request): PublicAppUser | null {
   if (!session) return null;
   const user = usersList.find(u => u.id === session.userId);
   if (!user) return null;
+  const shouldExtend =
+    now - session.lastSeenAtMs > 15 * 60_000 || session.expiresAtMs - now < SESSION_TTL_MS * 0.8;
   session.lastSeenAtMs = now;
+  if (shouldExtend) {
+    session.expiresAtMs = now + SESSION_TTL_MS;
+    persistStore();
+  }
   return toPublicAppUser(user, now);
 }
 
@@ -672,17 +681,34 @@ function clearRateLimit(req: Request): void {
 }
 
 function verifyMutationCsrf(req: Request): boolean {
-  // Enforce custom header OR same-host Origin on cookie-authenticated mutations
+  // Enforce custom header OR same-host / configured app Origin on cookie-authenticated mutations
   const xrw = String(req.headers['x-requested-with'] || '').trim();
   if (xrw.length > 0) return true;
   const hasBearer = Boolean(req.headers['x-user-auth-token'] || String(req.headers.authorization || '').startsWith('Bearer '));
   if (hasBearer) return true;
   const origin = String(req.headers.origin || '').trim();
-  const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').trim();
-  if (origin && host) {
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').trim().toLowerCase();
+  if (origin) {
     try {
-      const originHost = new URL(origin).host;
-      return originHost === host;
+      const parsedOrigin = new URL(origin);
+      if (host && parsedOrigin.host.toLowerCase() === host) {
+        return true;
+      }
+      for (const envUrl of [
+        process.env.APP_URL,
+        process.env.CLOUD_BACKEND_URL,
+        process.env.VITE_CLOUD_BACKEND_URL,
+        'https://youtra-multi-portfolio-bot-294365060456.europe-west3.run.app',
+      ]) {
+        if (!envUrl) continue;
+        try {
+          if (new URL(envUrl).origin === parsedOrigin.origin) {
+            return true;
+          }
+        } catch {
+          // ignore malformed env URL
+        }
+      }
     } catch {
       return false;
     }
@@ -701,6 +727,12 @@ export function createUserAuthRouter(deps: {
   router.get('/users/me', (req: Request, res: Response) => {
     loadUserAuthStore();
     const user = resolveRequestAppUser(req);
+    if (user) {
+      const token = extractUserToken(req);
+      if (token) {
+        setUserSessionCookie(res, req, token);
+      }
+    }
     return res.json({
       authenticated: Boolean(user),
       user,
@@ -1028,7 +1060,7 @@ export function createUserAuthRouter(deps: {
     if (token) {
       const hash = sha256Hex(token);
       sessionsList = sessionsList.filter(s => s.tokenHash !== hash);
-      persistStore();
+      persistStore(false, true);
     }
     clearUserSessionCookie(res, req);
     return res.json({ success: true });
@@ -1042,7 +1074,7 @@ export function createUserAuthRouter(deps: {
     }
     const pubUser = resolveRequestAppUser(req);
     if (!pubUser) {
-      return res.status(401).json({ error: 'Sign in required.' });
+      return res.status(401).json({ code: 'USER_AUTH_REQUIRED', error: 'Sign in required.' });
     }
     const user = usersList.find(u => u.id === pubUser.id);
     if (!user) {
@@ -1094,7 +1126,7 @@ export function createUserAuthRouter(deps: {
     }
     const pubUser = resolveRequestAppUser(req);
     if (!pubUser) {
-      res.status(401).json({ error: 'Admin sign-in required.' });
+      res.status(401).json({ code: 'USER_AUTH_REQUIRED', error: 'Admin sign-in required.' });
       return;
     }
     if (pubUser.role !== 'admin') {
@@ -1197,7 +1229,7 @@ export function createUserAuthRouter(deps: {
       user.subscriptionStartedAtMs = now;
       user.lastPaymentConfirmedAtMs = now;
       user.expiresAtMs = baseMs + subscriptionSettings.subscriptionDays * DAY_MS;
-      persistStore();
+      persistStore(false, true);
       return res.json({ success: true, user: toPublicAppUser(user, now) });
     }
 
@@ -1210,7 +1242,7 @@ export function createUserAuthRouter(deps: {
         user.subscriptionStartedAtMs = now;
         user.expiresAtMs = now + subscriptionSettings.subscriptionDays * DAY_MS;
       }
-      persistStore();
+      persistStore(false, true);
       return res.json({ success: true, user: toPublicAppUser(user, now) });
     }
 
@@ -1222,7 +1254,7 @@ export function createUserAuthRouter(deps: {
       if (user.linkedPortfolioId && deps.onDeactivateLinkedPortfolio) {
         deps.onDeactivateLinkedPortfolio(user.linkedPortfolioId);
       }
-      persistStore();
+      persistStore(false, true);
       return res.json({ success: true, user: toPublicAppUser(user, now) });
     }
 
@@ -1234,7 +1266,7 @@ export function createUserAuthRouter(deps: {
       user.status = 'trial';
       user.trialEndsAtMs = trialEnd;
       user.expiresAtMs = trialEnd;
-      persistStore();
+      persistStore(false, true);
       return res.json({ success: true, user: toPublicAppUser(user, now) });
     }
 
@@ -1251,7 +1283,7 @@ export function createUserAuthRouter(deps: {
         : portfolioId
           ? 'Capital.com LIVE'
           : null;
-      persistStore();
+      persistStore(false, true);
       return res.json({ success: true, user: toPublicAppUser(user, now) });
     }
 
@@ -1270,7 +1302,7 @@ export function createUserAuthRouter(deps: {
     }
     usersList = usersList.filter(u => u.id !== targetId);
     sessionsList = sessionsList.filter(s => s.userId !== targetId);
-    persistStore();
+    persistStore(false, true);
     return res.json({ success: true, removedId: targetId });
   });
 
@@ -1346,7 +1378,7 @@ export function createUserAuthRouter(deps: {
     loadUserAuthStore();
     const authUser = resolveRequestAppUser(req);
     if (!authUser) {
-      return res.status(401).json({ error: 'Sign in required.' });
+      return res.status(401).json({ code: 'USER_AUTH_REQUIRED', error: 'Sign in required.' });
     }
     const myPayments = getPaymentsForUser(authUser.id);
     return res.json({
@@ -1364,7 +1396,7 @@ export function createUserAuthRouter(deps: {
     }
     const authUser = resolveRequestAppUser(req);
     if (!authUser) {
-      return res.status(401).json({ error: 'Sign in required.' });
+      return res.status(401).json({ code: 'USER_AUTH_REQUIRED', error: 'Sign in required.' });
     }
     if (authUser.rawStatus === 'deactivated') {
       return res.status(403).json({ error: 'This account is deactivated. Contact Admin for assistance.' });

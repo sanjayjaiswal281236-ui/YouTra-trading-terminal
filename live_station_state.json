@@ -387,6 +387,13 @@
     "BTCUSD": null,
     "USOIL": null
   },
+  "modeSwitchAnchorSignalKey": {
+    "XAUUSD": null,
+    "US100": null,
+    "ETHUSD": null,
+    "BTCUSD": null,
+    "USOIL": null
+  },
   "lastRejectedSignalAttempt": {
     "XAUUSD": null,
     "US100": null,
@@ -401,6 +408,7 @@
     "BTCUSD": null,
     "USOIL": null
   },
+  "lastOrderAuditBySymbol": {},
   "instrumentBrokerSpecs": {
     "XAUUSD": {
       "brokerEpic": "GOLD",

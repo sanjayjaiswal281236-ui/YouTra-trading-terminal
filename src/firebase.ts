@@ -41,6 +41,20 @@ export async function signInWithGooglePopup(): Promise<{
   };
 }
 
+export async function getCurrentFirebaseIdToken(forceRefresh = false): Promise<string | null> {
+  if (!firebaseAuth) return null;
+  try {
+    if (typeof (firebaseAuth as any).authStateReady === 'function') {
+      await (firebaseAuth as any).authStateReady();
+    }
+    const user = firebaseAuth.currentUser;
+    if (!user) return null;
+    return await user.getIdToken(forceRefresh);
+  } catch {
+    return null;
+  }
+}
+
 export async function signOutFirebase(): Promise<void> {
   if (!firebaseAuth) return;
   try {

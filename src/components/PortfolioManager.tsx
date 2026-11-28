@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
-import { PortfolioAccount, SymbolEpic } from '../types/trading';
+import { PortfolioAccount, SymbolMarket } from '../types/trading';
 import {
   CheckCircle2,
   AlertCircle,
@@ -27,6 +27,7 @@ import { SetupStatusPayload } from './SetupAndStatusWizard';
 
 interface PortfolioManagerProps {
   portfolios: PortfolioAccount[];
+  symbols?: SymbolMarket[];
   isAdmin?: boolean;
   setupStatus?: SetupStatusPayload | null;
   onRefreshStatus?: () => Promise<void> | void;
@@ -93,8 +94,6 @@ interface CapitalSubAccount {
   active: boolean;
 }
 
-const ALL_EPICS: SymbolEpic[] = ['XAUUSD', 'US100', 'ETHUSD', 'BTCUSD', 'USOIL'];
-
 function fmtAmount(n: number): string {
   return (Number(n) || 0).toLocaleString('en-US', {
     minimumFractionDigits: 2,
@@ -104,6 +103,7 @@ function fmtAmount(n: number): string {
 
 export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
   portfolios,
+  symbols: propSymbols,
   isAdmin = false,
   setupStatus = null,
   onRefreshStatus,
@@ -459,7 +459,7 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
           accountId: memberAccountId.trim() || undefined,
           lotMultiplier: memberLotMultiplier,
           copyTradingEnabled: true,
-          symbols: ALL_EPICS,
+          symbols: propSymbols && propSymbols.length > 0 ? propSymbols.map(s => s.epic) : undefined,
         }),
       });
       const data = await res.json().catch(() => ({}));

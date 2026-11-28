@@ -190,6 +190,8 @@ export interface SymbolStrategyConfig {
   lot1Size: number;
   lot2Size: number;
   allocationMode?: 'margin' | 'lot';
+  autoSwitchedAt?: string | null;
+  modeChangedBy?: string | null;
 }
 
 export type RejectionCategory =
@@ -273,6 +275,19 @@ export interface ExecutionDiagnostics {
   supertrendEntryAllowed?: boolean;
   supertrendExitAllowed?: boolean;
   supertrendGatePassed?: boolean;
+  autoSwitchedAt?: string | null;
+  modeChangedBy?: string | null;
+  lastConfirmedBrickCloseTs?: number | null;
+  firstQualifiedSignalTs?: number | null;
+  firstQualifiedSignalTime?: string | null;
+  decidingBrickCloseTs?: number | null;
+  decidingBrickCloseTime?: string | null;
+  latestConfirmedCandleCloseTs?: number | null;
+  latestConfirmedCandleCloseTime?: string | null;
+  supertrendEvalCloseTs?: number | null;
+  supertrendEvalCloseTime?: string | null;
+  lastOrderSentAt?: string | null;
+  lastOrderTriggerBrickTime?: string | null;
 }
 
 export type SupportedBrokerType = 'CAPITAL_COM' | 'EXNESS' | 'DHAN';
@@ -340,6 +355,9 @@ export interface SymbolMarket {
   dhanSecurityId?: string;
   dhanExchangeSegment?: string;
   dhanInstrumentType?: string;
+  lastConfirmedCandleTs?: number;
+  lastConfirmedCandleCloseTs?: number;
+  lastConfirmedCandleCloseTime?: string;
   config: SymbolStrategyConfig;
 }
 

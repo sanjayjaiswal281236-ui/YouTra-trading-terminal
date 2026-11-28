@@ -24,6 +24,7 @@ export interface PersistedOperatorPrefsDoc {
   symbolConfigs: Record<string, any>;
   modeVersions: Record<string, number>;
   protectionSettings?: Record<string, any> | null;
+  customInstruments?: Record<string, any>;
   updatedAtMs: number;
   updatedAt: string;
   updatedByRevision?: string;
@@ -188,37 +189,56 @@ export async function loadUsersStateFromFirestore<T = Record<string, any>>(): Pr
 let pendingUsersPayload: Record<string, any> | null = null;
 let usersFlushTimer: ReturnType<typeof setTimeout> | null = null;
 
+async function flushPendingUsersStateToFirestore(db: Firestore, payload: Record<string, any>): Promise<void> {
+  try {
+    await db
+      .collection(USERS_STATE_COLLECTION)
+      .doc(USERS_STATE_DOC_ID)
+      .set(
+        {
+          ...payload,
+          updatedByRevision: process.env.K_REVISION || 'node-server',
+        },
+        { merge: true }
+      );
+    firestoreConnectedFlag = true;
+    lastFirestoreError = null;
+    lastFirestoreSyncAt = new Date().toISOString();
+  } catch (err: any) {
+    lastFirestoreError = err?.message || 'Users Firestore background write skipped';
+  }
+}
+
 /**
  * Async write-behind persistence for users/subscriptions.
- * Coalesces rapid updates (500ms) and NEVER blocks request handlers or trading loops.
+ * Coalesces rapid updates (500ms) or flushes immediately when `immediate: true` is passed.
  */
-export function scheduleUsersStateFirestoreWrite(payload: Record<string, any>): void {
+export function scheduleUsersStateFirestoreWrite(
+  payload: Record<string, any>,
+  options?: { immediate?: boolean }
+): void {
   const db = getPersistenceFirestoreDb();
   if (!db) return;
   pendingUsersPayload = payload;
+  if (options?.immediate) {
+    if (usersFlushTimer) {
+      clearTimeout(usersFlushTimer);
+      usersFlushTimer = null;
+    }
+    const toWrite = pendingUsersPayload;
+    pendingUsersPayload = null;
+    if (toWrite) {
+      void flushPendingUsersStateToFirestore(db, toWrite);
+    }
+    return;
+  }
   if (usersFlushTimer) return;
   usersFlushTimer = setTimeout(async () => {
     usersFlushTimer = null;
     const toWrite = pendingUsersPayload;
     pendingUsersPayload = null;
     if (!toWrite) return;
-    try {
-      await db
-        .collection(USERS_STATE_COLLECTION)
-        .doc(USERS_STATE_DOC_ID)
-        .set(
-          {
-            ...toWrite,
-            updatedByRevision: process.env.K_REVISION || 'node-server',
-          },
-          { merge: true }
-        );
-      firestoreConnectedFlag = true;
-      lastFirestoreError = null;
-      lastFirestoreSyncAt = new Date().toISOString();
-    } catch (err: any) {
-      lastFirestoreError = err?.message || 'Users Firestore background write skipped';
-    }
+    await flushPendingUsersStateToFirestore(db, toWrite);
   }, 500);
 }
 
@@ -249,32 +269,38 @@ export async function loadBrokerAccountsFromFirestore(): Promise<PersistedBroker
 }
 
 /**
- * Async write-behind save for a single encrypted multi-broker account document.
+ * Saves a single encrypted multi-broker account document to Firestore and awaits completion.
  * NEVER stores plaintext credentials (caller passes AES-256-GCM encryptedCreds envelope).
  */
-export function saveBrokerAccountToFirestoreAsync(doc: PersistedBrokerAccountDoc): void {
+export async function saveBrokerAccountToFirestoreNow(doc: PersistedBrokerAccountDoc): Promise<boolean> {
   const db = getPersistenceFirestoreDb();
-  if (!db) return;
-  if (!doc.id || !/^[a-zA-Z0-9_-]{2,80}$/.test(doc.id)) return;
-  void db
-    .collection(BROKER_ACCOUNTS_COLLECTION)
-    .doc(doc.id)
-    .set(
-      {
-        ...doc,
-        updatedAt: new Date().toISOString(),
-        updatedByRevision: process.env.K_REVISION || 'node-server',
-      },
-      { merge: true }
-    )
-    .then(() => {
-      firestoreConnectedFlag = true;
-      lastFirestoreError = null;
-      lastFirestoreSyncAt = new Date().toISOString();
-    })
-    .catch((err: any) => {
-      lastFirestoreError = err?.message || 'Broker account Firestore write skipped';
-    });
+  if (!db) return false;
+  if (!doc.id || !/^[a-zA-Z0-9_-]{2,80}$/.test(doc.id)) return false;
+  try {
+    await db
+      .collection(BROKER_ACCOUNTS_COLLECTION)
+      .doc(doc.id)
+      .set(
+        {
+          ...doc,
+          updatedAt: new Date().toISOString(),
+          updatedByRevision: process.env.K_REVISION || 'node-server',
+        },
+        { merge: true }
+      );
+    firestoreConnectedFlag = true;
+    lastFirestoreError = null;
+    lastFirestoreSyncAt = new Date().toISOString();
+    return true;
+  } catch (err: any) {
+    lastFirestoreError = err?.message || 'Broker account Firestore write skipped';
+    console.warn(`[BrokerPersistence] Failed to save broker account ${doc.id} to Firestore:`, lastFirestoreError);
+    return false;
+  }
+}
+
+export function saveBrokerAccountToFirestoreAsync(doc: PersistedBrokerAccountDoc): void {
+  void saveBrokerAccountToFirestoreNow(doc);
 }
 
 export function deleteBrokerAccountFromFirestoreAsync(portfolioId: string): void {
@@ -323,38 +349,57 @@ export async function loadOperatorPrefsFromFirestore(): Promise<PersistedOperato
 let pendingOperatorPrefsPayload: PersistedOperatorPrefsDoc | null = null;
 let operatorPrefsFlushTimer: ReturnType<typeof setTimeout> | null = null;
 
+async function flushOperatorPrefsPayload(db: Firestore, toWrite: PersistedOperatorPrefsDoc): Promise<boolean> {
+  try {
+    await db
+      .collection(OPERATOR_PREFS_COLLECTION)
+      .doc(OPERATOR_PREFS_DOC_ID)
+      .set({
+        symbolConfigs: toWrite.symbolConfigs || {},
+        modeVersions: toWrite.modeVersions || {},
+        protectionSettings: toWrite.protectionSettings || null,
+        customInstruments: toWrite.customInstruments || {},
+        updatedAtMs: toWrite.updatedAtMs || Date.now(),
+        updatedAt: new Date().toISOString(),
+        updatedByRevision: process.env.K_REVISION || 'node-server',
+      });
+    firestoreConnectedFlag = true;
+    lastFirestoreError = null;
+    lastFirestoreSyncAt = new Date().toISOString();
+    return true;
+  } catch (err: any) {
+    lastFirestoreError = err?.message || 'Operator prefs Firestore write skipped';
+    return false;
+  }
+}
+
 /**
- * Coalesced async write-behind persistence for operator symbol configs (AUTO/MANUAL, lot sizes)
- * and protection settings. Never blocks request handlers or trading loops.
+ * Coalesced async write-behind persistence for operator symbol configs (AUTO/MANUAL, lot sizes),
+ * custom instruments, and protection settings. Flushes immediately when `options.immediate` is true.
  */
-export function saveOperatorPrefsToFirestoreAsync(payload: PersistedOperatorPrefsDoc): void {
+export function saveOperatorPrefsToFirestoreAsync(
+  payload: PersistedOperatorPrefsDoc,
+  options?: { immediate?: boolean }
+): Promise<boolean> | void {
   const db = getPersistenceFirestoreDb();
-  if (!db) return;
+  if (!db) return options?.immediate ? Promise.resolve(false) : undefined;
   pendingOperatorPrefsPayload = payload;
+  if (options?.immediate) {
+    if (operatorPrefsFlushTimer) {
+      clearTimeout(operatorPrefsFlushTimer);
+      operatorPrefsFlushTimer = null;
+    }
+    const toWrite = pendingOperatorPrefsPayload;
+    pendingOperatorPrefsPayload = null;
+    return toWrite ? flushOperatorPrefsPayload(db, toWrite) : Promise.resolve(false);
+  }
   if (operatorPrefsFlushTimer) return;
   operatorPrefsFlushTimer = setTimeout(async () => {
     operatorPrefsFlushTimer = null;
     const toWrite = pendingOperatorPrefsPayload;
     pendingOperatorPrefsPayload = null;
     if (!toWrite) return;
-    try {
-      await db
-        .collection(OPERATOR_PREFS_COLLECTION)
-        .doc(OPERATOR_PREFS_DOC_ID)
-        .set(
-          {
-            ...toWrite,
-            updatedAt: new Date().toISOString(),
-            updatedByRevision: process.env.K_REVISION || 'node-server',
-          },
-          { merge: true }
-        );
-      firestoreConnectedFlag = true;
-      lastFirestoreError = null;
-      lastFirestoreSyncAt = new Date().toISOString();
-    } catch (err: any) {
-      lastFirestoreError = err?.message || 'Operator prefs Firestore write skipped';
-    }
+    await flushOperatorPrefsPayload(db, toWrite);
   }, 300);
 }
 

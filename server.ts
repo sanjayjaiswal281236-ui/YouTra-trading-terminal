@@ -57,13 +57,18 @@ import {
 } from './server/dhanClient';
 import {
   loadBrokerAccountsFromFirestore,
-  saveBrokerAccountToFirestoreAsync,
+  saveBrokerAccountToFirestoreNow,
   deleteBrokerAccountFromFirestoreAsync,
   loadOperatorPrefsFromFirestore,
   saveOperatorPrefsToFirestoreAsync,
   getPersistenceHealth,
   type SupportedBrokerType,
 } from './server/firestorePersistence';
+import {
+  encryptBrokerAccountSecretPayload,
+  decryptBrokerAccountSecretPayload,
+  getBrokerCredsCryptoHealth,
+} from './server/brokerCredsCrypto';
 import {
   DEFAULT_PROTECTION_SETTINGS,
   sanitizeProtectionSettings,
@@ -117,6 +122,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 export const app = express();
+app.set('trust proxy', 1);
 const PORT =
   process.env.NODE_ENV === 'production' && process.env.PORT
     ? Number(process.env.PORT)
@@ -128,7 +134,7 @@ export function setStateFilePathForTest(filePath: string): void {
 }
 const DEFAULT_SESSION_TTL_MS = (() => {
   const parsed = Number(process.env.SESSION_TTL_MS);
-  return Number.isFinite(parsed) && parsed >= 60_000 ? parsed : 30 * 24 * 60 * 60 * 1000;
+  return Number.isFinite(parsed) && parsed >= 60_000 ? parsed : 365 * 24 * 60 * 60 * 1000;
 })();
 
 export const securityStore = new PersistentSecurityStore();
@@ -333,20 +339,19 @@ function extractSessionToken(req: Request): string | null {
 }
 
 function setSessionCookie(res: Response, req: Request, token: string, maxAgeSeconds: number): void {
-  const isHttps =
-    req.secure ||
-    String(req.headers['x-forwarded-proto'] || '').toLowerCase() === 'https';
+  const xfProto = String(req.headers['x-forwarded-proto'] || '').toLowerCase();
+  const isHttps = req.secure || xfProto.split(',').some(p => p.trim() === 'https');
   const attrs = [
     `cr_session=${encodeURIComponent(token)}`,
     'HttpOnly',
     'Path=/',
-    'SameSite=Lax',
+    isHttps ? 'SameSite=None' : 'SameSite=Lax',
     `Max-Age=${Math.max(0, Math.floor(maxAgeSeconds))}`,
   ];
   if (isHttps) {
-    attrs.push('Secure');
+    attrs.push('Secure', 'Partitioned');
   }
-  res.setHeader('Set-Cookie', attrs.join('; '));
+  res.append('Set-Cookie', attrs.join('; '));
 }
 
 function clearSessionCookie(res: Response, req: Request): void {
@@ -381,8 +386,13 @@ function isOriginAllowed(origin: string | undefined, req: Request): boolean {
   if (origin === 'null') return false;
   try {
     const parsed = new URL(origin);
+    const originHost = parsed.host.toLowerCase();
     const reqHost = String(req.headers.host || '').toLowerCase();
-    if (reqHost && parsed.host.toLowerCase() === reqHost) {
+    const xfHost = String(req.headers['x-forwarded-host'] || '')
+      .split(',')[0]
+      .trim()
+      .toLowerCase();
+    if ((reqHost && originHost === reqHost) || (xfHost && originHost === xfHost)) {
       return true;
     }
   } catch {
@@ -693,6 +703,9 @@ app.get('/api/health', async (_req: Request, res: Response) => {
     problems.push('Global pause is turned ON.');
   }
 
+  const nowMs = Date.now();
+  const curBucketSec = getCurrent15mBucketStartSec(nowMs);
+  const nextBucketSec = curBucketSec + BAR_INTERVAL_SEC;
   const isHealthy = problems.length === 0;
   res.status(isHealthy ? 200 : 503).json({
     status: isHealthy ? 'OK' : 'PROBLEM',
@@ -706,8 +719,89 @@ app.get('/api/health', async (_req: Request, res: Response) => {
     autoTradingEnabled: workerEnabledNow && isLeaderWorker && !globalPaused && !emergencyStop,
     autoInstruments,
     lastBrickDecisions: lastBrickDecisionBySymbol,
-    checkedAt: new Date().toISOString(),
+    uptimeSec: Math.round(process.uptime()),
+    lastSweepAt: lastCronOrBoundarySweepAt,
+    current15mBucketUtc: new Date(curBucketSec * 1000).toISOString(),
+    next15mBoundaryUtc: new Date(nextBucketSec * 1000).toISOString(),
+    cronSweepPath: '/api/cron/sweep',
+    checkedAt: new Date(nowMs).toISOString(),
   });
+});
+
+// 24x7 External Cron Sweep Endpoint (Unblocked GET/POST heartbeat + boundary-aware candle & strategy sweep, zero secrets)
+app.all('/api/cron/sweep', async (req: Request, res: Response) => {
+  if (req.method !== 'GET' && req.method !== 'POST') {
+    return res.status(405).json({ ok: false, error: 'Method not allowed; use GET or POST' });
+  }
+  if (isShuttingDown) {
+    return res.status(503).json({ ok: false, error: 'Server is shutting down' });
+  }
+
+  const nowMs = Date.now();
+  const curBucketSec = getCurrent15mBucketStartSec(nowMs);
+  const nextBucketSec = curBucketSec + BAR_INTERVAL_SEC;
+
+  try {
+    if (!activeTestBrokerAdapter) {
+      if (!cronSweepInFlight) {
+        cronSweepInFlight = (async () => {
+          try {
+            const recentlySwept = nowMs - lastCronSweepCompletedMs < 1500 && req.query?.force !== '1';
+            if (!recentlySwept) {
+              const workerActive = isTradingWorkerEnabled() && !emergencyStop;
+              if (workerActive) {
+                if (isDirectStandaloneMode()) {
+                  await ensureBrokerConnectedSelfHeal().catch(() => {});
+                  if (!isLeaderWorker) {
+                    await maintainWorkerLease().catch(() => false);
+                  }
+                }
+                if (isLeaderWorker || isDirectStandaloneMode()) {
+                  await syncAllLiveMarkets({ forceBoundary: true });
+                } else if (!isReadOnlyMarketPollingDisabled()) {
+                  await readOnlyCapitalMarketDataService.syncOnce({ forceBoundary: true });
+                  await syncExnessInstrumentsForAllConnected(false, true, true).catch(() => {});
+                  await syncDhanInstrumentsForAllConnected(false, true, true).catch(() => {});
+                }
+              } else if (!isReadOnlyMarketPollingDisabled()) {
+                await readOnlyCapitalMarketDataService.syncOnce({ forceBoundary: true });
+                await syncExnessInstrumentsForAllConnected(false, true, true).catch(() => {});
+                await syncDhanInstrumentsForAllConnected(false, true, true).catch(() => {});
+              }
+              lastCronSweepCompletedMs = Date.now();
+              lastCronOrBoundarySweepAt = new Date(lastCronSweepCompletedMs).toISOString();
+            }
+          } finally {
+            cronSweepInFlight = null;
+          }
+        })();
+      }
+      await cronSweepInFlight;
+    }
+
+    const activeEpics = getActiveEpics();
+    const autoInstruments = activeEpics.filter(ep => Boolean(symbolsState[ep]?.config?.autoMode));
+    const refreshedEpics = activeEpics.filter(ep => (candleCache[ep]?.length || 0) > 0);
+    return res.json({
+      ok: true,
+      sweptAt: lastCronOrBoundarySweepAt || new Date().toISOString(),
+      current15mBucketUtc: new Date(curBucketSec * 1000).toISOString(),
+      next15mBoundaryUtc: new Date(nextBucketSec * 1000).toISOString(),
+      boundaryTriggered: true,
+      refreshedEpicsCount: refreshedEpics.length,
+      refreshedEpics,
+      authStatus,
+      isLeader: isLeaderWorker,
+      autoInstruments,
+      positionsCount: positions.length,
+    });
+  } catch (err: any) {
+    return res.status(500).json({
+      ok: false,
+      error: err?.message || 'Cron sweep failed',
+      checkedAt: new Date().toISOString(),
+    });
+  }
 });
 
 // Friendly Setup & Connection Status (Public endpoint returning booleans/metadata ONLY — zero secrets or account numbers)
@@ -913,9 +1007,9 @@ app.get('/api/setup/status', async (req: Request, res: Response) => {
       envVarsPersistedInHost: readiness.ready,
     },
     instrumentSummary: {
-      total: 5,
+      total: getActiveEpics().length,
       manualCount,
-      allManual: manualCount === 5,
+      allManual: manualCount === getActiveEpics().length,
     },
     workerLease: {
       workerId: WORKER_ID,
@@ -941,6 +1035,7 @@ async function requireAuth(req: Request, res: Response, next: NextFunction): Pro
     req.path === '/auth/logout' ||
     req.path === '/setup/status' ||
     req.path === '/health' ||
+    req.path === '/cron/sweep' ||
     req.path.startsWith('/users/') ||
     req.path.startsWith('/payments/') ||
     req.path.startsWith('/admin/users') ||
@@ -1760,6 +1855,8 @@ interface SymbolStrategyConfig {
   lot1Size: number;
   lot2Size: number;
   allocationMode?: 'margin' | 'lot';
+  autoSwitchedAt?: string | null;
+  modeChangedBy?: string | null;
 }
 
 function isAutoEnabledForBroker(
@@ -1857,6 +1954,19 @@ export interface ExecutionDiagnostics {
   supertrendEntryAllowed?: boolean;
   supertrendExitAllowed?: boolean;
   supertrendGatePassed?: boolean;
+  autoSwitchedAt?: string | null;
+  modeChangedBy?: string | null;
+  lastConfirmedBrickCloseTs?: number | null;
+  firstQualifiedSignalTs?: number | null;
+  firstQualifiedSignalTime?: string | null;
+  decidingBrickCloseTs?: number | null;
+  decidingBrickCloseTime?: string | null;
+  latestConfirmedCandleCloseTs?: number | null;
+  latestConfirmedCandleCloseTime?: string | null;
+  supertrendEvalCloseTs?: number | null;
+  supertrendEvalCloseTime?: string | null;
+  lastOrderSentAt?: string | null;
+  lastOrderTriggerBrickTime?: string | null;
 }
 
 interface SymbolMarket {
@@ -1923,6 +2033,8 @@ interface SymbolMarket {
   dhanExchangeSegment?: string;
   dhanInstrumentType?: string;
   lastConfirmedCandleTs?: number;
+  lastConfirmedCandleCloseTs?: number;
+  lastConfirmedCandleCloseTime?: string;
   config: SymbolStrategyConfig;
 }
 
@@ -2482,7 +2594,7 @@ function getDhanCredsForPortfolio(acct: LivePortfolio): DhanCredentials | null {
   };
 }
 
-async function persistBrokerAccountToFirestore(acct: LivePortfolio): Promise<void> {
+async function persistBrokerAccountToFirestore(acct: LivePortfolio): Promise<boolean> {
   try {
     const brokerType: SupportedBrokerType =
       acct.brokerType === 'EXNESS' ? 'EXNESS' : acct.brokerType === 'DHAN' ? 'DHAN' : 'CAPITAL_COM';
@@ -2515,12 +2627,15 @@ async function persistBrokerAccountToFirestore(acct: LivePortfolio): Promise<voi
           };
 
     // Never persist plaintext broker secrets to Firestore; encrypt with AES-256-GCM Secret Manager key
-    const encRes = await securityStore.encryptJsonPayload(secretPayload);
+    const encRes = await encryptBrokerAccountSecretPayload(secretPayload, () =>
+      securityStore.resolveEncryptionKeyMaterial()
+    );
     if (!encRes.ok) {
-      return;
+      console.warn(`[BrokerPersistence] Skipping Firestore write for ${acct.id} (${brokerType}): ${encRes.errorCode}: ${encRes.message}`);
+      return false;
     }
 
-    saveBrokerAccountToFirestoreAsync({
+    return await saveBrokerAccountToFirestoreNow({
       id: acct.id,
       brokerType,
       name: acct.name,
@@ -2535,13 +2650,14 @@ async function persistBrokerAccountToFirestore(acct: LivePortfolio): Promise<voi
       copyTradingEnabled: acct.copyTradingEnabled !== false,
       manuallyDisconnected: Boolean(acct.manuallyDisconnected),
       lotMultiplier: Number(acct.lotMultiplier) > 0 ? Number(acct.lotMultiplier) : 1,
-      symbols: Array.isArray(acct.symbols) ? acct.symbols : getActiveEpics(),
+      symbols: Array.isArray(acct.symbols) && acct.symbols.length > 0 ? acct.symbols : getActiveEpics(),
       encryptedCreds: encRes.envelope,
       updatedAt: new Date().toISOString(),
       updatedByRevision: process.env.K_REVISION || 'node-server',
     });
-  } catch {
-    // Non-blocking background persistence; never disrupt live execution
+  } catch (err: any) {
+    console.warn('[BrokerPersistence] Error persisting broker account:', err?.message || err);
+    return false;
   }
 }
 
@@ -2552,12 +2668,20 @@ async function hydrateBrokerAccountsFromFirestore(): Promise<number> {
   let hydratedCount = 0;
   for (const doc of docs) {
     if (!doc?.id || !doc.encryptedCreds) continue;
-    const dec = await securityStore.decryptJsonPayload<Record<string, any>>(doc.encryptedCreds);
-    if (!dec.ok || !dec.payload) continue;
+    const dec = await decryptBrokerAccountSecretPayload<Record<string, any>>(doc.encryptedCreds, () =>
+      securityStore.resolveEncryptionKeyMaterial()
+    );
+    if (!dec.ok) {
+      console.warn(`[BrokerPersistence] Failed to decrypt stored broker account ${doc.id} (${doc.brokerType}): ${dec.errorCode}: ${dec.message}`);
+      continue;
+    }
+    if (!dec.payload) {
+      console.warn(`[BrokerPersistence] Empty decrypted payload for stored broker account ${doc.id} (${doc.brokerType})`);
+      continue;
+    }
 
     const existing = portfolios.find(p => p.id === doc.id);
     if (existing) {
-      // Never disturb already-loaded primary Capital.com credentials in portfolios[0]
       if (existing.brokerType === 'EXNESS' || doc.brokerType === 'EXNESS') {
         existing.brokerType = 'EXNESS';
         existing.ownerUserId = doc.ownerUserId ?? existing.ownerUserId ?? null;
@@ -2569,6 +2693,7 @@ async function hydrateBrokerAccountsFromFirestore(): Promise<number> {
         existing.copyTradingEnabled = doc.copyTradingEnabled !== false;
         existing.manuallyDisconnected = Boolean(doc.manuallyDisconnected);
         existing.lotMultiplier = Number(doc.lotMultiplier) > 0 ? Number(doc.lotMultiplier) : 1;
+        if (Array.isArray(doc.symbols) && doc.symbols.length > 0) existing.symbols = doc.symbols;
         hydratedCount += 1;
       } else if (existing.brokerType === 'DHAN' || doc.brokerType === 'DHAN') {
         existing.brokerType = 'DHAN';
@@ -2577,11 +2702,31 @@ async function hydrateBrokerAccountsFromFirestore(): Promise<number> {
         existing.apiKey = String(dec.payload.apiKey || existing.apiKey || '');
         existing.dhanApiSecret = String(dec.payload.dhanApiSecret || existing.dhanApiSecret || '');
         existing.dhanAccessToken = String(dec.payload.dhanAccessToken || existing.dhanAccessToken || '');
-        existing.dhanProductType = normalizeDhanProductType(dec.payload.dhanProductType || doc.dhanProductType);
-        existing.dhanTokenExpiresAt = dec.payload.dhanTokenExpiresAt || doc.dhanTokenExpiresAt || null;
+        existing.dhanProductType = normalizeDhanProductType(
+          (dec.payload.dhanProductType as any) || doc.dhanProductType
+        );
+        existing.dhanTokenExpiresAt = dec.payload.dhanTokenExpiresAt
+          ? String(dec.payload.dhanTokenExpiresAt)
+          : doc.dhanTokenExpiresAt || null;
         existing.copyTradingEnabled = doc.copyTradingEnabled !== false;
         existing.manuallyDisconnected = Boolean(doc.manuallyDisconnected);
         existing.lotMultiplier = Number(doc.lotMultiplier) > 0 ? Number(doc.lotMultiplier) : 1;
+        if (Array.isArray(doc.symbols) && doc.symbols.length > 0) existing.symbols = doc.symbols;
+        hydratedCount += 1;
+      } else {
+        existing.brokerType = 'CAPITAL_COM';
+        existing.ownerUserId = doc.ownerUserId ?? existing.ownerUserId ?? null;
+        if (!existing.identifier && dec.payload.identifier) existing.identifier = String(dec.payload.identifier);
+        if (!existing.password && dec.payload.password) existing.password = String(dec.payload.password);
+        if (!existing.apiKey && dec.payload.apiKey) existing.apiKey = String(dec.payload.apiKey);
+        if (!existing.accountId && (dec.payload.accountId || doc.accountId)) {
+          existing.accountId = String(dec.payload.accountId || doc.accountId || '');
+        }
+        existing.copyTradingEnabled = doc.copyTradingEnabled !== false;
+        existing.manuallyDisconnected = Boolean(doc.manuallyDisconnected);
+        existing.lotMultiplier = Number(doc.lotMultiplier) > 0 ? Number(doc.lotMultiplier) : 1;
+        if (Array.isArray(doc.symbols) && doc.symbols.length > 0) existing.symbols = doc.symbols;
+        if (doc.role === 'ADMIN') existing.role = 'ADMIN';
         hydratedCount += 1;
       }
       continue;
@@ -2640,8 +2785,12 @@ async function hydrateBrokerAccountsFromFirestore(): Promise<number> {
         apiKey: String(dec.payload.apiKey || ''),
         dhanApiSecret: String(dec.payload.dhanApiSecret || ''),
         dhanAccessToken: String(dec.payload.dhanAccessToken || ''),
-        dhanProductType: normalizeDhanProductType(dec.payload.dhanProductType || doc.dhanProductType),
-        dhanTokenExpiresAt: dec.payload.dhanTokenExpiresAt || doc.dhanTokenExpiresAt || null,
+        dhanProductType: normalizeDhanProductType(
+          (dec.payload.dhanProductType as any) || doc.dhanProductType
+        ),
+        dhanTokenExpiresAt: dec.payload.dhanTokenExpiresAt
+          ? String(dec.payload.dhanTokenExpiresAt)
+          : doc.dhanTokenExpiresAt || null,
         currency: 'INR',
         balance: 0,
         equity: 0,
@@ -2671,24 +2820,35 @@ async function hydrateBrokerAccountsFromFirestore(): Promise<number> {
       portfolios.push(dhanPortfolio);
       hydratedCount += 1;
     } else if (dec.payload.identifier && dec.payload.password && dec.payload.apiKey) {
-      // Avoid duplicating primary Capital.com account already loaded in portfolios[0]
-      const dupCap = portfolios.some(
+      const capAccountId = String(dec.payload.accountId || doc.accountId || '').trim();
+      const capIdentifier = String(dec.payload.identifier).trim();
+      const existingDup = portfolios.find(
         p =>
           (p.brokerType || 'CAPITAL_COM') === 'CAPITAL_COM' &&
-          p.identifier.toLowerCase() === String(dec.payload.identifier).toLowerCase() &&
-          (!doc.accountId || !p.accountId || p.accountId === doc.accountId)
+          p.identifier.toLowerCase() === capIdentifier.toLowerCase() &&
+          (!capAccountId || !p.accountId || p.accountId === capAccountId)
       );
-      if (dupCap) continue;
-      portfolios.push({
+      if (existingDup) {
+        if (!existingDup.identifier) existingDup.identifier = capIdentifier;
+        if (!existingDup.password) existingDup.password = String(dec.payload.password);
+        if (!existingDup.apiKey) existingDup.apiKey = String(dec.payload.apiKey);
+        if (!existingDup.accountId && capAccountId) existingDup.accountId = capAccountId;
+        existingDup.manuallyDisconnected = Boolean(doc.manuallyDisconnected);
+        hydratedCount += 1;
+        continue;
+      }
+      const hasAdminCap = portfolios.some(p => (p.brokerType || 'CAPITAL_COM') === 'CAPITAL_COM' && p.role === 'ADMIN');
+      const resolvedCapRole: AccountRole = doc.role === 'ADMIN' && !hasAdminCap ? 'ADMIN' : portfolios.length === 0 ? 'ADMIN' : 'MEMBER';
+      const capEntry: LivePortfolio = {
         id: doc.id,
         name: doc.name || 'Capital.com Account',
         brokerType: 'CAPITAL_COM',
         ownerUserId: doc.ownerUserId ?? null,
-        role: portfolios.length === 0 ? 'ADMIN' : 'MEMBER',
-        identifier: String(dec.payload.identifier),
+        role: resolvedCapRole,
+        identifier: capIdentifier,
         password: String(dec.payload.password),
         apiKey: String(dec.payload.apiKey),
-        accountId: String(dec.payload.accountId || doc.accountId || ''),
+        accountId: capAccountId,
         cst: '',
         securityToken: '',
         currency: doc.currency || 'USD',
@@ -2716,7 +2876,12 @@ async function hydrateBrokerAccountsFromFirestore(): Promise<number> {
         connectedAt: doc.updatedAt || new Date().toISOString(),
         lastSyncAt: null,
         lastError: null,
-      });
+      };
+      if (resolvedCapRole === 'ADMIN') {
+        portfolios.unshift(capEntry);
+      } else {
+        portfolios.push(capEntry);
+      }
       hydratedCount += 1;
     }
   }
@@ -2724,7 +2889,29 @@ async function hydrateBrokerAccountsFromFirestore(): Promise<number> {
   if (hydratedCount > 0) {
     deduplicatePortfolios(true);
     console.log(`[BrokerPersistence] Hydrated ${hydratedCount} encrypted multi-broker account(s) from Firestore.`);
-    void syncSecondaryMemberAccounts(true).catch(() => {});
+    if (!activeTestBrokerAdapter) {
+      const primaryCap = getPrimaryCapitalPortfolio();
+      if (primaryCap && primaryCap.identifier && primaryCap.password && primaryCap.apiKey && !primaryCap.manuallyDisconnected) {
+        void ensureBrokerConnectedSelfHeal().catch(() => {});
+        if (!isReadOnlyMarketPollingDisabled()) {
+          void syncReadOnlyCapitalMarketData().catch(() => {});
+        }
+      }
+      void syncSecondaryMemberAccounts(true).catch(() => {});
+      const chartOnlyBoot = !isTradingWorkerEnabled();
+      if (!isReadOnlyMarketPollingDisabled()) {
+        if (getPrimaryExnessPortfolio() && !getPrimaryCapitalPortfolio()) {
+          void syncPrimaryExnessBrokerState(false, false, chartOnlyBoot).catch(() => {});
+        } else if (getPrimaryExnessPortfolio()) {
+          void syncExnessInstrumentsForAllConnected(false, false, chartOnlyBoot).catch(() => {});
+        }
+        if (getPrimaryDhanPortfolio() && !getPrimaryCapitalPortfolio() && !getPrimaryExnessPortfolio()) {
+          void syncPrimaryDhanBrokerState(false, false, chartOnlyBoot).catch(() => {});
+        } else if (getPrimaryDhanPortfolio()) {
+          void syncDhanInstrumentsForAllConnected(false, false, chartOnlyBoot).catch(() => {});
+        }
+      }
+    }
   } else {
     deduplicatePortfolios(false);
   }
@@ -3742,7 +3929,7 @@ let lastEvaluatedConfirmedBrickIdx: Record<SymbolEpic, number> = {
 };
 const lastManualReadOnlyConfirmedBrickIdx: Record<string, number> = {};
 
-type RenkoDataSourceKey = 'CAPITAL' | 'YAHOO';
+type RenkoDataSourceKey = 'CAPITAL' | 'EXNESS' | 'DHAN' | 'YAHOO';
 
 interface RenkoCanonicalCheckpoint {
   version: 1;
@@ -3822,6 +4009,17 @@ let firstCrossoverWaitSignalKey: Record<SymbolEpic, string | null> = {
   BTCUSD: null,
   USOIL: null,
 };
+
+let modeSwitchAnchorSignalKey: Record<SymbolEpic, string | null> = {
+  XAUUSD: null,
+  US100: null,
+  ETHUSD: null,
+  BTCUSD: null,
+  USOIL: null,
+};
+
+const lastOrderAuditBySymbol: Record<SymbolEpic, { sentAt: string; triggerBrickTime: string | null }> = {};
+const lastLoggedSetupKeyBySymbol: Record<SymbolEpic, string> = {};
 
 interface RejectedSignalAttempt {
   signalKey: string;
@@ -4396,6 +4594,7 @@ const candleCacheSource: Record<SymbolEpic, 'NONE' | 'CACHED_SEED' | 'CAPITAL' |
   USOIL: 'NONE',
 };
 
+export const BAR_INTERVAL_SEC = 900;
 const lastCapitalCandleFetchTs: Record<SymbolEpic, number> = {
   XAUUSD: 0,
   US100: 0,
@@ -4405,10 +4604,105 @@ const lastCapitalCandleFetchTs: Record<SymbolEpic, number> = {
 };
 
 const lastDhanCandleFetchTs: Record<SymbolEpic, number> = {};
+const lastYahooCandleFetchTs: Record<SymbolEpic, number> = {};
+const lastExnessFullBackfillAttemptTs: Record<SymbolEpic, number> = {};
+const lastFetched15mBucket: Record<SymbolEpic, number> = {
+  XAUUSD: 0,
+  US100: 0,
+  ETHUSD: 0,
+  BTCUSD: 0,
+  USOIL: 0,
+};
+
+let lastCronOrBoundarySweepAt: string | null = null;
+let lastCronSweepCompletedMs = 0;
+let cronSweepInFlight: Promise<void> | null = null;
+
+export function getCurrent15mBucketStartSec(nowMs = Date.now()): number {
+  return Math.floor(Math.floor(nowMs / 1000) / BAR_INTERVAL_SEC) * BAR_INTERVAL_SEC;
+}
+
+export function isLiveBarConfirmed(barTimestampSec: number, nowSec = Math.floor(Date.now() / 1000)): boolean {
+  return (
+    Number.isFinite(barTimestampSec) &&
+    barTimestampSec > 0 &&
+    barTimestampSec % BAR_INTERVAL_SEC === 0 &&
+    barTimestampSec + BAR_INTERVAL_SEC <= nowSec
+  );
+}
+
+export function shouldBypassCandleFetchCooldown(
+  epic: SymbolEpic,
+  lastFetchMs: number,
+  cooldownMs: number,
+  nowMs = Date.now(),
+  forceBoundary = false
+): boolean {
+  if (forceBoundary) return true;
+  if (nowMs - (lastFetchMs || 0) >= cooldownMs) return true;
+  const nowSec = Math.floor(nowMs / 1000);
+  const curBucket = getCurrent15mBucketStartSec(nowMs);
+  if ((lastFetched15mBucket[epic] || 0) < curBucket) {
+    return true;
+  }
+  // 0-10s post-close retry window if latest confirmed bar hasn't covered just-closed (curBucket - 900) candle
+  if (nowSec - curBucket <= 10) {
+    const cached = candleCache[epic] || [];
+    const lastConfirmed = cached.length > 0 ? [...cached].reverse().find(c => c.confirmed !== false) : undefined;
+    if (!lastConfirmed || lastConfirmed.timestamp < curBucket - BAR_INTERVAL_SEC) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function updateFetched15mBucketAfterSync(epic: SymbolEpic, nowMs = Date.now()): void {
+  const nowSec = Math.floor(nowMs / 1000);
+  const curBucket = getCurrent15mBucketStartSec(nowMs);
+  const cached = candleCache[epic] || [];
+  const lastConfirmed = cached.length > 0 ? [...cached].reverse().find(c => c.confirmed !== false) : undefined;
+  const hasJustClosedBar = Boolean(lastConfirmed && lastConfirmed.timestamp >= curBucket - BAR_INTERVAL_SEC);
+  if (hasJustClosedBar || nowSec - curBucket > 10) {
+    lastFetched15mBucket[epic] = curBucket;
+  }
+}
+
+export function normalizeYahoo15mCandles(
+  timestamps: number[],
+  opens: number[],
+  highs: number[],
+  lows: number[],
+  closes: number[],
+  nowSec = Math.floor(Date.now() / 1000)
+): Array<{ timestamp: number; open: number; high: number; low: number; close: number; confirmed: boolean }> {
+  const out: Array<{ timestamp: number; open: number; high: number; low: number; close: number; confirmed: boolean }> = [];
+  for (let i = 0; i < timestamps.length; i++) {
+    const ts = Number(timestamps[i]);
+    if (!Number.isFinite(ts) || ts <= 0) continue;
+    // Exclude unaligned intra-bar Yahoo regularMarketTime snapshot tails
+    if (ts % BAR_INTERVAL_SEC !== 0) continue;
+    if (opens[i] == null || highs[i] == null || lows[i] == null || closes[i] == null) continue;
+    const o = Number(opens[i]);
+    const h = Number(highs[i]);
+    const l = Number(lows[i]);
+    const c = Number(closes[i]);
+    if (!(o > 0 && h > 0 && l > 0 && c > 0)) continue;
+    out.push({
+      timestamp: ts,
+      open: o,
+      high: h,
+      low: l,
+      close: c,
+      confirmed: isLiveBarConfirmed(ts, nowSec),
+    });
+  }
+  return out;
+}
 
 export const customInstrumentsRegistry: Record<string, CustomInstrumentMetadata> = {};
 
 const CUSTOM_EPIC_REGEX = /^[A-Z0-9._-]{2,32}$/;
+const CUSTOM_BROKER_EPIC_REGEX = /^[A-Z0-9._:/+#-]{2,48}$/;
 
 export function isCoreEpic(epic: string): boolean {
   return (CORE_EPICS as readonly string[]).includes(epic);
@@ -4469,7 +4763,7 @@ export function validateCustomInstrumentMetadata(entry: any): string | null {
   if (!epic || !CUSTOM_EPIC_REGEX.test(epic) || epic.includes('..') || isCoreEpic(epic)) {
     return `invalid custom epic "${entry.epic}"`;
   }
-  if (!brokerEpic || !CUSTOM_EPIC_REGEX.test(brokerEpic) || brokerEpic.includes('..')) {
+  if (!brokerEpic || !CUSTOM_BROKER_EPIC_REGEX.test(brokerEpic) || brokerEpic.includes('..')) {
     return `invalid custom brokerEpic "${entry.brokerEpic}"`;
   }
   if (typeof entry.name !== 'string' || !entry.name.trim()) {
@@ -4560,6 +4854,7 @@ export function registerCustomInstrumentInMemory(
   if (!(epic in consumedSignalKeys)) consumedSignalKeys[epic] = null;
   if (!(epic in manualConsumedSignalKeys)) manualConsumedSignalKeys[epic] = null;
   if (!(epic in firstCrossoverWaitSignalKey)) firstCrossoverWaitSignalKey[epic] = null;
+  if (!(epic in modeSwitchAnchorSignalKey)) modeSwitchAnchorSignalKey[epic] = null;
   if (!(epic in lastRejectedSignalAttempt)) lastRejectedSignalAttempt[epic] = null;
   if (!(epic in manualLastRejectedSignalAttempt)) manualLastRejectedSignalAttempt[epic] = null;
   if (!instrumentBrokerSpecs[epic]) {
@@ -4579,6 +4874,7 @@ export function registerCustomInstrumentInMemory(
   if (!candleCache[epic]) candleCache[epic] = [];
   if (!(epic in candleCacheSource)) candleCacheSource[epic] = 'NONE';
   if (!(epic in lastCapitalCandleFetchTs)) lastCapitalCandleFetchTs[epic] = 0;
+  if (!(epic in lastFetched15mBucket)) lastFetched15mBucket[epic] = 0;
 
   const portfolioRiskPct = Number(portfolios[0]?.riskPercent) > 0 ? Number(portfolios[0].riskPercent) : 1.0;
   const defaultPerLegPct = Number((portfolioRiskPct / 2).toFixed(4));
@@ -4732,6 +5028,7 @@ export function unregisterCustomInstrumentFromMemory(epicRaw: string): boolean {
   delete consumedSignalKeys[epic];
   delete manualConsumedSignalKeys[epic];
   delete firstCrossoverWaitSignalKey[epic];
+  delete modeSwitchAnchorSignalKey[epic];
   delete lastRejectedSignalAttempt[epic];
   delete manualLastRejectedSignalAttempt[epic];
   delete instrumentBrokerSpecs[epic];
@@ -4744,6 +5041,9 @@ export function unregisterCustomInstrumentFromMemory(epicRaw: string): boolean {
   delete candleCache[epic];
   delete candleCacheSource[epic];
   delete lastCapitalCandleFetchTs[epic];
+  delete lastFetched15mBucket[epic];
+  delete lastOrderAuditBySymbol[epic];
+  delete lastLoggedSetupKeyBySymbol[epic];
 
   if (selectedEpicState === epic) {
     selectedEpicState = 'XAUUSD';
@@ -5080,7 +5380,8 @@ export async function runWeekendGapShieldSweepIfDue(nowMs: number = Date.now()):
 
 export async function persistSymbolConfigsDurably(
   epic: SymbolEpic | 'ALL',
-  context: string
+  context: string,
+  options?: { immediate?: boolean }
 ): Promise<{ ok: boolean; reason?: string }> {
   const serializedConfigs: Record<string, any> = {};
   const serializedModeVersions: Record<string, number> = {};
@@ -5094,16 +5395,23 @@ export async function persistSymbolConfigsDurably(
   let savedToFirestore = false;
   let lastReason: string | undefined;
 
-  // Always persist operator symbol configs (AUTO/MANUAL, lot sizes) & protection settings directly
-  // to Firestore youtra_operator_prefs/primary — even in STANDALONE_DIRECT_MODE!
+  // Always persist operator symbol configs (AUTO/MANUAL, lot sizes), custom instruments & protection settings
+  // directly to Firestore youtra_operator_prefs/primary — even in STANDALONE_DIRECT_MODE!
   if (process.env.CANDIDATE_VERIFICATION_MODE !== 'true' && !activeTestBrokerAdapter) {
-    saveOperatorPrefsToFirestoreAsync({
+    const prefsPayload = {
       symbolConfigs: serializedConfigs,
       modeVersions: serializedModeVersions,
+      customInstruments: { ...customInstrumentsRegistry },
       protectionSettings: { ...protectionSettings },
       updatedAtMs: Date.now(),
       updatedAt: new Date().toISOString(),
+    };
+    const prefsOk = await saveOperatorPrefsToFirestoreAsync(prefsPayload, {
+      immediate: Boolean(options?.immediate),
     });
+    if (prefsOk) {
+      savedToFirestore = true;
+    }
   }
 
   if (isLeaderWorker && leaderFencingToken > 0 && !isShuttingDown) {
@@ -5458,6 +5766,18 @@ export async function restoreDurableTradingStateBeforeExecution(): Promise<{
             typeof savedCfg.greenCover === 'number' && savedCfg.greenCover > 0
               ? savedCfg.greenCover
               : curCfg.greenCover,
+          autoSwitchedAt:
+            typeof savedCfg.autoSwitchedAt === 'string'
+              ? savedCfg.autoSwitchedAt
+              : savedCfg.autoSwitchedAt === null
+              ? null
+              : curCfg.autoSwitchedAt ?? null,
+          modeChangedBy:
+            typeof savedCfg.modeChangedBy === 'string'
+              ? savedCfg.modeChangedBy
+              : savedCfg.modeChangedBy === null
+              ? null
+              : curCfg.modeChangedBy ?? null,
           useHighLow: false,
         };
       }
@@ -5735,8 +6055,10 @@ export function savePersistentStateLocalOnly() {
       consumedSignalKeys,
       manualConsumedSignalKeys,
       firstCrossoverWaitSignalKey,
+      modeSwitchAnchorSignalKey,
       lastRejectedSignalAttempt,
       manualLastRejectedSignalAttempt,
+      lastOrderAuditBySymbol,
       instrumentBrokerSpecs,
       manualDealRegistry,
       stagedChartTickets,
@@ -5898,52 +6220,62 @@ function loadPersistentState() {
         if (!p || typeof p !== 'object') return false;
         // Always drop the legacy single-account placeholder when starting fresh without env creds
         if (p.id === 'live-sanjay-1' && !hasEnvCreds) return false;
-        // Without env creds on boot, do not resurrect stale disconnected accounts with empty server sessions
-        if (!hasEnvCreds && isDirectStandaloneMode()) return false;
         return true;
       });
 
-      portfolios = cleaned.map((p: any, idx: number): LivePortfolio => ({
-        id: String(p.id || `member-${idx + 1}`),
-        name: String(p.name || (idx === 0 ? 'Admin Account (Live)' : `Member ${idx + 1}`)),
-        role: p.role === 'ADMIN' || p.role === 'MEMBER' ? p.role : idx === 0 ? 'ADMIN' : 'MEMBER',
-        identifier: idx === 0 ? envId : '',
-        password: idx === 0 ? envPw : '',
-        apiKey: idx === 0 ? envKey : '',
-        accountId: p.accountId || (idx === 0 ? (process.env.CAPITAL_ACCOUNT_ID || '').trim() : ''),
-        cst: '',
-        securityToken: '',
-        currency: p.currency || 'USD',
-        balance: Number(p.balance) || 0,
-        equity: Number(p.equity) || 0,
-        availableMargin: Number(p.availableMargin) || 0,
-        marginUsed: Number(p.marginUsed) || 0,
-        dayStartEquity: Number(p.dayStartEquity) || 0,
-        realizedPnl: Number(p.realizedPnl) || 0,
-        unrealizedPnl: Number(p.unrealizedPnl) || 0,
-        totalPnl: Number(p.totalPnl) || 0,
-        openPositionsCount: Number(p.openPositionsCount) || 0,
-        workingOrdersCount: Number(p.workingOrdersCount) || 0,
-        copyTradingEnabled: p.copyTradingEnabled !== false,
-        lotMultiplier:
-          typeof p.lotMultiplier === 'number' && p.lotMultiplier > 0 ? Number(p.lotMultiplier) : 1,
-        hedgingMode: Boolean(p.hedgingMode ?? true),
-        connected: idx === 0 && hasEnvCreds ? Boolean(p.connected) : false,
-        riskMode: p.riskMode || 'percent_capital',
-        riskPercent: Number(p.riskPercent) > 0 ? Number(p.riskPercent) : 1.0,
-        maxMarginAllocationUsd:
-          typeof p.maxMarginAllocationUsd === 'number' && p.maxMarginAllocationUsd > 0
-            ? Number(p.maxMarginAllocationUsd)
-            : typeof raw.maxMarginAllocationUsd === 'number' && raw.maxMarginAllocationUsd > 0
-            ? Number(raw.maxMarginAllocationUsd)
-            : DEFAULT_MAX_MARGIN_ALLOCATION_USD,
-        leverage: Number(p.leverage) || 0,
-        symbols: Array.isArray(p.symbols) && p.symbols.length > 0 ? p.symbols : validEpics,
-        circuitBreaker: Boolean(p.circuitBreaker),
-        connectedAt: p.connectedAt || null,
-        lastSyncAt: p.lastSyncAt || null,
-        lastError: p.lastError || null,
-      }));
+      portfolios = cleaned.map((p: any, idx: number): LivePortfolio => {
+        const brokerType: SupportedBrokerType =
+          p.brokerType === 'EXNESS' ? 'EXNESS' : p.brokerType === 'DHAN' ? 'DHAN' : 'CAPITAL_COM';
+        const isPrimaryCapEnv = brokerType === 'CAPITAL_COM' && idx === 0 && hasEnvCreds;
+        return {
+          id: String(p.id || `member-${idx + 1}`),
+          name: String(p.name || (idx === 0 ? 'Admin Account (Live)' : `Member ${idx + 1}`)),
+          brokerType,
+          ownerUserId: p.ownerUserId ?? null,
+          role: p.role === 'ADMIN' || p.role === 'MEMBER' ? p.role : idx === 0 ? 'ADMIN' : 'MEMBER',
+          identifier: isPrimaryCapEnv ? envId : '',
+          password: isPrimaryCapEnv ? envPw : '',
+          apiKey: isPrimaryCapEnv ? envKey : '',
+          accountId: p.accountId || (isPrimaryCapEnv ? (process.env.CAPITAL_ACCOUNT_ID || '').trim() : ''),
+          cst: '',
+          securityToken: '',
+          exnessDiscoveryUrl: brokerType === 'EXNESS' ? p.exnessDiscoveryUrl || '' : undefined,
+          exnessAccessPoint: brokerType === 'EXNESS' ? p.exnessAccessPoint || '' : undefined,
+          dhanProductType: brokerType === 'DHAN' ? normalizeDhanProductType(p.dhanProductType) : undefined,
+          dhanTokenExpiresAt: brokerType === 'DHAN' ? p.dhanTokenExpiresAt || null : undefined,
+          currency: p.currency || (brokerType === 'DHAN' ? 'INR' : 'USD'),
+          balance: Number(p.balance) || 0,
+          equity: Number(p.equity) || 0,
+          availableMargin: Number(p.availableMargin) || 0,
+          marginUsed: Number(p.marginUsed) || 0,
+          dayStartEquity: Number(p.dayStartEquity) || 0,
+          realizedPnl: Number(p.realizedPnl) || 0,
+          unrealizedPnl: Number(p.unrealizedPnl) || 0,
+          totalPnl: Number(p.totalPnl) || 0,
+          openPositionsCount: Number(p.openPositionsCount) || 0,
+          workingOrdersCount: Number(p.workingOrdersCount) || 0,
+          copyTradingEnabled: p.copyTradingEnabled !== false,
+          lotMultiplier:
+            typeof p.lotMultiplier === 'number' && p.lotMultiplier > 0 ? Number(p.lotMultiplier) : 1,
+          hedgingMode: Boolean(p.hedgingMode ?? brokerType !== 'DHAN'),
+          connected: isPrimaryCapEnv ? Boolean(p.connected) : false,
+          manuallyDisconnected: Boolean(p.manuallyDisconnected),
+          riskMode: p.riskMode || 'percent_capital',
+          riskPercent: Number(p.riskPercent) > 0 ? Number(p.riskPercent) : 1.0,
+          maxMarginAllocationUsd:
+            typeof p.maxMarginAllocationUsd === 'number' && p.maxMarginAllocationUsd > 0
+              ? Number(p.maxMarginAllocationUsd)
+              : typeof raw.maxMarginAllocationUsd === 'number' && raw.maxMarginAllocationUsd > 0
+              ? Number(raw.maxMarginAllocationUsd)
+              : DEFAULT_MAX_MARGIN_ALLOCATION_USD,
+          leverage: Number(p.leverage) || 0,
+          symbols: Array.isArray(p.symbols) && p.symbols.length > 0 ? p.symbols : validEpics,
+          circuitBreaker: Boolean(p.circuitBreaker),
+          connectedAt: p.connectedAt || null,
+          lastSyncAt: p.lastSyncAt || null,
+          lastError: p.lastError || null,
+        };
+      });
       if (!hasEnvCreds) {
         authStatus = 'DISCONNECTED';
       }
@@ -6029,6 +6361,23 @@ function loadPersistentState() {
       for (const ep of validEpics) {
         if (raw.firstCrossoverWaitSignalKey[ep] !== undefined) {
           firstCrossoverWaitSignalKey[ep] = raw.firstCrossoverWaitSignalKey[ep];
+        }
+      }
+    }
+    if (raw.modeSwitchAnchorSignalKey) {
+      for (const ep of validEpics) {
+        if (raw.modeSwitchAnchorSignalKey[ep] !== undefined) {
+          modeSwitchAnchorSignalKey[ep] = raw.modeSwitchAnchorSignalKey[ep];
+        }
+      }
+    }
+    if (raw.lastOrderAuditBySymbol && typeof raw.lastOrderAuditBySymbol === 'object') {
+      for (const ep of validEpics) {
+        if (raw.lastOrderAuditBySymbol[ep] && typeof raw.lastOrderAuditBySymbol[ep].sentAt === 'string') {
+          lastOrderAuditBySymbol[ep] = {
+            sentAt: raw.lastOrderAuditBySymbol[ep].sentAt,
+            triggerBrickTime: raw.lastOrderAuditBySymbol[ep].triggerBrickTime ?? null,
+          };
         }
       }
     }
@@ -6159,7 +6508,7 @@ function loadPersistentState() {
         const epMap = raw.renkoCheckpoints[ep];
         if (epMap && typeof epMap === 'object') {
           const cleaned: SymbolRenkoCheckpoints = {};
-          for (const src of ['CAPITAL', 'YAHOO'] as RenkoDataSourceKey[]) {
+          for (const src of ['CAPITAL', 'EXNESS', 'DHAN', 'YAHOO'] as RenkoDataSourceKey[]) {
             const cp = epMap[src];
             if (
               cp &&
@@ -6368,7 +6717,7 @@ async function persistRenkoCheckpointsToVault(force: boolean = false): Promise<v
       if (!epMap) continue;
       compact[ep] = {};
       digestInput[ep] = {};
-      for (const src of ['CAPITAL', 'YAHOO'] as RenkoDataSourceKey[]) {
+      for (const src of ['CAPITAL', 'EXNESS', 'DHAN', 'YAHOO'] as RenkoDataSourceKey[]) {
         const cp = epMap[src];
         if (cp) {
           compact[ep][src] = {
@@ -6408,7 +6757,7 @@ async function hydrateBrokerCredsFromVault(): Promise<void> {
         for (const ep of validEpics) {
           const vaultEpMap = vRes.data.renkoCheckpoints[ep];
           if (!vaultEpMap || typeof vaultEpMap !== 'object') continue;
-          for (const src of ['CAPITAL', 'YAHOO'] as RenkoDataSourceKey[]) {
+          for (const src of ['CAPITAL', 'EXNESS', 'DHAN', 'YAHOO'] as RenkoDataSourceKey[]) {
             const vCp = vaultEpMap[src];
             const localCp = renkoCheckpoints[ep]?.[src];
             if (
@@ -6920,6 +7269,10 @@ async function ensureMemberCapitalSession(
 }
 
 async function syncSingleMemberAccount(acct: LivePortfolio): Promise<{ ok: boolean; error?: string }> {
+  if (acct.manuallyDisconnected) {
+    acct.connected = false;
+    return { ok: false, error: 'Account is manually paused by user.' };
+  }
   if (secondaryMemberTransportForTest) {
     const r = await secondaryMemberTransportForTest({ portfolio: acct, action: 'SYNC' });
     if (!r.ok) {
@@ -7394,9 +7747,10 @@ let lastSecondaryMemberSyncMs = 0;
 
 async function syncSecondaryMemberAccounts(force = false): Promise<void> {
   const primaryCap = getPrimaryCapitalPortfolio();
-  // Sync ALL Exness & Dhan accounts (even if at index 0) PLUS any secondary Capital.com accounts
+  // Sync ALL active Exness & Dhan accounts (even if at index 0) PLUS any active secondary Capital.com accounts,
+  // while strictly skipping accounts that the user/admin manually disconnected (paused).
   const targets = portfolios.filter(
-    acct => acct.brokerType === 'EXNESS' || acct.brokerType === 'DHAN' || acct !== primaryCap
+    acct => !acct.manuallyDisconnected && (acct.brokerType === 'EXNESS' || acct.brokerType === 'DHAN' || acct !== primaryCap)
   );
   if (targets.length === 0) return;
   const now = Date.now();
@@ -13456,6 +13810,8 @@ export function evaluateSupertrendGate(sym: SymbolMarket): {
   sellEntryPassed: boolean;
   buyExitPassed: boolean;
   sellExitPassed: boolean;
+  evalBrickTs: number | null;
+  evalBrickTime: string | null;
 } {
   const enabled = Boolean(sym.config.useSupertrend);
   const confirmedBricks = Array.isArray(sym.bricksHistory)
@@ -13471,6 +13827,8 @@ export function evaluateSupertrendGate(sym: SymbolMarket): {
       sellEntryPassed: !enabled,
       buyExitPassed: !enabled,
       sellExitPassed: !enabled,
+      evalBrickTs: null,
+      evalBrickTime: null,
     };
   }
   const stMap = computeSupertrend(
@@ -13491,6 +13849,8 @@ export function evaluateSupertrendGate(sym: SymbolMarket): {
       sellEntryPassed: true,
       buyExitPassed: true,
       sellExitPassed: true,
+      evalBrickTs: lastBrick.timestamp || null,
+      evalBrickTime: lastBrick.time || null,
     };
   }
   if (stVal === null || !Number.isFinite(stVal)) {
@@ -13502,6 +13862,8 @@ export function evaluateSupertrendGate(sym: SymbolMarket): {
       sellEntryPassed: false,
       buyExitPassed: false,
       sellExitPassed: false,
+      evalBrickTs: lastBrick.timestamp || null,
+      evalBrickTime: lastBrick.time || null,
     };
   }
   const closePx = lastBrick.close;
@@ -13513,6 +13875,8 @@ export function evaluateSupertrendGate(sym: SymbolMarket): {
     sellEntryPassed: closePx < stVal,
     buyExitPassed: closePx < stVal,
     sellExitPassed: closePx > stVal,
+    evalBrickTs: lastBrick.timestamp || null,
+    evalBrickTime: lastBrick.time || null,
   };
 }
 
@@ -13580,20 +13944,41 @@ export async function submitAutonomousLeg1Order(
       return false;
     }
   } else {
+    const ownerBroker = getSymbolOwnerBroker(sym.epic);
+    if (!activeTestBrokerAdapter && (ownerBroker === 'EXNESS' || ownerBroker === 'DHAN')) {
+      await syncSecondaryMemberAccounts(true).catch(() => {});
+      const liveItemsAfterSync = getAllLiveBrokerPositionsForEpic(sym.epic).filter(
+        p =>
+          p.epic === sym.epic &&
+          (p.origin === 'AUTO' ||
+            p.origin === 'MANUAL' ||
+            isExplicitlyBotOwnedDeal(p.dealId || p.id, sym.epic, 'AUTO') ||
+            isExplicitlyBotOwnedDeal(p.dealId || p.id, sym.epic, 'MANUAL')) &&
+          (p.orderStatus === 'FILLED' || p.orderStatus === 'WORKING')
+      );
+      if (liveItemsAfterSync.length > 0) {
+        const dupReason = `Duplicate ${ownerBroker} exposure detected after live sync (${liveItemsAfterSync.length} active position/working order on ${sym.epic}).`;
+        recordRejectedSignalAttempt(sym.epic, signalKey, sym.totalBricks, 'DUPLICATE_ORDER_RESPONSE', dupReason, bucket);
+        resetWaveToIdleAfterRejection(sym.epic, sym, bucket);
+        return false;
+      }
+    }
     if (!activeTestBrokerAdapter && authStatus !== 'CONNECTED') {
       const capPrimary = getPrimaryCapitalPortfolio();
       if (capPrimary?.apiKey) {
         await ensureCapitalSession(capPrimary);
       } else if (getPrimaryExnessPortfolio()) {
         await syncPrimaryExnessBrokerState(false);
+      } else if (getPrimaryDhanPortfolio()) {
+        await syncPrimaryDhanBrokerState(false);
       }
     }
     // Mandatory Backend Execution Authorization Check (Requirement 6)
     const auth = authorizeAutonomousExecution(sym.epic, expectedModeVersion, ws.waveId, 'AUTO', `${direction} 1 (Leg 1)`);
     if (!auth.authorized) {
-      if (auth.reason) {
-        instrumentDiagnostics[sym.epic].rejectionReason = auth.reason;
-      }
+      const authReason = auth.reason || `Execution authorization failed for ${sym.epic} ${direction} 1`;
+      instrumentDiagnostics[sym.epic].rejectionReason = authReason;
+      recordRejectedSignalAttempt(sym.epic, signalKey, sym.totalBricks, 'EXPIRED_SESSION', authReason, bucket);
       resetWaveToIdleAfterRejection(sym.epic, sym, bucket);
       return false;
     }
@@ -13642,6 +14027,17 @@ export async function submitAutonomousLeg1Order(
       resetWaveToIdleAfterRejection(sym.epic, sym, bucket);
       savePersistentState();
       return false;
+    }
+
+    const setupLogKey = `${bucket}:${signalKey}`;
+    if (lastLoggedSetupKeyBySymbol[sym.epic] !== setupLogKey) {
+      lastLoggedSetupKeyBySymbol[sym.epic] = setupLogKey;
+      addLog(
+        'INFO',
+        'Wave-State',
+        sym.epic,
+        `[${ws.state}] (${bucket} initiated) ${direction === 'BUY' ? `${sym.greenRun} GREEN` : `${sym.redRun} RED`} bricks closed @ $${sym.lastClose}. Leg 1 Limit: $${ws.leg1SetupPrice} (5-Brick TP: $${ws.leg1TargetTp}, SL: ${bucket === 'MANUAL' ? `$${ws.reversalExitPrice}` : 'None'}), Leg 2 Midpoint: $${ws.leg2MidpointPrice} (TP: ${(ws.leg2TargetTp ?? 0) > 0 ? `$${ws.leg2TargetTp}` : 'None'}, SL: ${bucket === 'MANUAL' ? `$${ws.reversalExitPrice}` : 'None'}).`
+      );
     }
 
     // 2. Pre-submit Capital.com LIMIT price validation:
@@ -13766,15 +14162,19 @@ export async function submitAutonomousLeg1Order(
         // Re-verify authorization immediately prior to broker call
         const authPre = authorizeAutonomousExecution(sym.epic, expectedModeVersion, ws.waveId, 'AUTO', `${direction} 1`);
         if (!authPre.authorized) {
+          const authPreReason = authPre.reason || `Pre-submit authorization failed for ${sym.epic} ${direction} 1`;
+          instrumentDiagnostics[sym.epic].rejectionReason = authPreReason;
+          recordRejectedSignalAttempt(sym.epic, signalKey, sym.totalBricks, 'EXPIRED_SESSION', authPreReason, bucket);
           resetWaveToIdleAfterRejection(sym.epic, sym, bucket);
           return false;
         }
 
         const leasePre = await verifyExecutionLeasePreFlight(sym.epic, `SUBMIT_LEG1_${direction}`);
         if (!leasePre.ok) {
-          instrumentDiagnostics[sym.epic].rejectionReason =
-            leasePre.reason || 'Fencing lease pre-flight verification failed';
-          addLog('ERROR', 'Fencing-Guard', sym.epic, `[FENCING_REJECTED] Aborting Leg 1 order submission: ${leasePre.reason}`);
+          const leaseReason = leasePre.reason || 'Fencing lease pre-flight verification failed';
+          instrumentDiagnostics[sym.epic].rejectionReason = leaseReason;
+          addLog('ERROR', 'Fencing-Guard', sym.epic, `[FENCING_REJECTED] Aborting Leg 1 order submission: ${leaseReason}`);
+          recordRejectedSignalAttempt(sym.epic, signalKey, sym.totalBricks, 'EXPIRED_SESSION', leaseReason, bucket);
           resetWaveToIdleAfterRejection(sym.epic, sym, bucket);
           return false;
         }
@@ -13888,6 +14288,14 @@ export async function submitAutonomousLeg1Order(
         diag.lastBrokerOrderResult = res.filledImmediately ? 'ACCEPTED_AND_FILLED' : `ACCEPTED (${res.dealId})`;
         diag.rejectionCategory = 'NONE';
         diag.rejectionReason = null;
+        const orderAuditEntry = {
+          sentAt: new Date().toISOString(),
+          triggerBrickTime: sym.lastConfirmedBrickTime || null,
+        };
+        lastOrderAuditBySymbol[sym.epic] = orderAuditEntry;
+        diag.lastOrderSentAt = orderAuditEntry.sentAt;
+        diag.lastOrderTriggerBrickTime = orderAuditEntry.triggerBrickTime;
+        savePersistentStateLocalOnly();
 
         await securityStore.updateExecutionIntentStatus(deterministicIntentId, 'CONFIRMED', {
           brokerDealId: res.dealId,
@@ -14121,14 +14529,18 @@ export async function submitAutonomousLeg1Order(
       if (!isUserInitiated) {
         const authPre = authorizeAutonomousExecution(sym.epic, expectedModeVersion, ws.waveId, 'AUTO', `${direction} 1 (Market Fallback)`);
         if (!authPre.authorized) {
+          const authPreReason = authPre.reason || `Market fallback authorization failed for ${sym.epic} ${direction} 1`;
+          instrumentDiagnostics[sym.epic].rejectionReason = authPreReason;
+          recordRejectedSignalAttempt(sym.epic, signalKey, sym.totalBricks, 'EXPIRED_SESSION', authPreReason, bucket);
           resetWaveToIdleAfterRejection(sym.epic, sym, bucket);
           return false;
         }
         const leasePre = await verifyExecutionLeasePreFlight(sym.epic, `SUBMIT_LEG1_MKT_${direction}`);
         if (!leasePre.ok) {
-          instrumentDiagnostics[sym.epic].rejectionReason =
-            leasePre.reason || 'Fencing lease pre-flight verification failed';
-          addLog('ERROR', 'Fencing-Guard', sym.epic, `[FENCING_REJECTED] Aborting Leg 1 MARKET fallback: ${leasePre.reason}`);
+          const leaseReason = leasePre.reason || 'Fencing lease pre-flight verification failed';
+          instrumentDiagnostics[sym.epic].rejectionReason = leaseReason;
+          addLog('ERROR', 'Fencing-Guard', sym.epic, `[FENCING_REJECTED] Aborting Leg 1 MARKET fallback: ${leaseReason}`);
+          recordRejectedSignalAttempt(sym.epic, signalKey, sym.totalBricks, 'EXPIRED_SESSION', leaseReason, bucket);
           resetWaveToIdleAfterRejection(sym.epic, sym, bucket);
           return false;
         }
@@ -14247,6 +14659,14 @@ export async function submitAutonomousLeg1Order(
         diag.lastBrokerOrderResult = `MARKET_FALLBACK_FILLED (${mktRes.dealId})`;
         diag.rejectionCategory = 'NONE';
         diag.rejectionReason = null;
+        const mktOrderAuditEntry = {
+          sentAt: new Date().toISOString(),
+          triggerBrickTime: sym.lastConfirmedBrickTime || null,
+        };
+        lastOrderAuditBySymbol[sym.epic] = mktOrderAuditEntry;
+        diag.lastOrderSentAt = mktOrderAuditEntry.sentAt;
+        diag.lastOrderTriggerBrickTime = mktOrderAuditEntry.triggerBrickTime;
+        savePersistentStateLocalOnly();
 
         await securityStore.updateExecutionIntentStatus(mktIntentId, 'CONFIRMED', {
           brokerDealId: mktRes.dealId,
@@ -14846,9 +15266,41 @@ function updateDiagnosticsForSymbol(
       ? validateStopLevelForBroker(sym, dir, entry1, stopLv)
       : { valid: true, category: 'NONE' as RejectionCategory, reason: null as string | null };
 
+  const confirmedBricks = Array.isArray(sym.bricksHistory)
+    ? sym.bricksHistory.filter(b => b.confirmed !== false)
+    : [];
+  const latestConfirmedBrick = confirmedBricks.length > 0 ? confirmedBricks[confirmedBricks.length - 1] : null;
+  let firstQualBrick: RenkoBrick | null = null;
+  if (sym.trend === 1 && sym.greenRun >= sym.config.greenBuy && confirmedBricks.length >= sym.greenRun) {
+    const firstQualIdx = confirmedBricks.length - (sym.greenRun - sym.config.greenBuy + 1);
+    firstQualBrick = firstQualIdx >= 0 && firstQualIdx < confirmedBricks.length ? confirmedBricks[firstQualIdx] : latestConfirmedBrick;
+  } else if (sym.trend === -1 && sym.redRun >= sym.config.redSell && confirmedBricks.length >= sym.redRun) {
+    const firstQualIdx = confirmedBricks.length - (sym.redRun - sym.config.redSell + 1);
+    firstQualBrick = firstQualIdx >= 0 && firstQualIdx < confirmedBricks.length ? confirmedBricks[firstQualIdx] : latestConfirmedBrick;
+  }
+
   diag.mode = sym.config.autoMode ? 'AUTO' : 'MANUAL';
+  diag.autoSwitchedAt = sym.config.autoSwitchedAt ?? null;
+  diag.modeChangedBy = sym.config.modeChangedBy ?? null;
   diag.globalPaused = globalPaused;
   diag.lastConfirmedBrickTime = sym.lastConfirmedBrickTime || null;
+  diag.lastConfirmedBrickCloseTs = latestConfirmedBrick?.timestamp ?? null;
+  diag.firstQualifiedSignalTs = firstQualBrick?.timestamp ?? null;
+  diag.firstQualifiedSignalTime = firstQualBrick?.time ?? null;
+  diag.decidingBrickCloseTs = diag.firstQualifiedSignalTs ?? latestConfirmedBrick?.timestamp ?? null;
+  diag.decidingBrickCloseTime = diag.firstQualifiedSignalTime ?? sym.lastConfirmedBrickTime ?? null;
+  diag.latestConfirmedCandleCloseTs =
+    sym.lastConfirmedCandleCloseTs ??
+    (sym.lastConfirmedCandleTs ? sym.lastConfirmedCandleTs + BAR_INTERVAL_SEC : null);
+  diag.latestConfirmedCandleCloseTime =
+    sym.lastConfirmedCandleCloseTime ??
+    (diag.latestConfirmedCandleCloseTs
+      ? formatDubaiTime(new Date(diag.latestConfirmedCandleCloseTs * 1000), {
+          hour12: false,
+          includeSeconds: false,
+          includeZone: false,
+        })
+      : null);
   diag.lastConfirmedBrickClose = sym.lastClose;
   diag.greenRun = sym.greenRun;
   diag.redRun = sym.redRun;
@@ -14862,6 +15314,10 @@ function updateDiagnosticsForSymbol(
   diag.supertrendValue = stGate.value;
   diag.supertrendDirection = stGate.direction;
   diag.supertrendGatePassed = stEntryPassed;
+  diag.supertrendEvalCloseTs = stGate.enabled ? stGate.evalBrickTs : null;
+  diag.supertrendEvalCloseTime = stGate.enabled ? stGate.evalBrickTime : null;
+  diag.lastOrderSentAt = lastOrderAuditBySymbol[epic]?.sentAt ?? null;
+  diag.lastOrderTriggerBrickTime = lastOrderAuditBySymbol[epic]?.triggerBrickTime ?? null;
   diag.waveState = ws.state;
   diag.proposedEntryPrice = entry1;
   diag.bid = sym.bid;
@@ -14921,6 +15377,8 @@ function updateDiagnosticsForSymbol(
         : dir === 'BUY'
         ? `Blocked [SUPERTREND_FILTER]: Brick close $${sym.lastClose} must be above Supertrend $${stGate.value}`
         : `Blocked [SUPERTREND_FILTER]: Brick close $${sym.lastClose} must be below Supertrend $${stGate.value}`;
+  } else if (currentSignalKey && modeSwitchAnchorSignalKey[epic] === currentSignalKey) {
+    diag.blockingCondition = 'Mode-switch anchor — waiting for next new signal';
   } else if (currentSignalKey && firstCrossoverWaitSignalKey[epic] === currentSignalKey) {
     diag.blockingCondition = 'entryMode=first_crossover — waiting for fresh crossover';
   } else if (currentSignalKey && consumedSignalKeys[epic] === currentSignalKey) {
@@ -15357,13 +15815,6 @@ export async function initiateUnifiedStrategyExecution(params: {
   ws.leg2ActualEntryPrice = 0;
   ws.reversalExitPrice = direction === 'BUY' ? sym.longRevExit : sym.shortRevExit;
   ws.updatedAt = new Date().toISOString();
-
-  addLog(
-    'INFO',
-    'Wave-State',
-    epic,
-    `[${ws.state}] (${bucket} initiated) ${direction === 'BUY' ? `${sym.greenRun} GREEN` : `${sym.redRun} RED`} bricks closed @ $${lc}. Leg 1 Limit: $${ws.leg1SetupPrice} (5-Brick TP: $${ws.leg1TargetTp}, SL: ${bucket === 'MANUAL' ? `$${ws.reversalExitPrice}` : 'None'}), Leg 2 Midpoint: $${ws.leg2MidpointPrice} (TP: ${ws.leg2TargetTp > 0 ? `$${ws.leg2TargetTp}` : 'None'}, SL: ${bucket === 'MANUAL' ? `$${ws.reversalExitPrice}` : 'None'}).`
-  );
 
   const submitted = await submitAutonomousLeg1Order(sym, direction, modeVersions[epic], resolvedSignalKey, {
     initiationMode,
@@ -16349,6 +16800,9 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
   if (firstCrossoverWaitSignalKey[epic] && firstCrossoverWaitSignalKey[epic] !== currentSignalKey) {
     firstCrossoverWaitSignalKey[epic] = null;
   }
+  if (modeSwitchAnchorSignalKey[epic] && modeSwitchAnchorSignalKey[epic] !== currentSignalKey) {
+    modeSwitchAnchorSignalKey[epic] = null;
+  }
   if (bState.lastRejectedSignalAttempt[epic] && bState.lastRejectedSignalAttempt[epic]!.signalKey !== currentSignalKey) {
     bState.lastRejectedSignalAttempt[epic] = null;
   }
@@ -16405,6 +16859,9 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
       if (isRunAlreadyConsumed(sigKey)) return false;
       if (autoOpenPositions.length > 0 || autoWorkingOrders.length > 0) return false;
       if (hasActiveManualWave() || hasAnyManualStrategyPosition()) return false;
+      if (modeSwitchAnchorSignalKey[epic] && modeSwitchAnchorSignalKey[epic] === sigKey) {
+        return false;
+      }
       if (sym.config.entryMode === 'first_crossover' && firstCrossoverWaitSignalKey[epic] === sigKey) {
         return false;
       }
@@ -16571,6 +17028,9 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
     } else if (hasActiveManualWave() || hasAnyManualStrategyPosition()) {
       decisionOutcome = 'SKIPPED';
       decisionReason = 'ACTIVE_MANUAL_STRATEGY_ON_SYMBOL';
+    } else if (currentSignalKey && modeSwitchAnchorSignalKey[epic] === currentSignalKey) {
+      decisionOutcome = 'SKIPPED';
+      decisionReason = `MODE_SWITCH_ANCHOR_WAIT_NEXT_SIGNAL(${currentSignalKey})`;
     } else if (sym.config.entryMode === 'first_crossover' && firstCrossoverWaitSignalKey[epic] === currentSignalKey) {
       decisionOutcome = 'SKIPPED';
       decisionReason = `FIRST_CROSSOVER_WAIT_NEXT_WAVE(${currentSignalKey})`;
@@ -16986,32 +17446,68 @@ export function computeSessionAtrAndBrickSize(
   }
 
   // 1,380 min (23h) / 15m candle cadence = 92 finalized bars per 23-hour session
+  const candleIntervalSec = candleIntervalMin * 60;
+  const bucketSec = safeTfMin * 60;
   const idealBarsPerSession = Math.max(1, Math.round(safeTfMin / candleIntervalMin));
-  const hasFull23hSession = finalizedCandles.length >= idealBarsPerSession;
-  const maxWindowBars = Math.max(idealBarsPerSession * 2, (safeAtrLen + 1) * idealBarsPerSession);
+  const latestConfirmedCloseSec = Number(finalizedCandles[finalizedCandles.length - 1].timestamp) + candleIntervalSec;
 
-  const atrWindowCandles = hasFull23hSession
-    ? finalizedCandles.length > maxWindowBars
-      ? finalizedCandles.slice(-maxWindowBars)
-      : finalizedCandles
-    : finalizedCandles;
+  // Group finalized candles into fixed epoch-aligned 23-hour (82,800s) buckets anchored to fixed UTC epoch boundaries,
+  // excluding the currently forming session bucket so atr23h & brickSize never shift every 15 minutes.
+  const bucketMap = new Map<number, typeof finalizedCandles>();
+  for (const c of finalizedCandles) {
+    const bStart = Math.floor(Number(c.timestamp) / bucketSec) * bucketSec;
+    const arr = bucketMap.get(bStart);
+    if (arr) {
+      arr.push(c);
+    } else {
+      bucketMap.set(bStart, [c]);
+    }
+  }
+  const minFullBucketBars = Math.max(4, Math.floor(idealBarsPerSession * 0.2));
+  const completedEpochBuckets = Array.from(bucketMap.entries())
+    .filter(([bStart]) => bStart + bucketSec <= latestConfirmedCloseSec)
+    .sort((a, b) => a[0] - b[0])
+    .map(([, bars]) => bars);
+  const fullCompletedEpochBuckets = completedEpochBuckets.filter(bars => bars.length >= minFullBucketBars);
 
-  const barsPerSession = hasFull23hSession
-    ? idealBarsPerSession
-    : Math.max(8, Math.floor(atrWindowCandles.length / Math.max(2, safeAtrLen + 1)));
-
-  // Align full sessions to the most recent completed candle when >= 1 full 23h session is available
-  const startOffset = hasFull23hSession ? atrWindowCandles.length % barsPerSession : 0;
   const sessionBars: Array<{ open: number; high: number; low: number; close: number }> = [];
-  for (let i = startOffset; i < atrWindowCandles.length; i += barsPerSession) {
-    const slice = atrWindowCandles.slice(i, i + barsPerSession);
-    if (!slice.length) continue;
-    sessionBars.push({
-      open: slice[0].open,
-      high: Math.max(...slice.map(x => x.high)),
-      low: Math.min(...slice.map(x => x.low)),
-      close: slice[slice.length - 1].close,
-    });
+  let barsPerSession = idealBarsPerSession;
+
+  if (fullCompletedEpochBuckets.length >= safeAtrLen + 1) {
+    const selectedBuckets = fullCompletedEpochBuckets.slice(-(safeAtrLen + 1));
+    for (const slice of selectedBuckets) {
+      sessionBars.push({
+        open: slice[0].open,
+        high: Math.max(...slice.map(x => x.high)),
+        low: Math.min(...slice.map(x => x.low)),
+        close: slice[slice.length - 1].close,
+      });
+    }
+  } else {
+    // Fallback for short synthetic test feeds (< ~7 days of bars)
+    const hasFull23hSession = finalizedCandles.length >= idealBarsPerSession;
+    const maxWindowBars = Math.max(idealBarsPerSession * 2, (safeAtrLen + 1) * idealBarsPerSession);
+    const atrWindowCandles = hasFull23hSession
+      ? finalizedCandles.length > maxWindowBars
+        ? finalizedCandles.slice(-maxWindowBars)
+        : finalizedCandles
+      : finalizedCandles;
+
+    barsPerSession = hasFull23hSession
+      ? idealBarsPerSession
+      : Math.max(8, Math.floor(atrWindowCandles.length / Math.max(2, safeAtrLen + 1)));
+
+    const startOffset = hasFull23hSession ? atrWindowCandles.length % barsPerSession : 0;
+    for (let i = startOffset; i < atrWindowCandles.length; i += barsPerSession) {
+      const slice = atrWindowCandles.slice(i, i + barsPerSession);
+      if (!slice.length) continue;
+      sessionBars.push({
+        open: slice[0].open,
+        high: Math.max(...slice.map(x => x.high)),
+        low: Math.min(...slice.map(x => x.low)),
+        close: slice[slice.length - 1].close,
+      });
+    }
   }
 
   let atr = 0;
@@ -17065,7 +17561,13 @@ export async function recomputeRenkoForSymbol(
       : candles.filter(c => c.confirmed !== false);
 
   if (!finalizedCandles.length) return;
-  sym.lastConfirmedCandleTs = finalizedCandles[finalizedCandles.length - 1].timestamp;
+  const latestCandleTs = finalizedCandles[finalizedCandles.length - 1].timestamp;
+  sym.lastConfirmedCandleTs = latestCandleTs;
+  sym.lastConfirmedCandleCloseTs = latestCandleTs + BAR_INTERVAL_SEC;
+  sym.lastConfirmedCandleCloseTime = formatDubaiTime(
+    new Date((latestCandleTs + BAR_INTERVAL_SEC) * 1000),
+    { hour12: false, includeSeconds: false, includeZone: false }
+  );
 
   // Resolve active data source and enforce strict CACHED_SEED vs CAPITAL vs YAHOO state isolation
   const isLiveCacheCall = candles === candleCache[sym.epic];
@@ -17132,6 +17634,10 @@ export async function recomputeRenkoForSymbol(
   const cpLookupSource: RenkoDataSourceKey | undefined =
     activeSource === 'CAPITAL' || activeSource === 'CACHED_SEED'
       ? 'CAPITAL'
+      : activeSource === 'EXNESS'
+      ? 'EXNESS'
+      : activeSource === 'DHAN'
+      ? 'DHAN'
       : activeSource === 'YAHOO'
       ? 'YAHOO'
       : undefined;
@@ -17221,7 +17727,8 @@ export async function recomputeRenkoForSymbol(
         const bOpen = rnd(startLv + dir * k * bs, sym.tick);
         const bClose = rnd(startLv + dir * (k + 1) * bs, sym.tick);
         totalBricks += 1;
-        const dObj = new Date(ts * 1000);
+        const brickCloseTs = ts + BAR_INTERVAL_SEC;
+        const dObj = new Date(brickCloseTs * 1000);
         const timeStr = formatDubaiTime(dObj, { hour12: false, includeSeconds: false, includeZone: false });
         bricks.push({
           index: totalBricks,
@@ -17231,7 +17738,7 @@ export async function recomputeRenkoForSymbol(
           high: Math.max(bOpen, bClose),
           low: Math.min(bOpen, bClose),
           time: timeStr,
-          timestamp: ts,
+          timestamp: brickCloseTs,
           confirmed: true,
         });
       }
@@ -17268,7 +17775,13 @@ export async function recomputeRenkoForSymbol(
     }
   }
 
-  if (activeSource === 'CAPITAL' || activeSource === 'CACHED_SEED' || activeSource === 'YAHOO') {
+  if (
+    activeSource === 'CAPITAL' ||
+    activeSource === 'EXNESS' ||
+    activeSource === 'DHAN' ||
+    activeSource === 'CACHED_SEED' ||
+    activeSource === 'YAHOO'
+  ) {
     const refBrickIndex = validCp ? validCp.checkpointBrickIndex : CANONICAL_RENKO_BRICK_INDEX_BASE;
     const refRawBricks = validCp ? rawBricksAtCp : bricks.length;
     const brickIndexOffset = refBrickIndex - refRawBricks;
@@ -17287,13 +17800,16 @@ export async function recomputeRenkoForSymbol(
     // Never overwrite or persist checkpoints when running in chartOnlyReadOnly mode or from CACHED_SEED
     const shouldSaveCp =
       !options?.chartOnlyReadOnly &&
-      (activeSource === 'CAPITAL' || activeSource === 'YAHOO') &&
+      (activeSource === 'CAPITAL' || activeSource === 'EXNESS' || activeSource === 'DHAN' || activeSource === 'YAHOO') &&
       bricks.length > 0 &&
       (!validCp ||
         latestConfirmedCandle.timestamp > validCp.checkpointTs ||
         validCp.recentBricks.length < Math.min(30, bricks.length));
 
-    if (shouldSaveCp && (activeSource === 'CAPITAL' || activeSource === 'YAHOO')) {
+    if (
+      shouldSaveCp &&
+      (activeSource === 'CAPITAL' || activeSource === 'EXNESS' || activeSource === 'DHAN' || activeSource === 'YAHOO')
+    ) {
       const nextCp: RenkoCanonicalCheckpoint = {
         version: 1,
         epic: sym.epic,
@@ -17458,15 +17974,20 @@ void initializeSafeReadOnlyRenkoChartHistory();
  * Marks historical completed 15m bars as `confirmed: true` and the currently forming 15m bar as `confirmed: false`
  * so unfinished candles never trigger confirmed Renko bricks!
  */
-export async function syncCapitalCandlesForSymbol(acct: LivePortfolio, epic: SymbolEpic): Promise<boolean> {
+export async function syncCapitalCandlesForSymbol(
+  acct: LivePortfolio,
+  epic: SymbolEpic,
+  forceBoundary = false
+): Promise<boolean> {
   if (!acct.apiKey || !acct.identifier || !acct.password) return false;
   const sym = symbolsState[epic];
   const brokerEpic = BROKER_EPIC_MAP[epic] || epic;
   const now = Date.now();
+  const nowSec = Math.floor(now / 1000);
   // First genuine live Capital.com connection MUST perform full historical backfill (never treat CACHED_SEED or YAHOO as completed CAPITAL backfill)
   const isInitialLoad = candleCacheSource[epic] !== 'CAPITAL' || candleCache[epic].length < 50;
 
-  if (!isInitialLoad && now - lastCapitalCandleFetchTs[epic] < 30000) {
+  if (!isInitialLoad && !shouldBypassCandleFetchCooldown(epic, lastCapitalCandleFetchTs[epic], 30_000, now, forceBoundary)) {
     return true;
   }
 
@@ -17486,7 +18007,14 @@ export async function syncCapitalCandlesForSymbol(acct: LivePortfolio, epic: Sym
         const close = rnd((Number(p.closePrice.bid) + Number(p.closePrice.ask)) / 2, sym.tick);
         const isLastFormingBar = isLatestPage && i === rawPrices.length - 1;
         if (open > 0 && high > 0 && low > 0 && close > 0) {
-          parsed.push({ timestamp: tsSec, open, high, low, close, confirmed: !isLastFormingBar });
+          parsed.push({
+            timestamp: tsSec,
+            open,
+            high,
+            low,
+            close,
+            confirmed: !isLastFormingBar && isLiveBarConfirmed(tsSec, nowSec),
+          });
         }
       }
       return parsed;
@@ -17561,22 +18089,23 @@ export async function syncCapitalCandlesForSymbol(acct: LivePortfolio, epic: Sym
       const parsed = parseRawCapitalBars(rawPrices, true);
       if (!parsed.length) return candleCacheSource[epic] === 'CAPITAL';
 
-      // Merge tail candles by timestamp; once a prior candle is no longer the last bar, it becomes confirmed & immutable!
+      // Merge tail candles by timestamp; once a prior candle is no longer the last bar AND wall-clock closed, it becomes confirmed & immutable!
       const existing = candleCache[epic];
       const latestTs = parsed[parsed.length - 1].timestamp;
       for (const bar of parsed) {
+        const barConfirmed = bar.timestamp < latestTs && isLiveBarConfirmed(bar.timestamp, nowSec);
         const idx = existing.findIndex(c => c.timestamp === bar.timestamp);
         if (idx >= 0) {
           // Requirement 1.5: Once a candle is confirmed, its historical OHLC values remain immutable
           if (!existing[idx].confirmed) {
-            existing[idx] = { ...bar, confirmed: bar.timestamp < latestTs };
+            existing[idx] = { ...bar, confirmed: barConfirmed };
           }
         } else if (existing.length === 0 || bar.timestamp > existing[existing.length - 1].timestamp) {
-          // Mark previous last bar as confirmed now that a newer bar has opened
+          // Mark previous last bar as confirmed now that a newer bar has opened (subject to wall-clock close)
           if (existing.length > 0) {
-            existing[existing.length - 1].confirmed = true;
+            existing[existing.length - 1].confirmed = isLiveBarConfirmed(existing[existing.length - 1].timestamp, nowSec);
           }
-          existing.push(bar);
+          existing.push({ ...bar, confirmed: barConfirmed });
         }
       }
       if (existing.length > 15000) {
@@ -17585,6 +18114,7 @@ export async function syncCapitalCandlesForSymbol(acct: LivePortfolio, epic: Sym
     }
 
     lastCapitalCandleFetchTs[epic] = now;
+    updateFetched15mBucketAfterSync(epic, now);
     return true;
   } catch (err) {
     return candleCacheSource[epic] === 'CAPITAL';
@@ -17594,11 +18124,20 @@ export async function syncCapitalCandlesForSymbol(acct: LivePortfolio, epic: Sym
 /**
  * Fallback market data fetcher (only used if no Capital.com broker session is active and no seed/capital cache is present)
  */
-async function fetchLiveMarketDataForSymbol(epic: SymbolEpic) {
+async function fetchLiveMarketDataForSymbol(epic: SymbolEpic, forceBoundary = false) {
   if (
-    (candleCacheSource[epic] === 'CAPITAL' || candleCacheSource[epic] === 'EXNESS' || candleCacheSource[epic] === 'CACHED_SEED') &&
+    (candleCacheSource[epic] === 'CAPITAL' ||
+      candleCacheSource[epic] === 'EXNESS' ||
+      candleCacheSource[epic] === 'DHAN' ||
+      candleCacheSource[epic] === 'CACHED_SEED') &&
     candleCache[epic].length > 0
   ) {
+    return;
+  }
+
+  const nowMs = Date.now();
+  const isInitialYahooLoad = candleCacheSource[epic] !== 'YAHOO' || (candleCache[epic]?.length || 0) < 40;
+  if (!isInitialYahooLoad && !shouldBypassCandleFetchCooldown(epic, lastYahooCandleFetchTs[epic] || 0, 15_000, nowMs, forceBoundary)) {
     return;
   }
 
@@ -17629,22 +18168,8 @@ async function fetchLiveMarketDataForSymbol(epic: SymbolEpic) {
     const lows: number[] = quote.low || [];
     const closes: number[] = quote.close || [];
 
-    const parsedCandles: Array<{ timestamp: number; open: number; high: number; low: number; close: number; confirmed: boolean }> = [];
-    for (let i = 0; i < timestamps.length; i++) {
-      if (opens[i] != null && highs[i] != null && lows[i] != null && closes[i] != null) {
-        parsedCandles.push({
-          timestamp: timestamps[i],
-          open: Number(opens[i]),
-          high: Number(highs[i]),
-          low: Number(lows[i]),
-          close: Number(closes[i]),
-          confirmed: true,
-        });
-      }
-    }
-    if (parsedCandles.length > 1) {
-      parsedCandles[parsedCandles.length - 1].confirmed = false;
-    }
+    const nowSec = Math.floor(Date.now() / 1000);
+    const parsedCandles = normalizeYahoo15mCandles(timestamps, opens, highs, lows, closes, nowSec);
 
     if (
       parsedCandles.length > 0 &&
@@ -17654,8 +18179,10 @@ async function fetchLiveMarketDataForSymbol(epic: SymbolEpic) {
       candleCacheSource[epic] !== 'DHAN' &&
       candleCacheSource[epic] !== 'CACHED_SEED'
     ) {
+      lastYahooCandleFetchTs[epic] = Date.now();
       candleCache[epic] = parsedCandles;
       candleCacheSource[epic] = 'YAHOO';
+      updateFetched15mBucketAfterSync(epic, lastYahooCandleFetchTs[epic]);
       sym.dataSource = 'YAHOO';
       sym.dataSourceLabel = `FALLBACK DATA (Yahoo ${sym.yahooTicker})`;
       sym.bid = rnd(livePrice - sym.spread / 2, sym.tick);
@@ -17667,7 +18194,7 @@ async function fetchLiveMarketDataForSymbol(epic: SymbolEpic) {
   }
 }
 
-export async function syncCapitalBrokerState(): Promise<boolean> {
+export async function syncCapitalBrokerState(forceBoundary = false): Promise<boolean> {
   const acct = getPrimaryCapitalPortfolio();
   if (!acct) return false;
   if (!acct.apiKey || !acct.identifier || !acct.password) {
@@ -17756,7 +18283,7 @@ export async function syncCapitalBrokerState(): Promise<boolean> {
 
     // 2. Sync native Capital.com 15m candles strictly for Capital.com-owned instruments
     const allEpics: SymbolEpic[] = getActiveEpics().filter(ep => getSymbolOwnerBroker(ep) === 'CAPITAL_COM');
-    await Promise.all(allEpics.map(ep => syncCapitalCandlesForSymbol(acct, ep)));
+    await Promise.all(allEpics.map(ep => syncCapitalCandlesForSymbol(acct, ep, forceBoundary)));
 
     // 3. Fetch live Capital.com Account Balance (deposit), Equity (balance), & Available Margin + UTC Daily Loss Limit Check
     const acctRes = await capitalFetch(acct, '/accounts', { method: 'GET' });
@@ -18800,20 +19327,30 @@ async function syncExnessCandlesAndQuoteForSymbol(
   epic: SymbolEpic,
   exInstrument: string,
   cond: ExnessInstrumentCondition,
-  forceFull = false
+  forceFull = false,
+  forceBoundary = false
 ): Promise<boolean> {
   const sym = symbolsState[epic];
   if (!sym) return false;
   const nowMs = Date.now();
-  const isInitialLoad = forceFull || candleCacheSource[epic] !== 'EXNESS' || (candleCache[epic]?.length || 0) < 40;
+  const nowSec = Math.floor(nowMs / 1000);
+  const needsBackfill =
+    candleCacheSource[epic] === 'EXNESS' &&
+    (candleCache[epic]?.length || 0) < 600 &&
+    nowMs - (lastExnessFullBackfillAttemptTs[epic] || 0) >= 600_000;
+  const isInitialLoad =
+    forceFull || candleCacheSource[epic] !== 'EXNESS' || (candleCache[epic]?.length || 0) < 40 || needsBackfill;
   const lastFetch = lastExnessCandleFetchTs[epic] || 0;
 
-  if (!isInitialLoad && nowMs - lastFetch < 8000) {
+  if (!isInitialLoad && !shouldBypassCandleFetchCooldown(epic, lastFetch, 8000, nowMs, forceBoundary)) {
     return candleCacheSource[epic] === 'EXNESS';
   }
 
   try {
-    const count = isInitialLoad ? 240 : 16;
+    const count = isInitialLoad ? 800 : 16;
+    if (isInitialLoad) {
+      lastExnessFullBackfillAttemptTs[epic] = nowMs;
+    }
     const [bidRes, askRes] = await Promise.all([
       getExnessCandles(creds, { instrument: exInstrument, timeframe: 'M15', count, priceType: 'bid' }),
       getExnessCandles(creds, { instrument: exInstrument, timeframe: 'M1', count: 3, priceType: 'ask' }).catch(() => ({ ok: false as const, error: '' })),
@@ -18824,18 +19361,21 @@ async function syncExnessCandlesAndQuoteForSymbol(
     }
 
     lastExnessCandleFetchTs[epic] = nowMs;
-    const parsedBars = bidRes.candles.map((c, idx) => ({
-      timestamp: Math.floor(c.timestamp / 1000),
-      open: c.open,
-      high: c.high,
-      low: c.low,
-      close: c.close,
-      confirmed: idx < bidRes.candles.length - 1,
-    }));
+    const parsedBars = bidRes.candles.map((c, idx) => {
+      const tsSec = Math.floor(c.timestamp / 1000);
+      return {
+        timestamp: tsSec,
+        open: c.open,
+        high: c.high,
+        low: c.low,
+        close: c.close,
+        confirmed: idx < bidRes.candles.length - 1 && isLiveBarConfirmed(tsSec, nowSec),
+      };
+    });
 
     if (isInitialLoad) {
       const switchedFromOther = candleCacheSource[epic] !== 'EXNESS';
-      candleCache[epic] = parsedBars;
+      candleCache[epic] = parsedBars.slice(-2000);
       candleCacheSource[epic] = 'EXNESS';
       if (switchedFromOther) {
         if (!(waveStates[epic]?.waveId && waveStates[epic]?.frozenBrickSize > 0)) {
@@ -18847,20 +19387,22 @@ async function syncExnessCandlesAndQuoteForSymbol(
       const existing = candleCache[epic];
       const latestTs = parsedBars[parsedBars.length - 1].timestamp;
       for (const bar of parsedBars) {
+        const barConfirmed = bar.timestamp < latestTs && isLiveBarConfirmed(bar.timestamp, nowSec);
         const idx = existing.findIndex(c => c.timestamp === bar.timestamp);
         if (idx >= 0) {
           if (!existing[idx].confirmed) {
-            existing[idx] = { ...bar, confirmed: bar.timestamp < latestTs };
+            existing[idx] = { ...bar, confirmed: barConfirmed };
           }
         } else {
-          existing.push({ ...bar, confirmed: bar.timestamp < latestTs });
+          existing.push({ ...bar, confirmed: barConfirmed });
         }
       }
       existing.sort((a, b) => a.timestamp - b.timestamp);
-      if (existing.length > 500) {
-        candleCache[epic] = existing.slice(-500);
+      if (existing.length > 2000) {
+        candleCache[epic] = existing.slice(-2000);
       }
     }
+    updateFetched15mBucketAfterSync(epic, nowMs);
 
     const latestBidBar = bidRes.candles[bidRes.candles.length - 1];
     const latestAskPrice =
@@ -18904,7 +19446,7 @@ function inferDefaultContractSize(epic: string): number {
   if (clean.startsWith('XAG') || clean === 'SILVER') return 5000;
   if (/^(BTC|ETH|SOL|XRP|LTC|ADA|DOGE|BNB|AVAX|DOT|LINK|BCH)/.test(clean)) return 1;
   if (clean === 'USOIL' || clean === 'UKOIL' || clean === 'WTI' || clean === 'BRENT' || clean === 'OILCRUDE') return 1000;
-  if (/^(US100|US30|US500|USTEC|NAS100|SPX500|DE40|UK100|JP225|HK50|FR40)/.test(clean)) return 1;
+  if (/^(US100|US30|US50|USTEC|NAS100|SPX500|DE40|UK100|JP225|HK50|FR40)/.test(clean)) return 1;
   if (/^[A-Z]{6}$/.test(clean)) return 100000;
   return 1;
 }
@@ -18942,10 +19484,14 @@ export function computePositionMarkToMarketPnlUsd(
 
 let primaryExnessSyncInFlight: Promise<boolean> | null = null;
 
-export async function syncPrimaryExnessBrokerState(forceCandles = false): Promise<boolean> {
+export async function syncPrimaryExnessBrokerState(
+  forceCandles = false,
+  forceBoundary = false,
+  chartOnlyReadOnly = false
+): Promise<boolean> {
   if (getPrimaryCapitalPortfolio()) return false;
   const exAcct = getPrimaryExnessPortfolio();
-  if (!exAcct) return false;
+  if (!exAcct || exAcct.manuallyDisconnected) return false;
   const creds = getExnessCredsForPortfolio(exAcct);
   if (!creds) return false;
 
@@ -19180,7 +19726,7 @@ export async function syncPrimaryExnessBrokerState(forceCandles = false): Promis
           if (!mapped.supported) {
             // Unsupported instruments on Exness (e.g. stock indices like US100) keep Yahoo fallback chart
             if (sym.yahooTicker) {
-              await fetchLiveMarketDataForSymbol(ep);
+              await fetchLiveMarketDataForSymbol(ep, forceBoundary);
             }
             return;
           }
@@ -19193,7 +19739,7 @@ export async function syncPrimaryExnessBrokerState(forceCandles = false): Promis
                 volumeMax: sym.maxDealSize || 100,
                 volumeStep: sym.dealSizeIncrement || 0.01,
                 pointDigits: Math.max(0, (String(sym.tick).split('.')[1] || '').length),
-                contractSize: ep.startsWith('XAU') ? 100 : ep.startsWith('BTC') || ep.startsWith('ETH') ? 1 : 100000,
+                contractSize: ep.startsWith('XAU') ? 100 : ep.includes('BTC') || ep.includes('ETH') ? 1 : 100000,
                 tradeMode: 'enabled',
                 raw: {},
               };
@@ -19204,7 +19750,7 @@ export async function syncPrimaryExnessBrokerState(forceCandles = false): Promis
           sym.dealSizeIncrement = specs.minSizeIncrement;
           sym.maxDealSize = specs.maxDealSize;
 
-          const candleOk = await syncExnessCandlesAndQuoteForSymbol(updatedCreds, ep, mapped.instrument, cond, forceCandles);
+          const candleOk = await syncExnessCandlesAndQuoteForSymbol(updatedCreds, ep, mapped.instrument, cond, forceCandles, forceBoundary);
           if (sym.bid > 0 && sym.ask > 0) {
             const liveSpread = rnd(Math.max(sym.tick, sym.ask - sym.bid), sym.tick);
             sym.spread = liveSpread;
@@ -19214,7 +19760,13 @@ export async function syncPrimaryExnessBrokerState(forceCandles = false): Promis
             const oldBricks = sym.totalBricks;
             sym.dataSource = 'EXNESS';
             sym.dataSourceLabel = 'EXNESS LIVE DATA';
-            await recomputeRenkoForSymbol(sym, candleCache[ep], sym.cmp);
+            await recomputeRenkoForSymbol(
+              sym,
+              candleCache[ep],
+              sym.cmp,
+              false,
+              chartOnlyReadOnly ? { chartOnlyReadOnly: true } : undefined
+            );
             if (oldBricks > 0 && sym.totalBricks > oldBricks) {
               const diff = sym.totalBricks - oldBricks;
               addLog(
@@ -19303,29 +19855,43 @@ function buildDhanBrokerSpecs(inst: DhanInstrumentInfo): InstrumentBrokerSpecs {
 async function syncDhanCandlesAndQuoteForSymbol(
   creds: DhanCredentials,
   epic: SymbolEpic,
-  forceFull = false
+  forceFull = false,
+  forceBoundary = false,
+  chartOnlyReadOnly = false
 ): Promise<boolean> {
   const sym = symbolsState[epic];
   if (!sym || !sym.dhanSecurityId || !sym.dhanExchangeSegment) return false;
   const nowMs = Date.now();
+  const nowSec = Math.floor(nowMs / 1000);
   const isInitialLoad = forceFull || candleCacheSource[epic] !== 'DHAN' || (candleCache[epic]?.length || 0) < 40;
   const lastFetch = lastDhanCandleFetchTs[epic] || 0;
 
-  if (!isInitialLoad && nowMs - lastFetch < 10_000) {
+  if (!isInitialLoad && !shouldBypassCandleFetchCooldown(epic, lastFetch, 10_000, nowMs, forceBoundary)) {
     return candleCacheSource[epic] === 'DHAN';
   }
 
   try {
     const seg = sym.dhanExchangeSegment as DhanExchangeSegment;
     const instType = sym.dhanInstrumentType || (seg === 'IDX_I' ? 'INDEX' : 'EQUITY');
-    const [candlesRes, quoteRes] = await Promise.all([
+    const DAY_MS = 24 * 60 * 60 * 1000;
+    const [candlesRes, olderCandlesRes, quoteRes] = await Promise.all([
       getDhanIntradayCandles(creds, {
         securityId: sym.dhanSecurityId,
         exchangeSegment: seg,
         instrument: instType,
         interval: '15',
-        daysBack: isInitialLoad ? 15 : 4,
+        daysBack: isInitialLoad ? 25 : 4,
       }),
+      isInitialLoad
+        ? getDhanIntradayCandles(creds, {
+            securityId: sym.dhanSecurityId,
+            exchangeSegment: seg,
+            instrument: instType,
+            interval: '15',
+            fromDateMs: nowMs - 50 * DAY_MS,
+            toDateMs: nowMs - 25 * DAY_MS,
+          }).catch(() => ({ ok: false as const, status: 0, error: '' }))
+        : Promise.resolve({ ok: false as const, status: 0, error: '' }),
       getDhanQuotes(creds, [{ securityId: sym.dhanSecurityId, exchangeSegment: seg }]).catch(() => ({
         ok: false as const,
         status: 0,
@@ -19335,19 +19901,28 @@ async function syncDhanCandlesAndQuoteForSymbol(
 
     const quoteData = quoteRes.ok ? quoteRes.quotes[`${seg}:${sym.dhanSecurityId}`] : undefined;
 
-    if (candlesRes.ok && candlesRes.candles.length > 0) {
+    const mergedRawCandles = [
+      ...(olderCandlesRes.ok && Array.isArray(olderCandlesRes.candles) ? olderCandlesRes.candles : []),
+      ...(candlesRes.ok && Array.isArray(candlesRes.candles) ? candlesRes.candles : []),
+    ];
+
+    if (mergedRawCandles.length > 0) {
       lastDhanCandleFetchTs[epic] = nowMs;
-      const parsedBars = candlesRes.candles.map((c, idx) => ({
-        timestamp: Math.floor(c.timestamp / 1000),
-        open: c.open,
-        high: c.high,
-        low: c.low,
-        close: c.close,
-        confirmed: idx < candlesRes.candles.length - 1,
+      const byTs = new Map<number, { timestamp: number; open: number; high: number; low: number; close: number }>();
+      for (const c of mergedRawCandles) {
+        const tsSec = Math.floor(c.timestamp / 1000);
+        if (tsSec > 0) {
+          byTs.set(tsSec, { timestamp: tsSec, open: c.open, high: c.high, low: c.low, close: c.close });
+        }
+      }
+      const sortedUnique = Array.from(byTs.values()).sort((a, b) => a.timestamp - b.timestamp);
+      const parsedBars = sortedUnique.map((c, idx) => ({
+        ...c,
+        confirmed: idx < sortedUnique.length - 1 && isLiveBarConfirmed(c.timestamp, nowSec),
       }));
       if (isInitialLoad) {
         const switched = candleCacheSource[epic] !== 'DHAN';
-        candleCache[epic] = parsedBars;
+        candleCache[epic] = parsedBars.slice(-2000);
         candleCacheSource[epic] = 'DHAN';
         if (switched) {
           if (!(waveStates[epic]?.waveId && waveStates[epic]?.frozenBrickSize > 0)) {
@@ -19359,20 +19934,22 @@ async function syncDhanCandlesAndQuoteForSymbol(
         const existing = candleCache[epic];
         const latestTs = parsedBars[parsedBars.length - 1].timestamp;
         for (const bar of parsedBars) {
+          const barConfirmed = bar.timestamp < latestTs && isLiveBarConfirmed(bar.timestamp, nowSec);
           const idx = existing.findIndex(c => c.timestamp === bar.timestamp);
           if (idx >= 0) {
             if (!existing[idx].confirmed) {
-              existing[idx] = { ...bar, confirmed: bar.timestamp < latestTs };
+              existing[idx] = { ...bar, confirmed: barConfirmed };
             }
           } else {
-            existing.push({ ...bar, confirmed: bar.timestamp < latestTs });
+            existing.push({ ...bar, confirmed: barConfirmed });
           }
         }
         existing.sort((a, b) => a.timestamp - b.timestamp);
-        if (existing.length > 500) {
-          candleCache[epic] = existing.slice(-500);
+        if (existing.length > 2000) {
+          candleCache[epic] = existing.slice(-2000);
         }
       }
+      updateFetched15mBucketAfterSync(epic, nowMs);
     }
 
     const latestBarClose =
@@ -19396,7 +19973,13 @@ async function syncDhanCandlesAndQuoteForSymbol(
 
     if (candleCache[epic]?.length > 0 && sym.cmp > 0) {
       const oldBricks = sym.totalBricks;
-      await recomputeRenkoForSymbol(sym, candleCache[epic], sym.cmp);
+      await recomputeRenkoForSymbol(
+        sym,
+        candleCache[epic],
+        sym.cmp,
+        false,
+        chartOnlyReadOnly ? { chartOnlyReadOnly: true } : undefined
+      );
       if (oldBricks > 0 && sym.totalBricks > oldBricks) {
         const diff = sym.totalBricks - oldBricks;
         addLog(
@@ -19414,9 +19997,13 @@ async function syncDhanCandlesAndQuoteForSymbol(
   }
 }
 
-async function syncExnessInstrumentsForAllConnected(forceCandles = false): Promise<void> {
+async function syncExnessInstrumentsForAllConnected(
+  forceCandles = false,
+  forceBoundary = false,
+  chartOnlyReadOnly = false
+): Promise<void> {
   const exAcct = getPrimaryExnessPortfolio();
-  if (!exAcct) return;
+  if (!exAcct || exAcct.manuallyDisconnected) return;
   const creds = getExnessCredsForPortfolio(exAcct);
   if (!creds) return;
   const exEpics = getActiveEpics().filter(ep => getSymbolOwnerBroker(ep) === 'EXNESS');
@@ -19448,7 +20035,7 @@ async function syncExnessInstrumentsForAllConnected(forceCandles = false): Promi
       sym.dealSizeIncrement = specs.minSizeIncrement;
       sym.maxDealSize = specs.maxDealSize;
 
-      const candleOk = await syncExnessCandlesAndQuoteForSymbol(creds, ep, mapped.instrument, cond, forceCandles);
+      const candleOk = await syncExnessCandlesAndQuoteForSymbol(creds, ep, mapped.instrument, cond, forceCandles, forceBoundary);
       if (sym.bid > 0 && sym.ask > 0) {
         const liveSpread = rnd(Math.max(sym.tick, sym.ask - sym.bid), sym.tick);
         sym.spread = liveSpread;
@@ -19458,7 +20045,13 @@ async function syncExnessInstrumentsForAllConnected(forceCandles = false): Promi
         const oldBricks = sym.totalBricks;
         sym.dataSource = 'EXNESS';
         sym.dataSourceLabel = 'EXNESS LIVE DATA';
-        await recomputeRenkoForSymbol(sym, candleCache[ep], sym.cmp);
+        await recomputeRenkoForSymbol(
+          sym,
+          candleCache[ep],
+          sym.cmp,
+          false,
+          chartOnlyReadOnly ? { chartOnlyReadOnly: true } : undefined
+        );
         if (oldBricks > 0 && sym.totalBricks > oldBricks) {
           const diff = sym.totalBricks - oldBricks;
           addLog(
@@ -19473,22 +20066,32 @@ async function syncExnessInstrumentsForAllConnected(forceCandles = false): Promi
   );
 }
 
-async function syncDhanInstrumentsForAllConnected(forceCandles = false): Promise<void> {
+async function syncDhanInstrumentsForAllConnected(
+  forceCandles = false,
+  forceBoundary = false,
+  chartOnlyReadOnly = false
+): Promise<void> {
   const dhanAcct = getPrimaryDhanPortfolio();
-  if (!dhanAcct) return;
+  if (!dhanAcct || dhanAcct.manuallyDisconnected) return;
   const creds = getDhanCredsForPortfolio(dhanAcct);
   if (!creds) return;
   const dhanEpics = getActiveEpics().filter(ep => isDhanInstrumentSymbol(ep));
   if (dhanEpics.length === 0) return;
-  await Promise.allSettled(dhanEpics.map(ep => syncDhanCandlesAndQuoteForSymbol(creds, ep, forceCandles)));
+  await Promise.allSettled(
+    dhanEpics.map(ep => syncDhanCandlesAndQuoteForSymbol(creds, ep, forceCandles, forceBoundary, chartOnlyReadOnly))
+  );
 }
 
 let primaryDhanSyncInFlight: Promise<boolean> | null = null;
 
-export async function syncPrimaryDhanBrokerState(forceCandles = false): Promise<boolean> {
+export async function syncPrimaryDhanBrokerState(
+  forceCandles = false,
+  forceBoundary = false,
+  chartOnlyReadOnly = false
+): Promise<boolean> {
   if (getPrimaryCapitalPortfolio() || getPrimaryExnessPortfolio()) return false;
   const dhanAcct = getPrimaryDhanPortfolio();
-  if (!dhanAcct) return false;
+  if (!dhanAcct || dhanAcct.manuallyDisconnected) return false;
   const creds = getDhanCredsForPortfolio(dhanAcct);
   if (!creds) return false;
 
@@ -19507,7 +20110,7 @@ export async function syncPrimaryDhanBrokerState(forceCandles = false): Promise<
       lastBrokerReconciliationAt = new Date().toISOString();
       lastBrokerOrdersSyncHealthy = true;
       positions = [...(memberPositionsByPortfolioId[dhanAcct.id] || [])];
-      await syncDhanInstrumentsForAllConnected(forceCandles);
+      await syncDhanInstrumentsForAllConnected(forceCandles, forceBoundary, chartOnlyReadOnly);
       return true;
     } catch (err: any) {
       dhanAcct.lastError = err?.message || 'Dhan primary sync failed';
@@ -19520,7 +20123,7 @@ export async function syncPrimaryDhanBrokerState(forceCandles = false): Promise<
   return primaryDhanSyncInFlight;
 }
 
-async function syncAllLiveMarkets() {
+async function syncAllLiveMarkets(options?: { forceBoundary?: boolean }) {
   if (syncInProgress || isShuttingDown) return;
   syncInProgress = true;
   try {
@@ -19557,29 +20160,35 @@ async function syncAllLiveMarkets() {
       }
     }
 
-    const brokerSynced = await syncCapitalBrokerState();
+    const nowMsLoop = Date.now();
+    const nowSecLoop = Math.floor(nowMsLoop / 1000);
+    const curBucketLoop = getCurrent15mBucketStartSec(nowMsLoop);
+    const hasAutoInstruments = getActiveEpics().some(ep => Boolean(symbolsState[ep]?.config?.autoMode));
+    const forceBoundary = Boolean(options?.forceBoundary) || (hasAutoInstruments && nowSecLoop - curBucketLoop <= 12);
+
+    const brokerSynced = await syncCapitalBrokerState(forceBoundary);
     if (brokerSynced) {
       // Refresh secondary connected brokers (Exness & Dhan) positions BEFORE evaluating their Renko signals
       // so duplicate-order & wave-reconciliation guards always read fresh live broker positions.
       await syncSecondaryMemberAccounts(false).catch(() => {});
-      await syncExnessInstrumentsForAllConnected(false);
+      await syncExnessInstrumentsForAllConnected(false, forceBoundary);
     } else {
-      const exnessSynced = await syncPrimaryExnessBrokerState(false);
+      const exnessSynced = await syncPrimaryExnessBrokerState(false, forceBoundary);
       if (exnessSynced) {
         // If Dhan is also connected alongside Exness while Capital.com is offline, refresh Dhan positions/orders too
         if (getPrimaryDhanPortfolio()) {
           await syncSecondaryMemberAccounts(false).catch(() => {});
         }
       } else {
-        const dhanSynced = await syncPrimaryDhanBrokerState(false);
+        const dhanSynced = await syncPrimaryDhanBrokerState(false, forceBoundary);
         if (!dhanSynced) {
           const epics: SymbolEpic[] = getActiveEpics().filter(ep => Boolean(symbolsState[ep]?.yahooTicker));
-          await Promise.all(epics.map(e => fetchLiveMarketDataForSymbol(e)));
+          await Promise.all(epics.map(e => fetchLiveMarketDataForSymbol(e, forceBoundary)));
         }
       }
     }
     // Always sync live Dhan Indian market scrips even when Capital.com or Exness is also connected
-    await syncDhanInstrumentsForAllConnected(false);
+    await syncDhanInstrumentsForAllConnected(false, forceBoundary);
   } finally {
     syncInProgress = false;
   }
@@ -19765,6 +20374,7 @@ process.on('SIGINT', () => {
 });
 
 export let tradingWorkerIntervalId: NodeJS.Timeout | null = null;
+let tradingWorkerBoundaryTimerId: NodeJS.Timeout | null = null;
 
 export function isTradingWorkerEnabled(): boolean {
   if (process.env.CANDIDATE_VERIFICATION_MODE === 'true') {
@@ -20010,12 +20620,49 @@ export function startTradingWorkerBackgroundLoops(): void {
     }
     await syncAllLiveMarkets();
   }, 5000);
+
+  const scheduleNextWorker15mBoundarySweep = () => {
+    if (tradingWorkerBoundaryTimerId) {
+      clearTimeout(tradingWorkerBoundaryTimerId);
+      tradingWorkerBoundaryTimerId = null;
+    }
+    if (isShuttingDown || !isTradingWorkerEnabled() || !tradingWorkerIntervalId) {
+      return;
+    }
+    const nowMs = Date.now();
+    const nextBoundaryMs = (getCurrent15mBucketStartSec(nowMs) + BAR_INTERVAL_SEC) * 1000;
+    const delayMs = Math.max(1000, nextBoundaryMs - nowMs + 2000);
+    tradingWorkerBoundaryTimerId = setTimeout(async () => {
+      tradingWorkerBoundaryTimerId = null;
+      if (!isShuttingDown && !activeTestBrokerAdapter && isTradingWorkerEnabled()) {
+        try {
+          if (isDirectStandaloneMode()) {
+            await ensureBrokerConnectedSelfHeal().catch(() => {});
+            if (!isLeaderWorker) {
+              await maintainWorkerLease().catch(() => false);
+            }
+          }
+          await syncAllLiveMarkets({ forceBoundary: true });
+          lastCronOrBoundarySweepAt = new Date().toISOString();
+        } catch {
+          // Non-fatal boundary sweep hiccup
+        }
+      }
+      scheduleNextWorker15mBoundarySweep();
+    }, delayMs);
+    tradingWorkerBoundaryTimerId.unref?.();
+  };
+  scheduleNextWorker15mBoundarySweep();
 }
 
 export function stopTradingWorkerBackgroundLoops(): void {
   if (tradingWorkerIntervalId) {
     clearInterval(tradingWorkerIntervalId);
     tradingWorkerIntervalId = null;
+  }
+  if (tradingWorkerBoundaryTimerId) {
+    clearTimeout(tradingWorkerBoundaryTimerId);
+    tradingWorkerBoundaryTimerId = null;
   }
 }
 
@@ -20216,6 +20863,7 @@ export function isReadOnlyMarketPollingDisabled(): boolean {
 
 export class ReadOnlyCapitalMarketDataService {
   private intervalId: NodeJS.Timeout | null = null;
+  private boundaryTimerId: NodeJS.Timeout | null = null;
   private syncInFlight: boolean = false;
   private sessionRefreshPromise: Promise<boolean> | null = null;
   private rateLimitBackoffUntilMs: number = 0;
@@ -20418,14 +21066,19 @@ export class ReadOnlyCapitalMarketDataService {
    * Performs initial backfill once when transitioning from CACHED_SEED to CAPITAL,
    * then polls only incremental tail candles (max=12) at a 30-second cadence.
    */
-  public async syncCandlesReadOnly(acct: LivePortfolio, epic: SymbolEpic): Promise<boolean> {
+  public async syncCandlesReadOnly(
+    acct: LivePortfolio,
+    epic: SymbolEpic,
+    forceBoundary = false
+  ): Promise<boolean> {
     if (!acct.apiKey || !acct.identifier || !acct.password) return false;
     const sym = symbolsState[epic];
     const brokerEpic = BROKER_EPIC_MAP[epic] || epic;
     const now = Date.now();
+    const nowSec = Math.floor(now / 1000);
     const isInitialLoad = candleCacheSource[epic] !== 'CAPITAL' || candleCache[epic].length < 50;
 
-    if (!isInitialLoad && now - lastCapitalCandleFetchTs[epic] < 30_000) {
+    if (!isInitialLoad && !shouldBypassCandleFetchCooldown(epic, lastCapitalCandleFetchTs[epic], 30_000, now, forceBoundary)) {
       return true;
     }
 
@@ -20452,7 +21105,14 @@ export class ReadOnlyCapitalMarketDataService {
           const close = rnd((Number(p.closePrice.bid) + Number(p.closePrice.ask)) / 2, sym.tick);
           const isLastFormingBar = isLatestPage && i === rawPrices.length - 1;
           if (open > 0 && high > 0 && low > 0 && close > 0) {
-            parsed.push({ timestamp: tsSec, open, high, low, close, confirmed: !isLastFormingBar });
+            parsed.push({
+              timestamp: tsSec,
+              open,
+              high,
+              low,
+              close,
+              confirmed: !isLastFormingBar && isLiveBarConfirmed(tsSec, nowSec),
+            });
           }
         }
         return parsed;
@@ -20542,16 +21202,17 @@ export class ReadOnlyCapitalMarketDataService {
         const existing = candleCache[epic];
         const latestTs = parsed[parsed.length - 1].timestamp;
         for (const bar of parsed) {
+          const barConfirmed = bar.timestamp < latestTs && isLiveBarConfirmed(bar.timestamp, nowSec);
           const idx = existing.findIndex(c => c.timestamp === bar.timestamp);
           if (idx >= 0) {
             if (!existing[idx].confirmed) {
-              existing[idx] = { ...bar, confirmed: bar.timestamp < latestTs };
+              existing[idx] = { ...bar, confirmed: barConfirmed };
             }
           } else if (existing.length === 0 || bar.timestamp > existing[existing.length - 1].timestamp) {
             if (existing.length > 0) {
-              existing[existing.length - 1].confirmed = true;
+              existing[existing.length - 1].confirmed = isLiveBarConfirmed(existing[existing.length - 1].timestamp, nowSec);
             }
-            existing.push(bar);
+            existing.push({ ...bar, confirmed: barConfirmed });
           }
         }
         if (existing.length > 15000) {
@@ -20560,6 +21221,7 @@ export class ReadOnlyCapitalMarketDataService {
       }
 
       lastCapitalCandleFetchTs[epic] = now;
+      updateFetched15mBucketAfterSync(epic, now);
       return true;
     } catch {
       return candleCacheSource[epic] === 'CAPITAL';
@@ -20570,7 +21232,7 @@ export class ReadOnlyCapitalMarketDataService {
    * Executes one complete read-only market-data synchronization cycle across all 5 instruments
    * and updates the Renko chart strictly via `{ chartOnlyReadOnly: true }`.
    */
-  public async syncOnce(): Promise<boolean> {
+  public async syncOnce(options?: { forceBoundary?: boolean }): Promise<boolean> {
     if (isReadOnlyMarketPollingDisabled()) return false;
     if (isShuttingDown || activeTestBrokerAdapter) return false;
     if (this.syncInFlight) return false;
@@ -20667,12 +21329,12 @@ export class ReadOnlyCapitalMarketDataService {
         }
       }
 
-      // 2. Sync incremental 15m candles (strictly Capital.com-owned epics; respects 30s cadence after initial load)
+      // 2. Sync incremental 15m candles (strictly Capital.com-owned epics; bypasses 30s cadence on 15m boundaries)
       const allEpics: SymbolEpic[] = getActiveEpics().filter(
         ep => getSymbolOwnerBroker(ep) === 'CAPITAL_COM'
       );
       for (const ep of allEpics) {
-        await this.syncCandlesReadOnly(acct, ep);
+        await this.syncCandlesReadOnly(acct, ep, Boolean(options?.forceBoundary));
       }
 
       // 3. Refresh read-only LIVE account balance/equity/margin every 15s via GET /accounts
@@ -20756,12 +21418,49 @@ export class ReadOnlyCapitalMarketDataService {
         void this.syncOnce();
       }
     }, 5000);
+
+    const scheduleReadOnlyBoundarySweep = () => {
+      if (this.boundaryTimerId) {
+        clearTimeout(this.boundaryTimerId);
+        this.boundaryTimerId = null;
+      }
+      if (isReadOnlyMarketPollingDisabled() || isShuttingDown || !this.intervalId) return;
+      const nowMs = Date.now();
+      const nextBoundaryMs = (getCurrent15mBucketStartSec(nowMs) + BAR_INTERVAL_SEC) * 1000;
+      const delayMs = Math.max(1000, nextBoundaryMs - nowMs + 2500);
+      this.boundaryTimerId = setTimeout(async () => {
+        this.boundaryTimerId = null;
+        const autonomousWorkerSyncActive =
+          isTradingWorkerEnabled() &&
+          !emergencyStop &&
+          !globalPaused &&
+          isLeaderWorker &&
+          durableTradingStateHydrated;
+        if (
+          !isReadOnlyMarketPollingDisabled() &&
+          !isShuttingDown &&
+          !activeTestBrokerAdapter &&
+          !autonomousWorkerSyncActive
+        ) {
+          await this.syncOnce({ forceBoundary: true }).catch(() => false);
+          await syncExnessInstrumentsForAllConnected(false, true, true).catch(() => {});
+          await syncDhanInstrumentsForAllConnected(false, true, true).catch(() => {});
+        }
+        scheduleReadOnlyBoundarySweep();
+      }, delayMs);
+      this.boundaryTimerId.unref?.();
+    };
+    scheduleReadOnlyBoundarySweep();
   }
 
   public stopLoop(): void {
     if (this.intervalId) {
       clearInterval(this.intervalId);
       this.intervalId = null;
+    }
+    if (this.boundaryTimerId) {
+      clearTimeout(this.boundaryTimerId);
+      this.boundaryTimerId = null;
     }
   }
 }
@@ -22063,12 +22762,20 @@ app.get('/api/bot/status', (req: Request, res: Response) => {
       !autonomousWorkerSyncActive &&
       !activeTestBrokerAdapter &&
       !isShuttingDown &&
-      authStatus === 'CONNECTED'
+      !isReadOnlyMarketPollingDisabled()
     ) {
-      if (getPrimaryCapitalPortfolio()?.connected) {
+      if (authStatus === 'CONNECTED' && getPrimaryCapitalPortfolio()?.connected) {
         void manualCapitalExecutionService.syncManualPositionsAndOrders();
       } else if (getPrimaryExnessPortfolio()?.connected) {
-        void syncPrimaryExnessBrokerState(false);
+        void syncPrimaryExnessBrokerState(false, false, true);
+      } else if (getPrimaryDhanPortfolio()?.connected) {
+        void syncPrimaryDhanBrokerState(false, false, true);
+      }
+      if (getPrimaryExnessPortfolio()?.connected) {
+        void syncExnessInstrumentsForAllConnected(false, false, true).catch(() => {});
+      }
+      if (getPrimaryDhanPortfolio()?.connected) {
+        void syncDhanInstrumentsForAllConnected(false, false, true).catch(() => {});
       }
     }
     if (!activeTestBrokerAdapter && !isShuttingDown && portfolios.length > 0) {
@@ -22319,12 +23026,31 @@ app.post('/api/bot/symbol-config', async (req: Request, res: Response) => {
     effectiveAutoMode = resolvedFlag;
   }
 
+  const modeChangedBy =
+    String(
+      (req.body as any)?.changedBy ||
+        (req as any)?.user?.email ||
+        (req as any)?.user?.name ||
+        req.headers['x-operator-id'] ||
+        'operator'
+    ).trim() || 'operator';
+  const resolvedAutoSwitchedAt =
+    effectiveAutoMode !== prevAuto
+      ? effectiveAutoMode
+        ? new Date().toISOString()
+        : null
+      : sym.config.autoSwitchedAt ?? null;
+  const resolvedModeChangedBy =
+    effectiveAutoMode !== prevAuto ? modeChangedBy : sym.config.modeChangedBy ?? null;
+
   // Approved Renko strategy baseline: redExit = 1 and greenCover = 1 (1 confirmed opposite brick)
   sym.config = {
     ...sym.config,
     ...config,
     autoMode: effectiveAutoMode,
     ...(nextBrokerAutoMode ? { brokerAutoMode: nextBrokerAutoMode } : {}),
+    autoSwitchedAt: resolvedAutoSwitchedAt,
+    modeChangedBy: resolvedModeChangedBy,
     allocationMode:
       config.allocationMode === 'margin' || config.allocationMode === 'lot'
         ? config.allocationMode
@@ -22341,8 +23067,8 @@ app.post('/api/bot/symbol-config', async (req: Request, res: Response) => {
   const switchedToWhileHolds =
     sym.config.autoMode && sym.config.entryMode === 'while_holds' && prevEntryMode === 'first_crossover';
 
-  // Increment atomic execution version whenever AUTO/MANUAL changes
-  if (typeof config.autoMode === 'boolean' && config.autoMode !== prevAuto) {
+  // Increment atomic execution version whenever AUTO/MANUAL changes (via either autoMode or brokerAutoMode)
+  if (effectiveAutoMode !== prevAuto) {
     modeVersions[epic] = (modeVersions[epic] || 1) + 1;
     sym.modeVersion = modeVersions[epic];
 
@@ -22350,6 +23076,7 @@ app.post('/api/bot/symbol-config', async (req: Request, res: Response) => {
       // Switched to MANUAL: immediately disable autonomous orders & cancel unfilled autonomous working orders,
       // while preserving existing open positions!
       firstCrossoverWaitSignalKey[epic] = null;
+      modeSwitchAnchorSignalKey[epic] = null;
       lastRejectedSignalAttempt[epic] = null;
       addLog(
         'WARN',
@@ -22368,6 +23095,13 @@ app.post('/api/bot/symbol-config', async (req: Request, res: Response) => {
         resetWaveToIdleAfterRejection(epic, sym, 'AUTO');
       }
       const curSigKey = computeSignalKeyForSymbol(sym);
+      const gBuyCfg = sym.config.greenBuy || 2;
+      const rSellCfg = sym.config.redSell || 2;
+      const hasActiveQualifiedRun =
+        (sym.trend === 1 && sym.greenRun >= gBuyCfg) ||
+        (sym.trend === -1 && sym.redRun >= rSellCfg);
+      // Anchor current already-qualified run regardless of Supertrend or entryMode so switching MANUAL->AUTO waits for next fresh signal
+      modeSwitchAnchorSignalKey[epic] = hasActiveQualifiedRun && curSigKey ? curSigKey : null;
       if (sym.config.entryMode === 'first_crossover' && sym.isQualified && curSigKey) {
         firstCrossoverWaitSignalKey[epic] = curSigKey;
       } else {
@@ -22660,10 +23394,10 @@ app.post('/api/instruments/add', async (req: Request, res: Response) => {
   const sessionId = (req as any).authSession?.sessionId || null;
   const rawBrokerEpic = String(req.body?.brokerEpic ?? '').trim().toUpperCase();
 
-  if (!rawBrokerEpic || !CUSTOM_EPIC_REGEX.test(rawBrokerEpic) || rawBrokerEpic.includes('..')) {
+  if (!rawBrokerEpic || !CUSTOM_BROKER_EPIC_REGEX.test(rawBrokerEpic) || rawBrokerEpic.includes('..')) {
     return res.status(400).json({
       ok: false,
-      error: 'Invalid broker symbol code. Use 2–32 letters, numbers, dots, underscores, or hyphens.',
+      error: 'Invalid broker symbol code. Use 2–48 letters, numbers, dots, underscores, colons, slashes, or hyphens.',
     });
   }
 
@@ -22789,6 +23523,8 @@ app.post('/api/instruments/add', async (req: Request, res: Response) => {
         }
         savePersistentStateLocalOnly();
       }
+      const prefsPersist = await persistSymbolConfigsDurably(appEpic, 'CUSTOM_INSTRUMENT_ADDED', { immediate: true });
+      persistedToFirestore = persistedToFirestore || prefsPersist.ok;
 
       selectedEpicState = appEpic;
 
@@ -22866,9 +23602,10 @@ app.post('/api/instruments/add', async (req: Request, res: Response) => {
           epic: existingEx,
         });
       }
-      const appEpic = isCoreEpic(baseExEpic) || symbolsState[baseExEpic]
-        ? `EXN_${baseExEpic}`.slice(0, 32)
-        : baseExEpic;
+      const safeExEpic = baseExEpic.replace(/[^A-Z0-9._-]/g, '').slice(0, 32);
+      const appEpic = !safeExEpic || isCoreEpic(safeExEpic) || symbolsState[safeExEpic]
+        ? `EXN_${safeExEpic || 'MKT'}`.slice(0, 32)
+        : safeExEpic;
       if (symbolsState[appEpic]) {
         return res.status(409).json({
           ok: false,
@@ -22955,6 +23692,8 @@ app.post('/api/instruments/add', async (req: Request, res: Response) => {
         }
         savePersistentStateLocalOnly();
       }
+      const prefsPersist = await persistSymbolConfigsDurably(appEpic, 'CUSTOM_INSTRUMENT_ADDED', { immediate: true });
+      persistedToFirestore = persistedToFirestore || prefsPersist.ok;
 
       selectedEpicState = appEpic;
 
@@ -23133,6 +23872,8 @@ app.post('/api/instruments/add', async (req: Request, res: Response) => {
       }
       savePersistentStateLocalOnly();
     }
+    const prefsPersist = await persistSymbolConfigsDurably(appEpic, 'CUSTOM_INSTRUMENT_ADDED', { immediate: true });
+    persistedToFirestore = persistedToFirestore || prefsPersist.ok;
 
     selectedEpicState = appEpic;
 
@@ -23265,6 +24006,8 @@ app.post('/api/instruments/remove', async (req: Request, res: Response) => {
     }
     savePersistentStateLocalOnly();
   }
+  const prefsPersist = await persistSymbolConfigsDurably('ALL', `CUSTOM_INSTRUMENT_REMOVED_${epic}`, { immediate: true });
+  persistedToFirestore = persistedToFirestore || prefsPersist.ok;
 
   await recordManualOperatorAudit({
     endpoint: '/api/instruments/remove',
@@ -26542,7 +27285,7 @@ app.post('/api/members', async (req: Request, res: Response) => {
   if (appUser && appUser.role !== 'admin') {
     linkUserToBrokerPortfolio(appUser.id, newPortfolio.id, 'Capital.com LIVE');
   }
-  void persistBrokerAccountToFirestore(newPortfolio);
+  await persistBrokerAccountToFirestore(newPortfolio);
 
   savePersistentState();
   addLog(
@@ -26826,6 +27569,7 @@ app.post('/api/brokers/exness/connect', async (req: Request, res: Response) => {
     existingEx.openPositionsCount = verifyRes.snapshot.positions.length;
     existingEx.workingOrdersCount = verifyRes.snapshot.orders.length;
     existingEx.connected = true;
+    existingEx.manuallyDisconnected = false;
     existingEx.lastError = null;
     existingEx.lastSyncAt = nowIso;
     targetPortfolio = existingEx;
@@ -26873,7 +27617,7 @@ app.post('/api/brokers/exness/connect', async (req: Request, res: Response) => {
   if (appUser && appUser.role !== 'admin') {
     linkUserToBrokerPortfolio(appUser.id, targetPortfolio.id, 'Exness LIVE');
   }
-  void persistBrokerAccountToFirestore(targetPortfolio);
+  await persistBrokerAccountToFirestore(targetPortfolio);
   savePersistentState();
 
   addLog(
@@ -27292,7 +28036,7 @@ app.post('/api/brokers/dhan/connect', async (req: Request, res: Response) => {
   if (appUser && appUser.role !== 'admin') {
     linkUserToBrokerPortfolio(appUser.id, targetPortfolio.id, 'Dhan LIVE');
   }
-  void persistBrokerAccountToFirestore(targetPortfolio);
+  await persistBrokerAccountToFirestore(targetPortfolio);
   savePersistentState();
 
   addLog(
@@ -27500,14 +28244,16 @@ app.delete('/api/brokers/dhan/:id/positions/:positionId', async (req: Request, r
   });
 });
 
-app.get('/api/system/persistence', (req: Request, res: Response) => {
+app.get('/api/system/persistence', async (req: Request, res: Response) => {
   const appUser = (req as any).appUser || resolveRequestAppUser(req);
   if (!appUser || appUser.role !== 'admin') {
     return res.status(403).json({ ok: false, message: 'Admin access required.' });
   }
+  const cryptoHealth = getBrokerCredsCryptoHealth();
   return res.json({
     ok: true,
     persistence: getPersistenceHealth(),
+    crypto: cryptoHealth,
   });
 });
 
@@ -27738,6 +28484,7 @@ async function authenticateCapitalLive(params: {
       existingCapForWrite.securityToken = tok;
       existingCapForWrite.sessionCreatedAtMs = Date.now();
       existingCapForWrite.connected = Boolean(cst && tok);
+      existingCapForWrite.manuallyDisconnected = false;
       existingCapForWrite.currency = liveCurrency;
       if (liveBalance > 0 || balObj.balance !== undefined) existingCapForWrite.balance = liveBalance;
       if (liveEquity > 0 || balObj.balance !== undefined) existingCapForWrite.equity = liveEquity;
@@ -27749,6 +28496,12 @@ async function authenticateCapitalLive(params: {
       existingCapForWrite.lastSyncAt = new Date().toISOString();
       existingCapForWrite.lastError = null;
       if (!existingCapForWrite.connectedAt) existingCapForWrite.connectedAt = new Date().toISOString();
+    }
+
+    const persistedCap = getPrimaryCapitalPortfolio();
+    if (persistedCap) {
+      persistedCap.manuallyDisconnected = false;
+      await persistBrokerAccountToFirestore(persistedCap);
     }
 
     authStatus = cst && tok ? 'CONNECTED' : 'DISCONNECTED';
@@ -28048,8 +28801,9 @@ app.post('/api/setup/update-broker', async (req: Request, res: Response) => {
     if (!existingOwnCap) {
       portfolios.push(targetCap);
     }
+    targetCap.manuallyDisconnected = false;
     linkUserToBrokerPortfolio(appUser.id, targetCap.id, 'Capital.com LIVE');
-    void persistBrokerAccountToFirestore(targetCap);
+    await persistBrokerAccountToFirestore(targetCap);
     savePersistentState();
 
     return res.json({
@@ -28097,7 +28851,8 @@ app.post('/api/setup/update-broker', async (req: Request, res: Response) => {
 
     if (portfolios[0]) {
       portfolios[0].brokerType = 'CAPITAL_COM';
-      void persistBrokerAccountToFirestore(portfolios[0]);
+      portfolios[0].manuallyDisconnected = false;
+      await persistBrokerAccountToFirestore(portfolios[0]);
     }
     addLog(
       'SUCCESS',
@@ -28218,6 +28973,10 @@ app.post('/api/setup/update-broker', async (req: Request, res: Response) => {
     preferredAccountId: authRes.currentAccountId || undefined,
     lastSuccessfulBrokerConnectionAt: new Date().toISOString(),
   });
+  if (portfolios[0]) {
+    portfolios[0].manuallyDisconnected = false;
+    await persistBrokerAccountToFirestore(portfolios[0]);
+  }
 
   addLog(
     'SUCCESS',
@@ -28386,6 +29145,7 @@ app.post('/api/bot/run-verification-suite', async (req: Request, res: Response) 
   const backupConsumed = JSON.parse(JSON.stringify(consumedSignalKeys));
   const backupManualConsumed = JSON.parse(JSON.stringify(manualConsumedSignalKeys));
   const backupFirstWait = JSON.parse(JSON.stringify(firstCrossoverWaitSignalKey));
+  const backupModeSwitchAnchor = JSON.parse(JSON.stringify(modeSwitchAnchorSignalKey));
   const backupLastReject = JSON.parse(JSON.stringify(lastRejectedSignalAttempt));
   const backupManualLastReject = JSON.parse(JSON.stringify(manualLastRejectedSignalAttempt));
   const backupSpecs = JSON.parse(JSON.stringify(instrumentBrokerSpecs));
@@ -29528,6 +30288,7 @@ app.post('/api/bot/run-verification-suite', async (req: Request, res: Response) 
     consumedSignalKeys = backupConsumed;
     manualConsumedSignalKeys = backupManualConsumed;
     firstCrossoverWaitSignalKey = backupFirstWait;
+    modeSwitchAnchorSignalKey = backupModeSwitchAnchor;
     lastRejectedSignalAttempt = backupLastReject;
     manualLastRejectedSignalAttempt = backupManualLastReject;
     instrumentBrokerSpecs = backupSpecs;
@@ -31609,16 +32370,42 @@ export async function startServer() {
       primaryCapBoot.apiKey = envKey;
       if (envAcctId) primaryCapBoot.accountId = envAcctId;
       console.log('[STARTUP][DirectStandalone] Loaded Capital.com credentials directly from environment variables.');
-    } else {
-      // Purge any stale legacy Capital.com credentials in terminal_vault/primary so an unconnected
-      // Capital.com account is NEVER auto-loaded or mixed into Exness accounts.
-      void securityStore.purgeLegacyBrokerCredsAsync().catch(() => {});
     }
 
-    // Hydrate authoritative per-symbol AUTO/MANUAL modes, lot sizes, and protection settings from Firestore
-    // youtra_operator_prefs/primary. NEVER resurrect stale legacy autoMode=true from old snapshots —
-    // untouched symbols strictly default to MANUAL (false) and whatever the user saved is preserved!
+    // Hydrate authoritative custom instruments, per-symbol AUTO/MANUAL modes, lot sizes, and protection settings
+    // from Firestore youtra_operator_prefs/primary BEFORE reading symbolConfigs so custom Capital/Exness/Dhan scripts
+    // keep their exact saved modes and lot sizes across container restarts.
     const operatorPrefs = await loadOperatorPrefsFromFirestore().catch(() => null);
+    if (operatorPrefs?.customInstruments && typeof operatorPrefs.customInstruments === 'object') {
+      let restoredCustomCount = 0;
+      for (const meta of Object.values(operatorPrefs.customInstruments as Record<string, any>)) {
+        if (meta && !validateCustomInstrumentMetadata(meta)) {
+          const epUpper = String(meta.epic || '').trim().toUpperCase();
+          if (epUpper && !symbolsState[epUpper]) {
+            const sym = registerCustomInstrumentInMemory(meta as CustomInstrumentMetadata);
+            if (sym.ownerBroker === 'DHAN' && meta.dhanSecurityId && meta.dhanExchangeSegment) {
+              const specs = buildDhanBrokerSpecs({
+                securityId: String(meta.dhanSecurityId),
+                exchangeSegment: String(meta.dhanExchangeSegment) as DhanExchangeSegment,
+                tradingSymbol: sym.epic,
+                displayName: meta.name || sym.name,
+                instrument: (meta.dhanInstrumentType || (meta.dhanExchangeSegment === 'IDX_I' ? 'INDEX' : 'EQUITY')) as any,
+                lotSize: meta.minDealSize || 1,
+                tickSize: meta.tick || 0.05,
+                category: meta.category || 'Shares',
+              });
+              instrumentBrokerSpecs[sym.epic] = specs;
+              sym.brokerSpecs = specs;
+              sym.ownerBroker = 'DHAN';
+            }
+            restoredCustomCount += 1;
+          }
+        }
+      }
+      if (restoredCustomCount > 0) {
+        console.log(`[STARTUP][DirectStandalone] Restored ${restoredCustomCount} custom instrument(s) from Firestore operator prefs.`);
+      }
+    }
     if (operatorPrefs?.symbolConfigs && typeof operatorPrefs.symbolConfigs === 'object') {
       for (const ep of getActiveEpics()) {
         const cfg = operatorPrefs.symbolConfigs[ep];
@@ -31632,6 +32419,12 @@ export async function startServer() {
           if (typeof cfg.useSupertrend === 'boolean') symbolsState[ep].config.useSupertrend = cfg.useSupertrend;
           if (typeof cfg.stAtrLen === 'number' && cfg.stAtrLen > 0) symbolsState[ep].config.stAtrLen = cfg.stAtrLen;
           if (typeof cfg.stFactor === 'number' && cfg.stFactor > 0) symbolsState[ep].config.stFactor = cfg.stFactor;
+          if (cfg.autoSwitchedAt === null || typeof cfg.autoSwitchedAt === 'string') {
+            symbolsState[ep].config.autoSwitchedAt = cfg.autoSwitchedAt;
+          }
+          if (cfg.modeChangedBy === null || typeof cfg.modeChangedBy === 'string') {
+            symbolsState[ep].config.modeChangedBy = cfg.modeChangedBy;
+          }
         }
       }
       if (operatorPrefs.modeVersions && typeof operatorPrefs.modeVersions === 'object') {

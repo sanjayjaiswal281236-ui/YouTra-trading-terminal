@@ -884,11 +884,18 @@ export async function getDhanIntradayCandles(
     instrument: string;
     interval?: '1' | '5' | '15' | '25' | '60';
     daysBack?: number;
+    fromDateMs?: number;
+    toDateMs?: number;
   }
 ): Promise<{ ok: true; candles: DhanCandle[] } | { ok: false; status: number; error: string }> {
-  const now = new Date();
+  const toMs = params.toDateMs && Number.isFinite(params.toDateMs) ? params.toDateMs : Date.now();
   const days = Math.max(2, Math.min(30, params.daysBack ?? 10));
-  const from = new Date(now.getTime() - days * 24 * 60 * 60 * 1000);
+  const fromMs =
+    params.fromDateMs && Number.isFinite(params.fromDateMs)
+      ? Math.max(toMs - 30 * 24 * 60 * 60 * 1000, params.fromDateMs)
+      : toMs - days * 24 * 60 * 60 * 1000;
+  const now = new Date(toMs);
+  const from = new Date(fromMs);
 
   const payload = {
     securityId: String(params.securityId).trim(),

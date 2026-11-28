@@ -39,7 +39,7 @@ import {
   setUserAuthToken,
   onApiUnauthorized,
 } from './utils/nativeBridge';
-import { signOutFirebase } from './firebase';
+import { getCurrentFirebaseIdToken, signOutFirebase } from './firebase';
 
 const DEFAULT_SUBSCRIPTION_SETTINGS: SubscriptionSettings = {
   monthlyFeeUsd: 49,
@@ -683,6 +683,7 @@ function TerminalWorkspace({
         {activeTab === 'broker' && (
           <PortfolioManager
             portfolios={portfolios}
+            symbols={Object.values(symbols)}
             isAdmin={isAdmin}
             setupStatus={setupStatus}
             onRefreshStatus={onRefreshSetup}
@@ -782,29 +783,104 @@ function TerminalAuthGate() {
   const [setupStatus, setSetupStatus] = useState<SetupStatusPayload | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
-  const loadUserSession = async () => {
+  const checkedRef = useRef<boolean>(false);
+  const lastSessionRefreshMsRef = useRef<number>(0);
+
+  const trySilentFirebaseRestore = async (): Promise<boolean> => {
     try {
-      const [meRes, setupRes] = await Promise.all([
-        apiFetch('/api/users/me', { headers: { Accept: 'application/json' } }),
-        apiFetch('/api/setup/status', { headers: { Accept: 'application/json' } }),
-      ]);
-      if (meRes.ok) {
-        const meData = await meRes.json();
-        setCurrentUser(meData.authenticated && meData.user ? meData.user : null);
-        if (meData.adminEmail) setAdminEmail(meData.adminEmail);
-        setAdminClaimRequired(Boolean(meData.adminClaimRequired));
-        if (meData.settings) setSubscriptionSettings(meData.settings);
-      } else {
-        setCurrentUser(null);
+      const idToken = await getCurrentFirebaseIdToken();
+      if (!idToken) return false;
+      const gRes = await apiFetch('/api/users/google-login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ idToken }),
+      });
+      if (!gRes.ok) return false;
+      const gData = await gRes.json();
+      if (gData.token) setUserAuthToken(gData.token);
+      if (gData.user) {
+        setCurrentUser(gData.user);
+        if (gData.settings) setSubscriptionSettings(gData.settings);
+        setAdminClaimRequired(false);
+        return true;
       }
-      if (setupRes.ok) {
-        const sData: SetupStatusPayload = await setupRes.json();
-        setSetupStatus(sData);
-      }
+      return false;
     } catch {
-      setCurrentUser(null);
-    } finally {
-      setChecked(true);
+      return false;
+    }
+  };
+
+  const loadUserSession = async (isBackgroundRefresh = false) => {
+    lastSessionRefreshMsRef.current = Date.now();
+    const maxAttempts = isBackgroundRefresh ? 1 : 3;
+    const retryDelaysMs = [600, 1500];
+
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      try {
+        const [meRes, setupRes] = await Promise.all([
+          apiFetch('/api/users/me', { headers: { Accept: 'application/json' } }),
+          apiFetch('/api/setup/status', { headers: { Accept: 'application/json' } }),
+        ]);
+
+        if (setupRes.ok) {
+          const sData: SetupStatusPayload = await setupRes.json();
+          setSetupStatus(sData);
+        }
+
+        if (meRes.ok) {
+          const meData = await meRes.json();
+          if (meData.adminEmail) setAdminEmail(meData.adminEmail);
+          setAdminClaimRequired(Boolean(meData.adminClaimRequired));
+          if (meData.settings) setSubscriptionSettings(meData.settings);
+
+          if (meData.authenticated && meData.user) {
+            setCurrentUser(meData.user);
+          } else {
+            const restored = await trySilentFirebaseRestore();
+            if (!restored) {
+              setCurrentUser(null);
+            }
+          }
+          checkedRef.current = true;
+          setChecked(true);
+          return;
+        }
+
+        // Preserve existing logged-in session on transient 5xx responses (e.g. Cloud Run cold start/restart)
+        if (meRes.status >= 500) {
+          if (attempt < maxAttempts - 1) {
+            await new Promise(resolve => setTimeout(resolve, retryDelaysMs[attempt] || 1000));
+            continue;
+          }
+          if (!isBackgroundRefresh && !checkedRef.current) {
+            await trySilentFirebaseRestore();
+          }
+          checkedRef.current = true;
+          setChecked(true);
+          return;
+        }
+
+        // 401/403 from /api/users/me -> try silent Firebase restore before clearing user
+        const restored = await trySilentFirebaseRestore();
+        if (!restored) {
+          setCurrentUser(null);
+        }
+        checkedRef.current = true;
+        setChecked(true);
+        return;
+      } catch {
+        if (attempt < maxAttempts - 1) {
+          await new Promise(resolve => setTimeout(resolve, retryDelaysMs[attempt] || 1000));
+          continue;
+        }
+        // Preserve existing currentUser on network timeout/disconnect; on cold boot try Firebase restore
+        if (!isBackgroundRefresh && !checkedRef.current) {
+          await trySilentFirebaseRestore();
+        }
+        checkedRef.current = true;
+        setChecked(true);
+        return;
+      }
     }
   };
 
@@ -820,12 +896,43 @@ function TerminalAuthGate() {
   };
 
   useEffect(() => {
-    loadUserSession();
-    const unsubscribe = onApiUnauthorized(() => {
-      setUserAuthToken(null);
-      setCurrentUser(null);
+    void loadUserSession(false);
+
+    const handleResumeRefresh = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      if (Date.now() - lastSessionRefreshMsRef.current < 5000) return;
+      void loadUserSession(true);
+    };
+
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleResumeRefresh);
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('focus', handleResumeRefresh);
+    }
+
+    const unsubscribe = onApiUnauthorized(info => {
+      const code = info?.code || '';
+      const path = info?.path || '';
+      const isAppAuthPath =
+        path.startsWith('/api/users/') ||
+        path.startsWith('/api/admin/') ||
+        path.startsWith('/api/payments/');
+      if (code === 'USER_AUTH_REQUIRED' || isAppAuthPath) {
+        setUserAuthToken(null);
+        setCurrentUser(null);
+      }
     });
-    return unsubscribe;
+
+    return () => {
+      unsubscribe();
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleResumeRefresh);
+      }
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('focus', handleResumeRefresh);
+      }
+    };
   }, []);
 
   // Re-check timer every 5 seconds so expired trial/subscription locks automatically
