@@ -12,7 +12,7 @@ import {
   AlertCircle,
   Building2,
   ChevronDown,
-  Timer,
+  Shield,
 } from 'lucide-react';
 import {
   PortfolioAccount,
@@ -34,16 +34,7 @@ import {
   resolvePortfolioBroker,
 } from '../utils/brokerScope';
 
-function formatDigitalCountdown(ms: number): string {
-  const totalSec = Math.max(0, Math.floor(ms / 1000));
-  const d = Math.floor(totalSec / 86400);
-  const h = Math.floor((totalSec % 86400) / 3600);
-  const m = Math.floor((totalSec % 3600) / 60);
-  const s = totalSec % 60;
-  const pad = (n: number) => String(n).padStart(2, '0');
-  if (d > 0) return `${d}d ${pad(h)}:${pad(m)}:${pad(s)}`;
-  return `${pad(h)}:${pad(m)}:${pad(s)}`;
-}
+
 
 interface BrokerSearchMarket {
   broker?: SupportedBrokerType;
@@ -109,31 +100,6 @@ export const YouTraProHeader: React.FC<YouTraProHeaderProps> = ({
   onToggleUserTimer,
 }) => {
   const { theme, toggleTheme, isLight } = useTheme();
-  const [nowTickMs, setNowTickMs] = useState<number>(() => Date.now());
-
-  useEffect(() => {
-    const t = setInterval(() => setNowTickMs(Date.now()), 1000);
-    return () => clearInterval(t);
-  }, []);
-
-  const shieldEnabled = Boolean(userTimerEnabled);
-  const phase = protectionStatus?.phase || 'ACTIVE';
-  const isCountingToStart = phase === 'WEEKEND_SHIELD' || phase === 'MONDAY_COOLDOWN';
-  const targetMs = isCountingToStart
-    ? protectionStatus?.nextStartAtMs ?? null
-    : protectionStatus?.nextStopAtMs ?? null;
-  const remainingMs = targetMs !== null ? Math.max(0, targetMs - nowTickMs) : null;
-  const countdownText = remainingMs !== null ? formatDigitalCountdown(remainingMs) : '--:--:--';
-  const timerPhaseLabel = !shieldEnabled
-    ? 'TIMER OFF'
-    : isCountingToStart
-    ? 'BOT START'
-    : 'AUTO CLOSE';
-  const timerTooltip = !shieldEnabled
-    ? 'Auto-Close Timer is disabled for your account · Slide switch to enable'
-    : isCountingToStart
-    ? `Bot starts in ${countdownText} (${protectionStatus?.nextStartDubaiLabel || 'Mon 02:25 GST'}) · Click to view schedule`
-    : `Auto-Close in ${countdownText} (${protectionStatus?.nextStopDubaiLabel || 'Sat 01:30 GST'}) · Bot Start: ${protectionStatus?.nextStartDubaiLabel || 'Mon 02:25 GST'} · Click to view schedule`;
 
   // Show balance strictly for the currently selected broker workspace (prevents mixing USD and INR)
   const activeBrokerPortfolios = useMemo(
@@ -778,133 +744,26 @@ export const YouTraProHeader: React.FC<YouTraProHeaderProps> = ({
 
             {!mobileSearchOpen && renderSearchResultsPanel(false)}
           </div>
-
-          {/* Desktop Countdown Timer Pill */}
-          <div
-            className={`h-9 pl-2.5 pr-2 rounded-xl border flex items-center gap-2 shrink-0 transition-all select-none ${
-              !shieldEnabled
-                ? isLight
-                  ? 'bg-slate-100 border-slate-200/90 text-slate-500'
-                  : 'bg-[#121824] border-[#243043] text-slate-400'
-                : isLight
-                ? 'bg-[#0b1220] border-slate-800/90 text-white shadow-[0_1px_3px_rgba(15,23,42,0.18)]'
-                : 'bg-[#0f1726] border-[#29384f] text-white shadow-[0_1px_4px_rgba(0,0,0,0.35)]'
-            }`}
-          >
-            <button
-              type="button"
-              onClick={() => onOpenProtectionModal?.()}
-              title={timerTooltip}
-              aria-label={timerTooltip}
-              className="flex items-center gap-2 h-full focus:outline-none cursor-pointer"
-            >
-              <span className="flex items-center gap-1.5 shrink-0">
-                <span
-                  className={`w-2 h-2 rounded-full shrink-0 ${
-                    !shieldEnabled
-                      ? 'bg-slate-400'
-                      : isCountingToStart
-                      ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.85)] animate-pulse'
-                      : phase === 'PRE_CLOSE_CUTOFF'
-                      ? 'bg-rose-400 shadow-[0_0_8px_rgba(251,113,133,0.85)] animate-pulse'
-                      : 'bg-amber-400 shadow-[0_0_8px_rgba(251,191,36,0.8)]'
-                  }`}
-                />
-                <span
-                  className={`text-[10px] font-extrabold uppercase tracking-[0.08em] leading-none whitespace-nowrap ${
-                    !shieldEnabled
-                      ? 'text-slate-400'
-                      : isCountingToStart
-                      ? 'text-emerald-300'
-                      : phase === 'PRE_CLOSE_CUTOFF'
-                      ? 'text-rose-300'
-                      : 'text-amber-300'
-                  }`}
-                >
-                  {timerPhaseLabel}
-                </span>
-              </span>
-
-              {shieldEnabled && (
-                <>
-                  <span className="w-px h-4 bg-white/15 shrink-0" />
-                  <span className="text-[12.5px] font-bold tracking-[0.03em] tabular-nums leading-none whitespace-nowrap text-white">
-                    {countdownText}
-                  </span>
-                </>
-              )}
-            </button>
-
-            {onToggleUserTimer && (
-              <>
-                <span
-                  className={`w-px h-4 shrink-0 ${
-                    shieldEnabled ? 'bg-white/15' : 'bg-slate-300 dark:bg-slate-700'
-                  }`}
-                />
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={shieldEnabled}
-                  aria-label={shieldEnabled ? 'Disable auto-close timer for your account' : 'Enable auto-close timer for your account'}
-                  title={shieldEnabled ? 'Timer Enabled · Slide to disable' : 'Timer Disabled · Slide to enable'}
-                  onClick={e => {
-                    e.stopPropagation();
-                    void onToggleUserTimer(!shieldEnabled);
-                  }}
-                  className={`relative inline-flex h-[18px] w-8 shrink-0 rounded-full p-0.5 transition-colors duration-200 cursor-pointer focus:outline-none ${
-                    shieldEnabled
-                      ? 'bg-emerald-500 hover:bg-emerald-400'
-                      : isLight
-                      ? 'bg-slate-300 hover:bg-slate-400'
-                      : 'bg-slate-700 hover:bg-slate-600'
-                  }`}
-                >
-                  <span
-                    aria-hidden="true"
-                    className={`inline-block h-[14px] w-[14px] rounded-full bg-white shadow-xs transition-transform duration-200 ease-out ${
-                      shieldEnabled ? 'translate-x-[14px]' : 'translate-x-0'
-                    }`}
-                  />
-                </button>
-              </>
-            )}
-          </div>
         </div>
 
-        {/* Right Controls: Mobile Compact Controls + Balance + Theme Toggle (Zero Overlap) */}
+        {/* Right Controls: Mobile Search + Protection + Balance + Theme Toggle (Zero Overlap) */}
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-          {/* Mobile-only Compact Timer Chip (tap opens protection schedule & toggle) */}
-          <button
-            type="button"
-            onClick={() => onOpenProtectionModal?.()}
-            title={timerTooltip}
-            aria-label={timerTooltip}
-            className={`md:hidden h-8 px-2 rounded-lg border inline-flex items-center gap-1.5 shrink-0 tabular-nums transition-colors cursor-pointer ${
-              !shieldEnabled
-                ? isLight
-                  ? 'bg-slate-100 border-slate-200 text-slate-500'
-                  : 'bg-[#121824] border-[#243043] text-slate-400'
-                : isLight
-                ? 'bg-[#0b1220] border-slate-800 text-white'
-                : 'bg-[#0f1726] border-[#29384f] text-white'
-            }`}
-          >
-            <Timer
-              className={`w-3.5 h-3.5 shrink-0 ${
-                !shieldEnabled
-                  ? 'text-slate-400'
-                  : isCountingToStart
-                  ? 'text-emerald-400'
-                  : phase === 'PRE_CLOSE_CUTOFF'
-                  ? 'text-rose-400'
-                  : 'text-amber-400'
+          {/* Account Protection Settings Trigger (Hard SL / Spread Guard / Trailing Stop) */}
+          {onOpenProtectionModal && (
+            <button
+              type="button"
+              onClick={() => onOpenProtectionModal()}
+              title="Account Protection Settings (Hard SL, Spread Guard, Trailing Stop)"
+              aria-label="Account Protection Settings"
+              className={`w-8 h-8 rounded-lg border inline-flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
+                isLight
+                  ? 'bg-slate-100 border-slate-200 text-slate-700 hover:bg-slate-200'
+                  : 'bg-[#131924] border-[#263142] text-slate-200 hover:bg-[#1a2232]'
               }`}
-            />
-            <span className="text-[11px] font-bold tracking-tight whitespace-nowrap">
-              {shieldEnabled ? countdownText : 'OFF'}
-            </span>
-          </button>
+            >
+              <Shield className="w-3.5 h-3.5 text-emerald-500" />
+            </button>
+          )}
 
           {/* Mobile-only Search Trigger Button (expands clean full-width broker search bar below header) */}
           <button

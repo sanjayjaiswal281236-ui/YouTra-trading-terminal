@@ -5337,72 +5337,141 @@ export function getProtectionStatusSnapshot(nowMs: number = Date.now()): Protect
   };
 }
 
-export async function runWeekendGapShieldSweepIfDue(nowMs: number = Date.now()): Promise<number> {
-  if (!protectionSettings.weekendShieldEnabled) return 0;
-  if (weekendShieldSweepInFlight || isShuttingDown || emergencyStop) return 0;
-  const computed = computeProtectionStatus(protectionSettings, nowMs, {
-    lastWeekendAutoCloseKey,
-    lastWeekendAutoCloseAt,
-    lastWeekendAutoClosedCount,
-    spreadGuardBlockedEpics,
-  });
-  if (!computed.withinAutoCloseTriggerWindow) return 0;
-  if (lastWeekendAutoCloseKey === computed.weekendAutoCloseKey) return 0;
+export async function runWeekendGapShieldSweepIfDue(_nowMs: number = Date.now()): Promise<number> {
+  // Friday / Weekend auto-close timer permanently removed per operator policy.
+  return 0;
+}
 
-  weekendShieldSweepInFlight = true;
-  lastWeekendAutoCloseKey = computed.weekendAutoCloseKey;
-  let closedCount = 0;
+// ============================================================================
+// AUTO -> MANUAL RESET ON POSITION CLOSURE (BOT OR BROKER TERMINAL)
+// ============================================================================
+const observedOpenPositionIdsByPortfolio = new Map<
+  string,
+  Map<string, { epic: SymbolEpic; brokerType: SupportedBrokerType }>
+>();
+const recentlyClosedBotLeg1TpDealIds = new Map<string, number>();
 
-  try {
-    for (const ep of getActiveEpics()) {
-      const sym = symbolsState[ep];
-      if (!sym) continue;
-      // 24/7 Crypto instruments remain completely exempt from Weekend Gap Shield
-      if (isCryptoInstrument(ep, sym.category)) continue;
-
-      const ws = waveStates[ep];
-      const hasAutoPosOrOrd = positions.some(
-        p =>
-          p.epic === ep &&
-          p.origin === 'AUTO' &&
-          isExplicitlyBotOwnedDeal(p.dealId || p.id, ep, 'AUTO') &&
-          (p.orderStatus === 'FILLED' || p.orderStatus === 'WORKING')
-      );
-      const hasActiveAutoWave = Boolean(
-        ws &&
-          ws.waveId &&
-          ws.state !== 'WAITING_FOR_SIGNAL' &&
-          ws.state !== 'WAITING_FOR_NEXT_SIGNAL' &&
-          ws.state !== 'WAVE_COMPLETED'
-      );
-
-      if (!hasAutoPosOrOrd && !hasActiveAutoWave) continue;
-
-      // Close ONLY AUTO positions & cancel AUTO working orders; preserve sym.config.autoMode for Monday resume
-      // and NEVER touch MANUAL or CHART positions!
-      await closeAutonomousWaveForSymbol(
-        ep,
-        `Weekend Gap Shield Auto-Close (${computed.nextStopDubaiLabel} UAE Dubai schedule; AUTO mode preserved for Monday resume)`,
-        'AUTO'
-      );
-      closedCount += 1;
-    }
-
-    lastWeekendAutoCloseAt = new Date(nowMs).toISOString();
-    lastWeekendAutoClosedCount = closedCount;
-    addLog(
-      'WARN',
-      'Weekend-Shield',
-      'ALL',
-      `[WEEKEND_SHIELD_EXECUTED] UAE Dubai Stop Time (${computed.weekendAutoCloseKey}) reached: auto-closed ${closedCount} non-crypto AUTO instrument(s). Crypto (24/7) & Manual/Chart positions untouched; AUTO mode preserved for Monday ${computed.nextStartDubaiLabel}.`
-    );
-    savePersistentStateLocalOnly();
-  } catch (err: any) {
-    addLog('ERROR', 'Weekend-Shield', 'ALL', `[WEEKEND_SHIELD_ERROR] ${err?.message || String(err)}`);
-  } finally {
-    weekendShieldSweepInFlight = false;
+export function markBotLeg1TpPartialClose(dealId: string | null | undefined): void {
+  if (!dealId) return;
+  const now = Date.now();
+  recentlyClosedBotLeg1TpDealIds.set(dealId, now);
+  for (const [k, ts] of recentlyClosedBotLeg1TpDealIds.entries()) {
+    if (now - ts > 15 * 60 * 1000) recentlyClosedBotLeg1TpDealIds.delete(k);
   }
-  return closedCount;
+}
+
+function resolveWatchedEpicForReset(
+  rawEpic: string,
+  brokerType: SupportedBrokerType
+): SymbolEpic | null {
+  const cleaned = String(rawEpic || '').trim();
+  if (!cleaned) return null;
+  if (symbolsState[cleaned] && getSymbolOwnerBroker(symbolsState[cleaned]) === brokerType) {
+    return cleaned;
+  }
+  if (brokerType === 'EXNESS') {
+    const mapped = resolveAppEpicFromExnessInstrument(cleaned);
+    if (mapped && symbolsState[mapped]) return mapped;
+  }
+  if (brokerType === 'CAPITAL_COM') {
+    const rev = REVERSE_BROKER_EPIC_MAP[cleaned.toUpperCase()];
+    if (rev && symbolsState[rev]) return rev;
+  }
+  if (symbolsState[cleaned]) return cleaned;
+  const upper = cleaned.toUpperCase();
+  if (symbolsState[upper]) return upper;
+  return null;
+}
+
+export function resetInstrumentToManualAfterPositionClose(
+  rawEpic: SymbolEpic,
+  reason: string,
+  brokerScope?: SupportedBrokerType
+): boolean {
+  const targetBroker = brokerScope || (symbolsState[rawEpic] ? getSymbolOwnerBroker(symbolsState[rawEpic]) : 'CAPITAL_COM');
+  const epic = resolveWatchedEpicForReset(rawEpic, targetBroker);
+  if (!epic) return false;
+  const sym = symbolsState[epic];
+  if (!sym) return false;
+  const ownerBroker = brokerScope || getSymbolOwnerBroker(sym);
+  const currentlyAuto = Boolean(sym.config.autoMode || sym.config.brokerAutoMode?.[ownerBroker]);
+  if (!currentlyAuto) return false;
+
+  sym.config.autoMode = false;
+  sym.config.brokerAutoMode = {
+    ...(sym.config.brokerAutoMode || {}),
+    [ownerBroker]: false,
+  };
+  sym.config.modeChangedBy = 'AUTO_RESET_ON_CLOSE';
+  modeVersions[epic] = (modeVersions[epic] || 1) + 1;
+  modeSwitchAnchorSignalKey[epic] = null;
+  firstCrossoverWaitSignalKey[epic] = null;
+  if (instrumentDiagnostics[epic]) {
+    instrumentDiagnostics[epic].mode = 'MANUAL';
+    instrumentDiagnostics[epic].modeChangedBy = 'AUTO_RESET_ON_CLOSE';
+  }
+  if (sym.diagnostics) {
+    sym.diagnostics.mode = 'MANUAL';
+    sym.diagnostics.modeChangedBy = 'AUTO_RESET_ON_CLOSE';
+  }
+
+  addLog(
+    'WARN',
+    'Auto-Reset',
+    epic,
+    `[${ownerBroker}] Instrument ${epic} automatically reset to MANUAL mode (${reason}). Switch back to AUTO manually when ready.`
+  );
+  savePersistentStateLocalOnly();
+  void persistSymbolConfigsDurably(epic, 'AUTO_RESET_ON_POSITION_CLOSE').catch(() => {});
+  return true;
+}
+
+function reconcileObservedOpenPositionsForPortfolio(
+  portfolioId: string,
+  brokerType: SupportedBrokerType,
+  liveOpenPositions: Array<{ dealId: string; epic: string }>
+): void {
+  if (!portfolioId) return;
+  const nextMap = new Map<string, { epic: SymbolEpic; brokerType: SupportedBrokerType }>();
+  for (const item of liveOpenPositions) {
+    if (!item.dealId) continue;
+    nextMap.set(item.dealId, { epic: item.epic, brokerType });
+  }
+  const prevMap = observedOpenPositionIdsByPortfolio.get(portfolioId);
+  // First authoritative snapshot after startup: baseline only, never reset instruments on boot!
+  if (!prevMap) {
+    observedOpenPositionIdsByPortfolio.set(portfolioId, nextMap);
+    return;
+  }
+
+  // Count remaining open positions per watched epic in nextMap
+  const remainingByEpic = new Map<string, number>();
+  for (const entry of nextMap.values()) {
+    const resolved = resolveWatchedEpicForReset(entry.epic, brokerType) || entry.epic;
+    remainingByEpic.set(resolved, (remainingByEpic.get(resolved) || 0) + 1);
+  }
+
+  const epicsToReset = new Set<string>();
+  for (const [prevDealId, prevInfo] of prevMap.entries()) {
+    if (nextMap.has(prevDealId)) continue;
+    const resolved = resolveWatchedEpicForReset(prevInfo.epic, brokerType) || prevInfo.epic;
+    const stillOpenForEpic = remainingByEpic.get(resolved) || 0;
+    // If bot itself closed ONLY Leg 1 at 5-brick TP while Leg 2 is still running, keep Leg 2 runner active
+    if (recentlyClosedBotLeg1TpDealIds.has(prevDealId) && stillOpenForEpic > 0) {
+      continue;
+    }
+    epicsToReset.add(resolved);
+  }
+
+  observedOpenPositionIdsByPortfolio.set(portfolioId, nextMap);
+
+  for (const ep of epicsToReset) {
+    resetInstrumentToManualAfterPositionClose(
+      ep,
+      `Position closed on ${brokerType} broker/terminal`,
+      brokerType
+    );
+  }
 }
 
 export async function persistSymbolConfigsDurably(
@@ -7455,6 +7524,13 @@ async function syncSingleMemberAccount(acct: LivePortfolio): Promise<{ ok: boole
       });
     }
     memberPositionsByPortfolioId[acct.id] = syncedDhanPositions;
+    reconcileObservedOpenPositionsForPortfolio(
+      acct.id,
+      'DHAN',
+      syncedDhanPositions
+        .filter(p => p.orderStatus === 'FILLED')
+        .map(p => ({ dealId: p.dealId || p.id, epic: p.epic }))
+    );
     return { ok: true };
   }
 
@@ -7611,6 +7687,13 @@ async function syncSingleMemberAccount(acct: LivePortfolio): Promise<{ ok: boole
       });
     }
     memberPositionsByPortfolioId[acct.id] = syncedMemberExPositions;
+    reconcileObservedOpenPositionsForPortfolio(
+      acct.id,
+      'EXNESS',
+      syncedMemberExPositions
+        .filter(p => p.orderStatus === 'FILLED')
+        .map(p => ({ dealId: p.dealId || p.id, epic: p.epic }))
+    );
     return { ok: true };
   }
 
@@ -7759,6 +7842,15 @@ async function syncSingleMemberAccount(acct: LivePortfolio): Promise<{ ok: boole
 
   if (posRes.ok || woRes.ok) {
     memberPositionsByPortfolioId[acct.id] = syncedMemberCapPositions;
+    if (posRes.ok) {
+      reconcileObservedOpenPositionsForPortfolio(
+        acct.id,
+        'CAPITAL_COM',
+        syncedMemberCapPositions
+          .filter(p => p.orderStatus === 'FILLED')
+          .map(p => ({ dealId: p.dealId || p.id, epic: p.epic }))
+      );
+    }
   }
 
   if (prefRes.ok && prefRes.data && typeof prefRes.data.hedgingMode === 'boolean') {
@@ -16737,6 +16829,7 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
         await persistDurableTradingStateForTransition(epic, 'LEG1_TP_CLOSE_FAIL', { enterManualReviewOnFailure: !isUserInitiatedWave });
         return;
       }
+      markBotLeg1TpPartialClose(ws.leg1PositionId);
       delete bState.registry[ws.leg1PositionId];
       ws.leg1Status = 'TARGET_CLOSED';
       ws.updatedAt = new Date().toISOString();
@@ -17155,13 +17248,6 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
 
     const canAttemptSignalKey = (sigKey: string | null): boolean => {
       if (!sigKey) return false;
-      // Weekend Gap Shield / Monday Cooldown blocks NEW non-crypto AUTO entries only (Crypto 24/7 exempt)
-      if (!activeTestBrokerAdapter && protectionSettings.weekendShieldEnabled && !isCryptoInstrument(epic, sym.category)) {
-        const shieldNow = computeProtectionStatus(protectionSettings);
-        if (shieldNow.blockingNewNonCryptoAutoEntries) {
-          return false;
-        }
-      }
       if (isRunAlreadyConsumed(sigKey)) return false;
       if (autoOpenPositions.length > 0 || autoWorkingOrders.length > 0) return false;
       if (sameDirectionLiveBrokerExposure.length > 0) return false;
@@ -19464,6 +19550,12 @@ export async function syncCapitalBrokerState(forceBoundary = false): Promise<boo
       positions = syncedPositions;
       manualExternalPositions = syncedExternalManual;
       const openPosItems = syncedPositions.filter(p => p.orderStatus === 'FILLED');
+      reconcileObservedOpenPositionsForPortfolio(acct.id, 'CAPITAL_COM', [
+        ...openPosItems.map(p => ({ dealId: p.dealId || p.id, epic: p.epic })),
+        ...syncedExternalManual
+          .filter(e => e.orderStatus === 'FILLED')
+          .map(e => ({ dealId: e.dealId || e.id, epic: e.brokerEpic })),
+      ]);
       const workingOrderItems = syncedPositions.filter(p => p.orderStatus === 'WORKING');
       const totalUpl =
         openPosItems.reduce((sum, p) => sum + Number(p.unrealizedPnl || 0), 0) +
@@ -20015,6 +20107,13 @@ export async function syncPrimaryExnessBrokerState(
         });
       }
       positions = syncedPositions;
+      reconcileObservedOpenPositionsForPortfolio(
+        exAcct.id,
+        'EXNESS',
+        syncedPositions
+          .filter(p => p.orderStatus === 'FILLED')
+          .map(p => ({ dealId: p.dealId || p.id, epic: p.epic }))
+      );
 
       // Sync Exness specs, live quotes, and 15m candles strictly for Exness-owned instruments
       // (never hijack Capital.com or Dhan scripts when Capital.com is offline/disconnected)
@@ -20816,7 +20915,6 @@ export function startTradingWorkerBackgroundLoops(): void {
         if (!ok) return;
       }
       await syncAllLiveMarkets();
-      await runWeekendGapShieldSweepIfDue(now);
       void syncSecondaryMemberAccounts(false).catch(() => {});
       return;
     }
@@ -23206,6 +23304,8 @@ app.get('/api/bot/status', (req: Request, res: Response) => {
       authStatus,
       lastAuthError,
       lastBrokerReconciliationAt,
+      lastSweepAt: lastCronOrBoundarySweepAt,
+      snapshotAt: new Date().toISOString(),
       readOnlyMarketDataService: readOnlyCapitalMarketDataService.getStatus(),
       manualExecutionService: manualCapitalExecutionService.getStatus(),
       activeTab: activeTabState,
@@ -26140,14 +26240,23 @@ app.delete('/api/bot/positions/:id', async (req: Request, res: Response) => {
     memberPositionsByPortfolioId[secAcct.id] = (memberPositionsByPortfolioId[secAcct.id] || []).filter(
       p => p.id !== id && p.dealId !== id
     );
+    const secBroker: SupportedBrokerType =
+      secAcct.brokerType === 'EXNESS' ? 'EXNESS' : secAcct.brokerType === 'DHAN' ? 'DHAN' : 'CAPITAL_COM';
+    const resetToManual = !isWorking
+      ? resetInstrumentToManualAfterPositionClose(
+          secPos.epic,
+          `Individual position closed from bot (${secAcct.name})`,
+          secBroker
+        )
+      : false;
     addLog(
       'WARN',
       secAcct.name,
       secPos.epic,
-      `${isWorking ? 'Cancelled pending order' : 'Closed open position'} on ${secAcct.brokerType === 'EXNESS' ? 'Exness' : secAcct.brokerType === 'DHAN' ? 'Dhan' : 'Capital.com'} (${secAcct.name}) [${secPos.direction} · DealID: ${dealId}]`
+      `${isWorking ? 'Cancelled pending order' : 'Closed open position'} on ${secBroker === 'EXNESS' ? 'Exness' : secBroker === 'DHAN' ? 'Dhan' : 'Capital.com'} (${secAcct.name}) [${secPos.direction} · DealID: ${dealId}]${resetToManual ? ' · Reset to MANUAL mode' : ''}`
     );
     void syncSingleMemberAccount(secAcct).catch(() => {});
-    return res.json({ success: true, riskReducing: true, emergencyStop, portfolioId: secAcct.id });
+    return res.json({ success: true, riskReducing: true, emergencyStop, portfolioId: secAcct.id, resetToManual });
   }
 
   let target = positions.find(p => {
@@ -26343,11 +26452,25 @@ app.delete('/api/bot/positions/:id', async (req: Request, res: Response) => {
   delete manualDealRegistry[dealId];
   delete manualStrategyDealRegistry[dealId];
 
+  const targetBroker: SupportedBrokerType =
+    target.brokerType === 'EXNESS'
+      ? 'EXNESS'
+      : target.brokerType === 'DHAN'
+      ? 'DHAN'
+      : getSymbolOwnerBroker(target.epic);
+  const resetToManual = !isWorking
+    ? resetInstrumentToManualAfterPositionClose(
+        target.epic,
+        `Individual position closed from bot (${target.accountName})`,
+        targetBroker
+      )
+    : false;
+
   addLog(
     'WARN',
     target.accountName,
     target.epic,
-    `${isWorking ? 'Cancelled pending order' : 'Closed open position'} [${target.origin || 'MANUAL'} ${target.direction} · DealID: ${dealId}] @ $${target.entryPrice}${emergencyStop ? ' (Risk-reducing action during Emergency Stop)' : ''}`
+    `${isWorking ? 'Cancelled pending order' : 'Closed open position'} [${target.origin || 'MANUAL'} ${target.direction} · DealID: ${dealId}] @ $${target.entryPrice}${resetToManual ? ' · Reset to MANUAL mode' : ''}${emergencyStop ? ' (Risk-reducing action during Emergency Stop)' : ''}`
   );
   await recordManualOperatorAudit({
     endpoint: '/api/bot/positions/:id',
@@ -26361,11 +26484,289 @@ app.delete('/api/bot/positions/:id', async (req: Request, res: Response) => {
       direction: target.direction,
       emergencyStop,
       riskReducing: true,
+      resetToManual,
       grantId: authCtx.grant.grantId,
     },
   }).catch(() => {});
   savePersistentState();
-  res.json({ success: true, riskReducing: true, emergencyStop, positions });
+  res.json({ success: true, riskReducing: true, emergencyStop, resetToManual, positions });
+});
+
+// API: Close ALL Open Positions across ALL Connected Brokers (Capital.com, Exness, Dhan)
+// Risk-reducing operator action; resets every closed instrument to MANUAL mode so operator decides when to re-enable AUTO.
+app.post('/api/bot/close-all-positions', async (req: Request, res: Response) => {
+  const authCtx = await authorizeManualOperatorRequest(req, res, {
+    endpoint: '/api/bot/close-all-positions',
+    action: 'MANUAL_CLOSE_ALL_POSITIONS',
+    requiredPermission: 'terminal_trade',
+    requireExplicitConfirmation: true,
+  });
+  if (!authCtx) return;
+
+  const visiblePortfolios = filterPortfoliosForRequest(req, portfolios);
+  const visibleIds = new Set(visiblePortfolios.map(p => p.id));
+  const primaryActive = getActivePrimaryPortfolio();
+
+  interface CloseTargetItem {
+    key: string;
+    dealId: string;
+    epic: string;
+    direction: 'BUY' | 'SELL';
+    portfolioId: string;
+    brokerType: SupportedBrokerType;
+    account: LivePortfolio;
+    isPrimary: boolean;
+    isExternal: boolean;
+    origin: 'AUTO' | 'MANUAL';
+    leg: 'LEG1' | 'LEG2' | 'MANUAL';
+    waveId: string | null;
+  }
+
+  const targetsByKey = new Map<string, CloseTargetItem>();
+  const resolveBt = (raw?: string): SupportedBrokerType =>
+    raw === 'EXNESS' ? 'EXNESS' : raw === 'DHAN' ? 'DHAN' : 'CAPITAL_COM';
+
+  // 1. Primary active portfolio open positions
+  for (const p of positions) {
+    const isFilled =
+      p.orderStatus === 'FILLED' || p.lotType === 'EDGE_STOP' || p.lotType === 'MANUAL_POSITION';
+    if (!isFilled) continue;
+    const pid = p.portfolioId || primaryActive?.id || '';
+    if (pid && !visibleIds.has(pid)) continue;
+    const acct = visiblePortfolios.find(vp => vp.id === pid) || primaryActive;
+    if (!acct) continue;
+    const dealId = p.dealId || p.id;
+    const key = `${acct.id}:${dealId}`;
+    if (!targetsByKey.has(key)) {
+      targetsByKey.set(key, {
+        key,
+        dealId,
+        epic: p.epic,
+        direction: p.direction,
+        portfolioId: acct.id,
+        brokerType: resolveBt(p.brokerType || acct.brokerType),
+        account: acct,
+        isPrimary: Boolean(primaryActive && acct.id === primaryActive.id),
+        isExternal: false,
+        origin: p.origin === 'AUTO' ? 'AUTO' : 'MANUAL',
+        leg: p.leg || 'MANUAL',
+        waveId: p.waveId || null,
+      });
+    }
+  }
+
+  // 2. All secondary / member portfolios open positions (Capital.com, Exness, Dhan)
+  for (const vp of visiblePortfolios) {
+    const list = memberPositionsByPortfolioId[vp.id] || [];
+    for (const p of list) {
+      const isFilled =
+        p.orderStatus === 'FILLED' || p.lotType === 'EDGE_STOP' || p.lotType === 'MANUAL_POSITION';
+      if (!isFilled) continue;
+      const dealId = p.dealId || p.id;
+      const key = `${vp.id}:${dealId}`;
+      if (!targetsByKey.has(key)) {
+        targetsByKey.set(key, {
+          key,
+          dealId,
+          epic: p.epic,
+          direction: p.direction,
+          portfolioId: vp.id,
+          brokerType: resolveBt(p.brokerType || vp.brokerType),
+          account: vp,
+          isPrimary: Boolean(primaryActive && vp.id === primaryActive.id),
+          isExternal: false,
+          origin: p.origin === 'AUTO' ? 'AUTO' : 'MANUAL',
+          leg: p.leg || 'MANUAL',
+          waveId: p.waveId || null,
+        });
+      }
+    }
+  }
+
+  // 3. External/chart open positions on visible portfolios
+  for (const ext of manualExternalPositions) {
+    if (ext.orderStatus !== 'FILLED') continue;
+    const pid = ext.portfolioId || primaryActive?.id || '';
+    if (pid && !visibleIds.has(pid)) continue;
+    const acct = visiblePortfolios.find(vp => vp.id === pid) || primaryActive;
+    if (!acct) continue;
+    const dealId = ext.dealId || ext.id;
+    const key = `${acct.id}:${dealId}`;
+    if (!targetsByKey.has(key)) {
+      targetsByKey.set(key, {
+        key,
+        dealId,
+        epic: ext.brokerEpic,
+        direction: ext.direction,
+        portfolioId: acct.id,
+        brokerType: resolveBt(ext.brokerType || acct.brokerType),
+        account: acct,
+        isPrimary: Boolean(primaryActive && acct.id === primaryActive.id),
+        isExternal: true,
+        origin: 'MANUAL',
+        leg: 'MANUAL',
+        waveId: null,
+      });
+    }
+  }
+
+  const allTargets = Array.from(targetsByKey.values());
+  let closedCount = 0;
+  let failedCount = 0;
+  const errors: string[] = [];
+  const resetToManualEpics = new Set<string>();
+  const affectedSecondaryAccounts = new Map<string, LivePortfolio>();
+
+  for (const item of allTargets) {
+    let closedOk = false;
+    let errMsg = '';
+    const intentId = `intent-close-all-${item.brokerType}-${item.dealId}-${Date.now()}`;
+
+    try {
+      if (item.brokerType === 'EXNESS') {
+        const exCreds = getExnessCredsForPortfolio(item.account);
+        if (!exCreds) {
+          errMsg = `Exness credentials unavailable for ${item.account.name}`;
+        } else {
+          const cRes = await closeExnessPosition(exCreds, { positionId: item.dealId });
+          closedOk = cRes.ok;
+          errMsg = cRes.ok ? '' : cRes.error || 'Exness close failed';
+        }
+      } else if (item.brokerType === 'DHAN') {
+        const dCreds = getDhanCredsForPortfolio(item.account);
+        if (!dCreds) {
+          errMsg = `Dhan credentials unavailable for ${item.account.name}`;
+        } else {
+          const posRes = await getDhanPositions(dCreds);
+          const match = posRes.ok
+            ? posRes.positions.find(
+                dp =>
+                  dp.positionId === item.dealId ||
+                  dp.tradingSymbol.toUpperCase() === item.epic.toUpperCase()
+              )
+            : null;
+          if (!match) {
+            errMsg = `Open Dhan position ${item.dealId} not found`;
+          } else {
+            const cRes = await closeDhanPosition(dCreds, {
+              securityId: match.securityId,
+              exchangeSegment: match.exchangeSegment,
+              productType: match.productType,
+              openSide: match.side,
+              quantity: match.quantity,
+            });
+            closedOk = cRes.ok;
+            errMsg = cRes.ok ? '' : cRes.error || 'Dhan close failed';
+          }
+        }
+      } else if (item.isPrimary && !item.isExternal) {
+        closedOk = await brokerClosePosition(item.epic, item.dealId, intentId, {
+          origin: item.origin,
+          leg: item.leg,
+          direction: item.direction,
+          waveId: item.waveId,
+          explicitUserConfirmation: true,
+          serverGrant: authCtx.grant,
+          riskReducingAction: true,
+        });
+        if (!closedOk) errMsg = 'Capital.com primary close did not confirm';
+      } else {
+        const sess = await ensureMemberCapitalSession(item.account, false);
+        if (!sess.ok) {
+          errMsg = sess.error || `Capital.com session unavailable for ${item.account.name}`;
+        } else {
+          const cRes = await memberCapitalRequest(
+            item.account,
+            `/positions/${encodeURIComponent(item.dealId)}`,
+            { method: 'DELETE' }
+          );
+          closedOk = cRes.ok;
+          errMsg = cRes.ok ? '' : cRes.error || `Capital.com HTTP ${cRes.status}`;
+        }
+      }
+    } catch (err: any) {
+      closedOk = false;
+      errMsg = err?.message || 'Unexpected broker close error';
+    }
+
+    if (closedOk) {
+      closedCount += 1;
+      markDealClosed(item.dealId);
+      positions = positions.filter(p => p.id !== item.dealId && p.dealId !== item.dealId);
+      manualExternalPositions = manualExternalPositions.filter(
+        e => e.id !== item.dealId && e.dealId !== item.dealId
+      );
+      if (memberPositionsByPortfolioId[item.portfolioId]) {
+        memberPositionsByPortfolioId[item.portfolioId] = memberPositionsByPortfolioId[
+          item.portfolioId
+        ].filter(p => p.id !== item.dealId && p.dealId !== item.dealId);
+      }
+      delete manualDealRegistry[item.dealId];
+      delete manualStrategyDealRegistry[item.dealId];
+      if (!item.isPrimary) {
+        affectedSecondaryAccounts.set(item.account.id, item.account);
+      }
+
+      const resolvedEpic = resolveWatchedEpicForReset(item.epic, item.brokerType);
+      if (
+        resetInstrumentToManualAfterPositionClose(
+          item.epic,
+          `Closed via Close All Positions (${item.account.name})`,
+          item.brokerType
+        ) &&
+        resolvedEpic
+      ) {
+        resetToManualEpics.add(resolvedEpic);
+      }
+    } else {
+      failedCount += 1;
+      errors.push(`${item.account.name} ${item.epic} (${item.dealId}): ${errMsg}`);
+    }
+  }
+
+  addLog(
+    'WARN',
+    'Close-All',
+    'ALL',
+    `Close All Positions executed across all brokers: closed ${closedCount}/${allTargets.length} open position(s)${failedCount > 0 ? `, ${failedCount} failed` : ''}${resetToManualEpics.size > 0 ? `. Reset to MANUAL: ${Array.from(resetToManualEpics).join(', ')}` : ''}.`
+  );
+
+  await recordManualOperatorAudit({
+    endpoint: '/api/bot/close-all-positions',
+    action: 'MANUAL_CLOSE_ALL_POSITIONS',
+    operatorId: authCtx.operatorId,
+    sessionId: authCtx.sessionId,
+    outcome: failedCount === 0 || closedCount > 0 ? 'EXECUTED' : 'FAILED',
+    details: {
+      totalTargets: allTargets.length,
+      closedCount,
+      failedCount,
+      partialFailure: failedCount > 0 && closedCount > 0,
+      resetToManualEpics: Array.from(resetToManualEpics),
+      errors: errors.slice(0, 10),
+      grantId: authCtx.grant.grantId,
+    },
+  }).catch(() => {});
+
+  savePersistentState();
+  for (const secAcct of affectedSecondaryAccounts.values()) {
+    void syncSingleMemberAccount(secAcct).catch(() => {});
+  }
+  if (getPrimaryCapitalPortfolio()) {
+    void syncCapitalBrokerState(false).catch(() => {});
+  }
+  if (getPrimaryExnessPortfolio()) {
+    void syncPrimaryExnessBrokerState(false).catch(() => {});
+  }
+
+  return res.status(failedCount > 0 && closedCount === 0 ? 502 : 200).json({
+    success: failedCount === 0,
+    closedCount,
+    failedCount,
+    totalTargets: allTargets.length,
+    resetToManualEpics: Array.from(resetToManualEpics),
+    errors,
+  });
 });
 
 // Requirement 6: Global Execution Pause is strictly independent of per-instrument AUTO/MANUAL settings!

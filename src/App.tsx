@@ -127,6 +127,8 @@ function TerminalWorkspace({
   const [showPanicModal, setShowPanicModal] = useState<boolean>(false);
   const [showNativeInstallerModal, setShowNativeInstallerModal] = useState<boolean>(false);
   const [showProtectionModal, setShowProtectionModal] = useState<boolean>(false);
+  const [lastSweepAt, setLastSweepAt] = useState<string | null>(null);
+  const [snapshotAt, setSnapshotAt] = useState<string | null>(null);
   const initialSyncDone = useRef<boolean>(false);
 
   const persistActiveBroker = (next: SupportedBrokerType) => {
@@ -160,6 +162,8 @@ function TerminalWorkspace({
         setPositions(data.positions || []);
         setManualExternalPositions(data.manualExternalPositions || []);
         setLogs(data.logs || []);
+        if (data.lastSweepAt !== undefined) setLastSweepAt(data.lastSweepAt || null);
+        setSnapshotAt(data.snapshotAt || new Date().toISOString());
         if (data.protectionSettings) setProtectionSettings(data.protectionSettings);
         if (data.protectionStatus) setProtectionStatus(data.protectionStatus);
 
@@ -548,6 +552,47 @@ function TerminalWorkspace({
     }
   };
 
+  const handleCloseAllPositions = async (): Promise<{
+    ok: boolean;
+    closedCount: number;
+    failedCount: number;
+    resetToManualEpics: string[];
+    error?: string;
+  }> => {
+    try {
+      const idempotencyKey = `close-all-${Date.now()}`;
+      const res = await apiFetch('/api/bot/close-all-positions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({
+          confirmed: true,
+          riskReducing: true,
+          idempotencyKey,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      await fetchBotStatus();
+      return {
+        ok: Boolean(res.ok && data.success),
+        closedCount: Number(data.closedCount || 0),
+        failedCount: Number(data.failedCount || 0),
+        resetToManualEpics: Array.isArray(data.resetToManualEpics) ? data.resetToManualEpics : [],
+        error:
+          data.error ||
+          (Array.isArray(data.errors) && data.errors.length > 0 ? data.errors[0] : undefined),
+      };
+    } catch (err: any) {
+      await fetchBotStatus();
+      return {
+        ok: false,
+        closedCount: 0,
+        failedCount: 1,
+        resetToManualEpics: [],
+        error: err?.message || 'Network error closing positions.',
+      };
+    }
+  };
+
   const handleSavePortfolio = async (acct: Partial<PortfolioAccount>) => {
     try {
       await apiFetch('/api/bot/portfolios', {
@@ -647,7 +692,10 @@ function TerminalWorkspace({
             onUpdateSymbolConfig={handleUpdateSymbolConfig}
             onDeployPackage={handleDeployPackage}
             onClosePosition={handleClosePosition}
+            onCloseAllPositions={handleCloseAllPositions}
             protectionSettings={protectionSettings}
+            lastSweepAt={lastSweepAt}
+            snapshotAt={snapshotAt}
           />
         )}
 

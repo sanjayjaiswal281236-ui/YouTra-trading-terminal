@@ -9,10 +9,10 @@ const WEEK_MINUTES = 7 * 24 * 60;
 const DAY_SHORT_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
 
 export const DEFAULT_PROTECTION_SETTINGS: ProtectionSettings = {
-  weekendShieldEnabled: true,
-  dubaiStopDay: 6, // Saturday 01:30 GST (Fri night, 15 min before market close)
+  weekendShieldEnabled: false,
+  dubaiStopDay: 6,
   dubaiStopTime: '01:30',
-  entryCutoffBeforeStopMin: 45, // Stops new AUTO entries at Sat 00:45 GST (60 min before close)
+  entryCutoffBeforeStopMin: 45,
   dubaiStartDay: 1, // Monday 02:25 GST (includes 25-min Monday open cooldown)
   dubaiStartTime: '02:25',
   mondayCooldownMin: 25,
@@ -71,8 +71,8 @@ export function sanitizeProtectionSettings(
   };
 
   return {
-    weekendShieldEnabled:
-      typeof src.weekendShieldEnabled === 'boolean' ? src.weekendShieldEnabled : base.weekendShieldEnabled,
+    // Weekend / Friday auto-close timer permanently removed per operator preference
+    weekendShieldEnabled: false,
     dubaiStopDay: clampInt(src.dubaiStopDay, base.dubaiStopDay, 0, 6),
     dubaiStopTime: stopParsed.normalized,
     entryCutoffBeforeStopMin: clampInt(src.entryCutoffBeforeStopMin, base.entryCutoffBeforeStopMin, 5, 360),
@@ -157,19 +157,8 @@ export function computeProtectionStatus(
   const cutoffWeekMin = modWeek(stopWeekMin - settings.entryCutoffBeforeStopMin);
   const cooldownBeginWeekMin = modWeek(startWeekMin - settings.mondayCooldownMin);
 
-  // Determine active weekend shield phase
-  let phase: WeekendShieldPhase = 'ACTIVE';
-  if (settings.weekendShieldEnabled) {
-    if (inCyclicWeekInterval(curWeekMinExact, cutoffWeekMin, stopWeekMin)) {
-      phase = 'PRE_CLOSE_CUTOFF';
-    } else if (inCyclicWeekInterval(curWeekMinExact, stopWeekMin, cooldownBeginWeekMin)) {
-      phase = 'WEEKEND_SHIELD';
-    } else if (inCyclicWeekInterval(curWeekMinExact, cooldownBeginWeekMin, startWeekMin)) {
-      phase = 'MONDAY_COOLDOWN';
-    } else {
-      phase = 'ACTIVE';
-    }
-  }
+  // Weekend / Friday auto-close and Bot Start timer permanently disabled — always ACTIVE
+  const phase: WeekendShieldPhase = 'ACTIVE';
 
   // Exact ms until next stop and next start
   const weekStartUtcMs =
@@ -190,14 +179,8 @@ export function computeProtectionStatus(
     '0'
   )}-${String(stopDubaiDate.getUTCDate()).padStart(2, '0')}T${stopT.normalized}-GST`;
 
-  // Trigger window: only auto-close within 2 hours AFTER the configured Dubai stop time
-  // so restarting mid-Sunday when markets are already closed won't fire stale close attempts
-  const elapsedSinceStopMs = nowMs - mostRecentStopAtMs;
-  const withinAutoCloseTriggerWindow =
-    settings.weekendShieldEnabled &&
-    phase === 'WEEKEND_SHIELD' &&
-    elapsedSinceStopMs >= 0 &&
-    elapsedSinceStopMs <= 2 * 60 * 60 * 1000;
+  // Weekend / Friday auto-close trigger permanently disabled
+  const withinAutoCloseTriggerWindow = false;
 
   const dubaiTimeText = `${String(curHour).padStart(2, '0')}:${String(curMin).padStart(2, '0')}:${String(
     curSec
@@ -211,7 +194,7 @@ export function computeProtectionStatus(
     dubaiTimeText,
     dubaiDayLabel,
     phase,
-    blockingNewNonCryptoAutoEntries: settings.weekendShieldEnabled && phase !== 'ACTIVE',
+    blockingNewNonCryptoAutoEntries: false,
     nextStopAtMs,
     nextStopDubaiLabel,
     msUntilStop: Math.max(0, nextStopAtMs - nowMs),

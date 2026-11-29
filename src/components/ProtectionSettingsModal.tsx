@@ -2,10 +2,8 @@ import React, { useState, useEffect } from 'react';
 import { Shield, X } from 'lucide-react';
 import { ProtectionSettings } from '../types/trading';
 
-const DUBAI_DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
-
 export const FALLBACK_PROTECTION_SETTINGS: ProtectionSettings = {
-  weekendShieldEnabled: true,
+  weekendShieldEnabled: false,
   dubaiStopDay: 6,
   dubaiStopTime: '01:30',
   entryCutoffBeforeStopMin: 45,
@@ -80,7 +78,7 @@ export const ProtectionSettingsModal: React.FC<ProtectionSettingsModalProps> = (
           <div className="flex items-center gap-2">
             <Shield className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
             <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-              Bot Schedule &amp; Account Protection
+              Account Protection Settings
             </h3>
           </div>
           <button
@@ -99,141 +97,7 @@ export const ProtectionSettingsModal: React.FC<ProtectionSettingsModalProps> = (
           </div>
         )}
 
-        {/* 1. Weekend Gap Shield (Non-Crypto Only) */}
-        <div className="rounded-xl border border-slate-200 dark:border-[#1f2937] bg-slate-50/70 dark:bg-[#090d14] p-3.5 space-y-3">
-          <div className="flex items-center justify-between gap-3">
-            <div>
-              <div className="text-xs font-bold text-slate-900 dark:text-white">
-                Weekend Auto-Close Timer (UAE Dubai GST)
-              </div>
-              <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                User-specific toggle · Non-crypto AUTO positions close before weekend; Crypto stays 24/7
-              </div>
-            </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={userTimerEnabled}
-              onClick={() => {
-                const next = !userTimerEnabled;
-                setDraft(prev => ({ ...prev, weekendShieldEnabled: next }));
-                void onToggleUserTimer?.(next);
-              }}
-              className={`relative inline-flex h-5 w-9 shrink-0 rounded-full transition-colors cursor-pointer ${
-                userTimerEnabled ? 'bg-emerald-600' : 'bg-slate-300 dark:bg-slate-700'
-              }`}
-            >
-              <span
-                className={`inline-block h-4 w-4 mt-0.5 rounded-full bg-white shadow transition-transform ${
-                  userTimerEnabled ? 'translate-x-[18px]' : 'translate-x-0.5'
-                }`}
-              />
-            </button>
-          </div>
-
-          <div className="grid grid-cols-2 gap-2.5">
-            <div>
-              <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
-                Auto-Close Day (GST)
-              </label>
-              <select
-                value={draft.dubaiStopDay}
-                onChange={e =>
-                  setDraft(prev => ({ ...prev, dubaiStopDay: Number(e.target.value) }))
-                }
-                className="w-full h-9 px-2.5 rounded-lg bg-white dark:bg-[#0e131b] border border-slate-200 dark:border-[#243043] text-xs font-semibold text-slate-900 dark:text-white"
-              >
-                {DUBAI_DAYS.map((d, idx) => (
-                  <option key={d} value={idx}>
-                    {d}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
-                Auto-Close Time (GST)
-              </label>
-              <input
-                type="time"
-                value={draft.dubaiStopTime}
-                onChange={e =>
-                  setDraft(prev => ({ ...prev, dubaiStopTime: e.target.value }))
-                }
-                className="w-full h-9 px-2.5 rounded-lg bg-white dark:bg-[#0e131b] border border-slate-200 dark:border-[#243043] text-xs font-bold tabular-nums text-slate-900 dark:text-white"
-              />
-            </div>
-            <div>
-              <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
-                Bot Start Day (GST)
-              </label>
-              <select
-                value={draft.dubaiStartDay}
-                onChange={e =>
-                  setDraft(prev => ({ ...prev, dubaiStartDay: Number(e.target.value) }))
-                }
-                className="w-full h-9 px-2.5 rounded-lg bg-white dark:bg-[#0e131b] border border-slate-200 dark:border-[#243043] text-xs font-semibold text-slate-900 dark:text-white"
-              >
-                {DUBAI_DAYS.map((d, idx) => (
-                  <option key={d} value={idx}>
-                    {d}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
-                Bot Start Time (GST)
-              </label>
-              <input
-                type="time"
-                value={draft.dubaiStartTime}
-                onChange={e =>
-                  setDraft(prev => ({ ...prev, dubaiStartTime: e.target.value }))
-                }
-                className="w-full h-9 px-2.5 rounded-lg bg-white dark:bg-[#0e131b] border border-slate-200 dark:border-[#243043] text-xs font-bold tabular-nums text-slate-900 dark:text-white"
-              />
-            </div>
-            <div>
-              <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
-                Entry Cutoff Before Close (min)
-              </label>
-              <input
-                type="number"
-                min={5}
-                max={360}
-                value={draft.entryCutoffBeforeStopMin}
-                onChange={e =>
-                  setDraft(prev => ({
-                    ...prev,
-                    entryCutoffBeforeStopMin: Math.max(5, Number(e.target.value) || 45),
-                  }))
-                }
-                className="w-full h-9 px-2.5 rounded-lg bg-white dark:bg-[#0e131b] border border-slate-200 dark:border-[#243043] text-xs font-bold tabular-nums text-slate-900 dark:text-white"
-              />
-            </div>
-            <div>
-              <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
-                Monday Cooldown (min)
-              </label>
-              <input
-                type="number"
-                min={0}
-                max={180}
-                value={draft.mondayCooldownMin}
-                onChange={e =>
-                  setDraft(prev => ({
-                    ...prev,
-                    mondayCooldownMin: Math.max(0, Number(e.target.value) || 0),
-                  }))
-                }
-                className="w-full h-9 px-2.5 rounded-lg bg-white dark:bg-[#0e131b] border border-slate-200 dark:border-[#243043] text-xs font-bold tabular-nums text-slate-900 dark:text-white"
-              />
-            </div>
-          </div>
-        </div>
-
-        {/* 2. Broker-Side Hard Catastrophe Stop-Loss */}
+        {/* 1. Broker-Side Hard Catastrophe Stop-Loss */}
         <div className="rounded-xl border border-slate-200 dark:border-[#1f2937] bg-slate-50/70 dark:bg-[#090d14] p-3.5 space-y-2.5">
           <div className="flex items-center justify-between gap-2">
             <div>
@@ -390,7 +254,7 @@ export const ProtectionSettingsModal: React.FC<ProtectionSettingsModalProps> = (
               disabled={saving}
               className="h-9 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer disabled:opacity-60"
             >
-              {saving ? 'Saving...' : 'Save Schedule'}
+              {saving ? 'Saving...' : 'Save Protection'}
             </button>
           )}
         </div>
