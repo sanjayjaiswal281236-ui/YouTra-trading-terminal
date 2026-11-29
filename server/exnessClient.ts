@@ -128,6 +128,32 @@ const EXNESS_UNSUPPORTED_INDEX_ROOTS = new Set([
   'AUS200',
 ]);
 
+// Global GET-only rate-limit cooldown so a Cloudflare HTTP 429 resets cleanly instead of
+// extending the ban window. Mutating trade calls (POST/PATCH/DELETE) are NEVER blocked.
+let exnessGetRateLimitUntilMs = 0;
+let exnessConsecutiveRateLimits = 0;
+
+export function getExnessRateLimitRemainingMs(nowMs = Date.now()): number {
+  return Math.max(0, exnessGetRateLimitUntilMs - nowMs);
+}
+
+export function isExnessRateLimitError(
+  status?: number,
+  errorCode?: string,
+  errorMessage?: string
+): boolean {
+  if (status === 429) return true;
+  const code = String(errorCode || '').toUpperCase();
+  if (code === 'RATE_LIMITED' || code === 'HTTP_429' || code.includes('RATE_LIMIT')) return true;
+  const msg = String(errorMessage || '').toLowerCase();
+  return (
+    msg.includes('rate-limit') ||
+    msg.includes('rate limit') ||
+    msg.includes('too many requests') ||
+    msg.includes('website owner')
+  );
+}
+
 export function validateExnessAccountId(raw: string): string {
   const cleaned = String(raw || '').trim().replace(/^#/, '');
   if (!/^[1-9][0-9]*$/.test(cleaned)) {
@@ -291,6 +317,18 @@ async function signedExnessFetch<T = any>(params: {
     idempotencyKey: params.idempotencyKey,
   });
 
+  // Short-circuit read-only GET polling during active Cloudflare 429 cooldown so the IP window resets cleanly
+  if (params.method === 'GET' && Date.now() < exnessGetRateLimitUntilMs) {
+    const waitSec = Math.max(1, Math.ceil((exnessGetRateLimitUntilMs - Date.now()) / 1000));
+    return {
+      ok: false,
+      status: 429,
+      data: null,
+      errorCode: 'RATE_LIMITED',
+      error: `Exness API rate-limit cooldown (${waitSec}s remaining).`,
+    };
+  }
+
   try {
     const response = await fetch(`${safeBase}${params.pathWithQuery}`, {
       method: params.method,
@@ -318,6 +356,22 @@ async function signedExnessFetch<T = any>(params: {
           parsed?.detail ||
           (rawText && rawText.length < 220 ? rawText : `Exness API returned HTTP ${response.status}`)
       );
+      if (isExnessRateLimitError(response.status, errCode, errMsg)) {
+        exnessConsecutiveRateLimits = Math.min(4, exnessConsecutiveRateLimits + 1);
+        const retryAfterRaw = Number(response.headers.get('retry-after') || 0);
+        const backoffMs =
+          Number.isFinite(retryAfterRaw) && retryAfterRaw > 0
+            ? Math.min(90_000, Math.max(15_000, retryAfterRaw * 1000))
+            : Math.min(60_000, 20_000 + exnessConsecutiveRateLimits * 12_000);
+        exnessGetRateLimitUntilMs = Math.max(exnessGetRateLimitUntilMs, Date.now() + backoffMs);
+        return {
+          ok: false,
+          status: 429,
+          data: parsed,
+          errorCode: 'RATE_LIMITED',
+          error: `Exness API rate-limit cooldown (${Math.ceil(backoffMs / 1000)}s).`,
+        };
+      }
       return {
         ok: false,
         status: response.status,
@@ -327,6 +381,9 @@ async function signedExnessFetch<T = any>(params: {
       };
     }
 
+    if (params.method === 'GET' && exnessConsecutiveRateLimits > 0) {
+      exnessConsecutiveRateLimits = 0;
+    }
     return { ok: true, status: response.status, data: parsed as T };
   } catch (err: any) {
     return {
@@ -1455,11 +1512,11 @@ export async function getExnessCandles(
     const chunkBars = 200; // 200 x 15m = 50 hours (~2.08 days) — safely under Exness per-call cap
     const overlapBars = 2;
     const chunkSpanMs = chunkBars * barMs;
-    const maxBackwardSteps = isCrypto247 ? 6 : 9; // ~12.5d for 24/7 crypto, ~18.7d for weekend-closed FX/metals
+    const maxBackwardSteps = isCrypto247 ? 5 : 7; // ~10.4d for 24/7 crypto, ~14.5d for weekend-closed FX/metals
     let windowEndMs = nowMs;
 
     for (let step = 0; step < maxBackwardSteps; step++) {
-      if (step > 0) await sleepMs(180);
+      if (step > 0) await sleepMs(260);
       const windowStartMs = windowEndMs - chunkSpanMs;
       const res = await fetchBatch(new Date(windowStartMs).toISOString(), 250);
       if (!res.ok || !res.data) {

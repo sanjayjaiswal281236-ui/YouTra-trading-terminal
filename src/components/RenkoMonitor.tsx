@@ -102,6 +102,9 @@ interface RenkoMonitorProps {
     initiationMode?: 'MANUAL' | 'CHART'
   ) => Promise<any>;
   onClosePosition: (id: string, portfolioId?: string) => Promise<void>;
+  onRemoveInstrument?: (
+    epic: SymbolEpic
+  ) => Promise<{ ok: boolean; error?: string; nextSelected?: SymbolEpic }>;
   embedded?: boolean;
   onExecutionConfirmed?: (epic: SymbolEpic, receipt: any[]) => void;
   protectionSettings?: ProtectionSettings;
@@ -305,6 +308,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
   onUpdateSymbolConfig,
   onDeployPackage,
   onClosePosition,
+  onRemoveInstrument,
   onExecutionConfirmed,
   protectionSettings,
   activeSymbol,
@@ -314,6 +318,9 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
   const [switchingMode, setSwitchingMode] = useState<boolean>(false);
   const [confirmAutoModalOpen, setConfirmAutoModalOpen] = useState<boolean>(false);
   const [autoActivatedBannerEpic, setAutoActivatedBannerEpic] = useState<SymbolEpic | null>(null);
+  const [removeChipTarget, setRemoveChipTarget] = useState<SymbolMarket | null>(null);
+  const [removingChipEpic, setRemovingChipEpic] = useState<string | null>(null);
+  const [removeChipError, setRemoveChipError] = useState<string | null>(null);
 
   const executeModeSwitch = async (targetAuto: boolean) => {
     if (switchingMode) return;
@@ -3230,22 +3237,43 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                 p => p.epic === epic && resolvePortfolioBroker(p.brokerType) === activeBroker
               );
               return (
-                <button
+                <div
                   key={epic}
-                  type="button"
-                  onClick={() => onSelectEpic(epic)}
-                  className={`h-7 px-2 rounded-md font-sans text-[11px] transition flex items-center gap-1 shrink-0 border whitespace-nowrap ${
+                  className={`h-7 rounded-md font-sans text-[11px] transition flex items-center shrink-0 border whitespace-nowrap ${
                     isSelected
                       ? 'bg-emerald-50 dark:bg-emerald-500/15 text-gray-900 dark:text-white border-emerald-500 dark:border-emerald-400/70 font-extrabold shadow-sm'
                       : 'bg-white dark:bg-[#0b0d11] text-gray-600 dark:text-slate-400 border-gray-200 dark:border-[#1f242d] hover:text-gray-900 dark:hover:text-slate-200 hover:border-gray-300 dark:hover:border-slate-700'
                   }`}
                 >
-                  <span className="font-bold tracking-tight">{getCleanTicker(s)}</span>
-                  <span className={`text-[10px] font-extrabold ${isGreen ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
-                    {isGreen ? `▲${s.greenRun}G` : `▼${s.redRun}R`}
-                  </span>
-                  {hasSymDeal && <span className="text-[9px] text-amber-600 dark:text-amber-300 font-bold">*</span>}
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => onSelectEpic(epic)}
+                    className={`h-full flex items-center gap-1 cursor-pointer ${
+                      onRemoveInstrument && s.isCustom ? 'pl-2 pr-1' : 'px-2'
+                    }`}
+                  >
+                    <span className="font-bold tracking-tight">{getCleanTicker(s)}</span>
+                    <span className={`text-[10px] font-extrabold ${isGreen ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
+                      {isGreen ? `▲${s.greenRun}G` : `▼${s.redRun}R`}
+                    </span>
+                    {hasSymDeal && <span className="text-[9px] text-amber-600 dark:text-amber-300 font-bold">*</span>}
+                  </button>
+                  {onRemoveInstrument && s.isCustom && (
+                    <button
+                      type="button"
+                      onClick={e => {
+                        e.stopPropagation();
+                        setRemoveChipError(null);
+                        setRemoveChipTarget(s);
+                      }}
+                      title={`Remove ${getCleanTicker(s)} from Chart & Watchlist`}
+                      aria-label={`Remove ${getCleanTicker(s)}`}
+                      className="h-full px-1 flex items-center justify-center text-gray-400 hover:text-rose-600 dark:hover:text-rose-400 transition-colors cursor-pointer"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
               );
             })}
             <button
@@ -5772,6 +5800,82 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
           }
         }}
       />
+      {removeChipTarget && onRemoveInstrument && (
+        <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-sm rounded-2xl bg-white dark:bg-[#0e131b] border border-slate-200 dark:border-[#1f2937] p-5 space-y-4 shadow-2xl">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-bold text-slate-950 dark:text-white">
+                  Remove {getCleanTicker(removeChipTarget)}?
+                </h3>
+                <p className="text-[11.5px] text-slate-500 dark:text-slate-400">
+                  {getBrokerDisplayLabel(getSymbolBroker(removeChipTarget))} Chart &amp; Watchlist
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={Boolean(removingChipEpic)}
+                onClick={() => {
+                  setRemoveChipTarget(null);
+                  setRemoveChipError(null);
+                }}
+                className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer disabled:opacity-40"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+              This removes <span className="font-semibold text-slate-900 dark:text-white">{getCleanTicker(removeChipTarget)}</span> from your Chart and Watchlist. Removal is safely blocked if the instrument is in AUTO mode or has an open position or working order—no positions or credentials will be affected.
+            </p>
+            {removeChipError && (
+              <div className="rounded-xl px-3 py-2 text-xs font-medium bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-500/35 text-rose-700 dark:text-rose-300">
+                {removeChipError}
+              </div>
+            )}
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={Boolean(removingChipEpic)}
+                onClick={() => {
+                  setRemoveChipTarget(null);
+                  setRemoveChipError(null);
+                }}
+                className="h-9 px-3.5 rounded-xl bg-slate-100 hover:bg-slate-200/80 dark:bg-[#141b26] dark:hover:bg-[#1c2536] text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(removingChipEpic)}
+                onClick={async () => {
+                  if (!removeChipTarget || removingChipEpic) return;
+                  setRemovingChipEpic(removeChipTarget.epic);
+                  setRemoveChipError(null);
+                  try {
+                    const res = await onRemoveInstrument(removeChipTarget.epic);
+                    if (res.ok) {
+                      const removedEpic = removeChipTarget.epic;
+                      setRemoveChipTarget(null);
+                      if (selectedEpic === removedEpic) {
+                        const fallback =
+                          res.nextSelected || orderedEpics.find(e => e !== removedEpic);
+                        if (fallback) onSelectEpic(fallback);
+                      }
+                    } else {
+                      setRemoveChipError(res.error || `Could not remove ${getCleanTicker(removeChipTarget)}.`);
+                    }
+                  } finally {
+                    setRemovingChipEpic(null);
+                  }
+                }}
+                className="h-9 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+              >
+                {removingChipEpic ? 'Removing…' : 'Remove'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

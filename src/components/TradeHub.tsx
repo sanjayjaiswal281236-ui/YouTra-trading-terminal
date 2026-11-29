@@ -11,6 +11,7 @@ import {
   Activity,
   ExternalLink,
   AlertTriangle,
+  Trash2,
 } from 'lucide-react';
 import {
   SymbolMarket,
@@ -130,6 +131,9 @@ interface TradeHubProps {
     resetToManualEpics: string[];
     error?: string;
   }>;
+  onRemoveInstrument?: (
+    epic: SymbolEpic
+  ) => Promise<{ ok: boolean; error?: string; nextSelected?: SymbolEpic }>;
   protectionSettings?: ProtectionSettings;
   lastSweepAt?: string | null;
   snapshotAt?: string | null;
@@ -228,6 +232,7 @@ export const TradeHub: React.FC<TradeHubProps> = ({
   onDeployPackage,
   onClosePosition,
   onCloseAllPositions,
+  onRemoveInstrument,
   protectionSettings,
   lastSweepAt,
   snapshotAt,
@@ -241,6 +246,8 @@ export const TradeHub: React.FC<TradeHubProps> = ({
   const [closingId, setClosingId] = useState<string | null>(null);
   const [closingAll, setClosingAll] = useState(false);
   const [showCloseAllModal, setShowCloseAllModal] = useState(false);
+  const [removeTargetSym, setRemoveTargetSym] = useState<SymbolMarket | null>(null);
+  const [removingEpic, setRemovingEpic] = useState<string | null>(null);
   const [feedbackBanner, setFeedbackBanner] = useState<{ ok: boolean; text: string } | null>(null);
   const [stModalEpic, setStModalEpic] = useState<string | null>(null);
   const [stLenDraft, setStLenDraft] = useState<string>('1');
@@ -508,6 +515,30 @@ export const TradeHub: React.FC<TradeHubProps> = ({
     }
   };
 
+  const handleConfirmRemoveInstrument = async () => {
+    if (!onRemoveInstrument || !removeTargetSym || removingEpic) return;
+    const target = removeTargetSym;
+    setRemovingEpic(target.epic);
+    setFeedbackBanner(null);
+    try {
+      const res = await onRemoveInstrument(target.epic);
+      setRemoveTargetSym(null);
+      if (res.ok) {
+        setFeedbackBanner({
+          ok: true,
+          text: `Removed ${getCleanTicker(target)} from ${getBrokerDisplayLabel(getSymbolBroker(target))} Watchlist & Chart.`,
+        });
+      } else {
+        setFeedbackBanner({
+          ok: false,
+          text: res.error || `Could not remove ${getCleanTicker(target)}.`,
+        });
+      }
+    } finally {
+      setRemovingEpic(null);
+    }
+  };
+
   const openSupertrendSettings = (sym: SymbolMarket) => {
     setStModalEpic(sym.epic);
     setStLenDraft(String(sym.config.stAtrLen ?? 1));
@@ -712,13 +743,13 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                     key={sym.epic}
                     className="rounded-2xl bg-white dark:bg-[#0e131b] border border-slate-200/90 dark:border-[#1f2937] p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)] space-y-3.5"
                   >
-                    {/* Band 1: Full Symbol Header + 24h Delta */}
-                    <button
-                      type="button"
-                      onClick={() => onSelectInstrumentForChart(sym.epic)}
-                      className="w-full flex items-start justify-between gap-2 text-left cursor-pointer group"
-                    >
-                      <div className="flex items-baseline gap-1.5 flex-wrap min-w-0">
+                    {/* Band 1: Full Symbol Header + 24h Delta + Safe Remove */}
+                    <div className="w-full flex items-start justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => onSelectInstrumentForChart(sym.epic)}
+                        className="flex-1 min-w-0 flex items-baseline gap-1.5 flex-wrap text-left cursor-pointer group"
+                      >
                         <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0 self-center" strokeWidth={2.6} />
                         <span className="text-[15.5px] font-extrabold tracking-tight text-slate-950 dark:text-white group-hover:text-emerald-600 dark:group-hover:text-emerald-400 transition-colors">
                           {names.primary}
@@ -726,19 +757,34 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                         <span className="text-[11.5px] font-medium text-slate-400 dark:text-slate-500 whitespace-nowrap">
                           {names.secondary}
                         </span>
+                      </button>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => onSelectInstrumentForChart(sym.epic)}
+                          className={`text-[12px] font-semibold tabular-nums whitespace-nowrap pt-0.5 cursor-pointer ${
+                            sym.change24h >= 0
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : 'text-rose-600 dark:text-rose-400'
+                          }`}
+                        >
+                          {deltaSign}
+                          {deltaApprox.toFixed(2)} ({pctSign}
+                          {sym.change24h.toFixed(2)}%)
+                        </button>
+                        {onRemoveInstrument && sym.isCustom && (
+                          <button
+                            type="button"
+                            onClick={() => setRemoveTargetSym(sym)}
+                            title={`Remove ${names.primary} from Watchlist & Chart`}
+                            aria-label={`Remove ${names.primary}`}
+                            className="w-6 h-6 rounded-md flex items-center justify-center text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
-                      <div
-                        className={`text-[12px] font-semibold tabular-nums whitespace-nowrap shrink-0 pt-0.5 ${
-                          sym.change24h >= 0
-                            ? 'text-emerald-600 dark:text-emerald-400'
-                            : 'text-rose-600 dark:text-rose-400'
-                        }`}
-                      >
-                        {deltaSign}
-                        {deltaApprox.toFixed(2)} ({pctSign}
-                        {sym.change24h.toFixed(2)}%)
-                      </div>
-                    </button>
+                    </div>
 
                     {/* Band 2: Sparkline & Unit Specs + H/S/L & SELL/BUY Boxes */}
                     <div className="flex items-end justify-between gap-3">
@@ -2585,6 +2631,57 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                 ) : (
                   <span>Confirm Close All ({filledPositions.allTotal})</span>
                 )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Remove Instrument Confirmation Modal */}
+      {removeTargetSym && (
+        <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-sm rounded-2xl bg-white dark:bg-[#0e131b] border border-slate-200 dark:border-[#1f2937] p-5 space-y-4 shadow-2xl">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-rose-100 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-500/35 flex items-center justify-center text-rose-600 dark:text-rose-400 shrink-0">
+                  <Trash2 className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-slate-950 dark:text-white">
+                    Remove {getCleanTicker(removeTargetSym)}?
+                  </h3>
+                  <p className="text-[11.5px] text-slate-500 dark:text-slate-400">
+                    {getBrokerDisplayLabel(getSymbolBroker(removeTargetSym))} Watchlist &amp; Chart
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={Boolean(removingEpic)}
+                onClick={() => setRemoveTargetSym(null)}
+                className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer disabled:opacity-40"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+              This removes <span className="font-semibold text-slate-900 dark:text-white">{getCleanTicker(removeTargetSym)}</span> from your Watchlist and Chart. Removal is safely blocked if the instrument is in AUTO mode or has any open position or working order—no positions or credentials will be touched.
+            </p>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={Boolean(removingEpic)}
+                onClick={() => setRemoveTargetSym(null)}
+                className="h-9 px-3.5 rounded-xl bg-slate-100 hover:bg-slate-200/80 dark:bg-[#141b26] dark:hover:bg-[#1c2536] text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(removingEpic)}
+                onClick={handleConfirmRemoveInstrument}
+                className="h-9 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+              >
+                {removingEpic ? 'Removing…' : 'Remove'}
               </button>
             </div>
           </div>

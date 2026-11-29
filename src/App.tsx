@@ -593,6 +593,37 @@ function TerminalWorkspace({
     }
   };
 
+  const handleRemoveInstrument = async (
+    epic: SymbolEpic
+  ): Promise<{ ok: boolean; error?: string; nextSelected?: SymbolEpic }> => {
+    try {
+      const res = await apiFetch('/api/instruments/remove', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ epic }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) {
+        return { ok: false, error: data.error || `Could not remove ${epic}.` };
+      }
+      await fetchBotStatus();
+      const remainingOnBroker = Object.values(symbols)
+        .filter(s => s.epic !== epic && getSymbolBroker(s) === activeBroker)
+        .map(s => s.epic);
+      const nextSelected =
+        remainingOnBroker[0] ||
+        (typeof data.selectedEpic === 'string' && data.selectedEpic !== epic
+          ? data.selectedEpic
+          : undefined);
+      if (selectedEpic === epic && nextSelected) {
+        handleSelectEpic(nextSelected);
+      }
+      return { ok: true, nextSelected };
+    } catch (err: any) {
+      return { ok: false, error: err?.message || `Network error removing ${epic}.` };
+    }
+  };
+
   const handleSavePortfolio = async (acct: Partial<PortfolioAccount>) => {
     try {
       await apiFetch('/api/bot/portfolios', {
@@ -693,6 +724,7 @@ function TerminalWorkspace({
             onDeployPackage={handleDeployPackage}
             onClosePosition={handleClosePosition}
             onCloseAllPositions={handleCloseAllPositions}
+            onRemoveInstrument={handleRemoveInstrument}
             protectionSettings={protectionSettings}
             lastSweepAt={lastSweepAt}
             snapshotAt={snapshotAt}
@@ -723,6 +755,7 @@ function TerminalWorkspace({
             onUpdateSymbolConfig={handleUpdateSymbolConfig}
             onDeployPackage={handleDeployPackage}
             onClosePosition={handleClosePosition}
+            onRemoveInstrument={handleRemoveInstrument}
             protectionSettings={protectionSettings}
             embedded={false}
           />

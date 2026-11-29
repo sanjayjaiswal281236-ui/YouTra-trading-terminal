@@ -25,6 +25,8 @@ import {
   cancelExnessOrder,
   modifyExnessPositionSlTp,
   clearExnessCachesForAccount,
+  getExnessRateLimitRemainingMs,
+  isExnessRateLimitError,
   validateExnessAccountId,
   validateExnessBaseUrl,
   loadExnessSigningKey,
@@ -7592,6 +7594,11 @@ async function syncSingleMemberAccount(acct: LivePortfolio): Promise<{ ok: boole
     }
     const exSync = await verifyAndSyncExnessAccount(creds);
     if (!exSync.ok) {
+      if (isExnessRateLimitError(exSync.status, exSync.errorCode, exSync.error) && (acct.connected || Boolean(acct.lastSyncAt))) {
+        // Keep Exness ONLINE during transient Cloudflare 429 cooldown without popping an error banner
+        acct.lastError = null;
+        return { ok: true };
+      }
       acct.connected = false;
       acct.lastError = exSync.error;
       return { ok: false, error: exSync.error };
@@ -19681,6 +19688,8 @@ export async function syncAllLiveMarketsForTest(): Promise<void> {
 
 const lastExnessCandleFetchTs: Record<SymbolEpic, number> = {};
 const lastExnessAccountDetailsFetchTs = new Map<string, number>();
+const lastExnessSnapshotFetchTs = new Map<string, number>();
+const lastExnessAskFetchTs: Record<string, number> = {};
 
 export async function resolveExnessInstrumentForOrder(
   creds: ExnessCredentials,
@@ -19788,18 +19797,23 @@ async function syncExnessCandlesAndQuoteForSymbol(
   if (!sym) return false;
   const nowMs = Date.now();
   const nowSec = Math.floor(nowMs / 1000);
+  if (getExnessRateLimitRemainingMs(nowMs) > 0) {
+    return candleCacheSource[epic] === 'EXNESS';
+  }
   const existingBars = candleCache[epic] || [];
   const hasRecentGap =
     candleCacheSource[epic] === 'EXNESS' && hasUnexpectedRecentCandleGap(epic, existingBars);
   const needsBackfill =
     candleCacheSource[epic] === 'EXNESS' &&
     (existingBars.length < 400 || hasRecentGap) &&
-    nowMs - (lastExnessFullBackfillAttemptTs[epic] || 0) >= (hasRecentGap ? 60_000 : 600_000);
+    nowMs - (lastExnessFullBackfillAttemptTs[epic] || 0) >= (hasRecentGap ? 90_000 : 600_000);
   const isInitialLoad =
     forceFull || candleCacheSource[epic] !== 'EXNESS' || existingBars.length < 40 || needsBackfill;
   const lastFetch = lastExnessCandleFetchTs[epic] || 0;
 
-  if (!isInitialLoad && !shouldBypassCandleFetchCooldown(epic, lastFetch, 8000, nowMs, forceBoundary)) {
+  // Steady-state 25s poll cadence (bypassed immediately at every :00/:15/:30/:45 close boundary)
+  // keeps Exness well under Cloudflare's WAF rate limit while preserving instant 15m close execution.
+  if (!isInitialLoad && !shouldBypassCandleFetchCooldown(epic, lastFetch, 25_000, nowMs, forceBoundary)) {
     return candleCacheSource[epic] === 'EXNESS';
   }
 
@@ -19808,10 +19822,28 @@ async function syncExnessCandlesAndQuoteForSymbol(
     if (isInitialLoad) {
       lastExnessFullBackfillAttemptTs[epic] = nowMs;
     }
-    const [bidRes, askRes] = await Promise.all([
-      getExnessCandles(creds, { instrument: exInstrument, timeframe: 'M15', count, priceType: 'bid' }),
-      getExnessCandles(creds, { instrument: exInstrument, timeframe: 'M1', count: 3, priceType: 'ask' }).catch(() => ({ ok: false as const, error: '' })),
-    ]);
+    const shouldFetchAskSpread =
+      isInitialLoad ||
+      !sym.spread ||
+      nowMs - (lastExnessAskFetchTs[epic] || 0) >= 180_000;
+    const bidRes = await getExnessCandles(creds, {
+      instrument: exInstrument,
+      timeframe: 'M15',
+      count,
+      priceType: 'bid',
+    });
+    const askRes =
+      shouldFetchAskSpread && getExnessRateLimitRemainingMs() === 0
+        ? await getExnessCandles(creds, {
+            instrument: exInstrument,
+            timeframe: 'M1',
+            count: 3,
+            priceType: 'ask',
+          }).catch(() => ({ ok: false as const, error: '' }))
+        : ({ ok: false as const, error: '' } as const);
+    if (askRes.ok) {
+      lastExnessAskFetchTs[epic] = nowMs;
+    }
 
     if (!bidRes.ok || bidRes.candles.length === 0) {
       return candleCacheSource[epic] === 'EXNESS';
@@ -19968,35 +20000,76 @@ export async function syncPrimaryExnessBrokerState(
     try {
       const nowMs = Date.now();
       const acctKey = String(exAcct.accountId || exAcct.id);
+      if (getExnessRateLimitRemainingMs(nowMs) > 0 && (exAcct.connected || Boolean(exAcct.lastSyncAt))) {
+        // Silently ride out Cloudflare 429 cooldown without dropping Exness to OFFLINE or showing an error
+        exAcct.connected = true;
+        exAcct.lastError = null;
+        return true;
+      }
+
+      const lastSnapMs = lastExnessSnapshotFetchTs.get(acctKey) || 0;
+      const snapshotDue =
+        forceCandles ||
+        forceBoundary ||
+        !exAcct.connected ||
+        !exAcct.lastSyncAt ||
+        nowMs - lastSnapMs >= 10_000;
+
       const needsDetails =
         !exAcct.exnessAccessPoint ||
         !exAcct.leverage ||
-        nowMs - (lastExnessAccountDetailsFetchTs.get(acctKey) || 0) > 10 * 60 * 1000;
+        nowMs - (lastExnessAccountDetailsFetchTs.get(acctKey) || 0) > 60 * 60 * 1000;
 
-      let snapRes;
-      if (needsDetails) {
-        const verified = await verifyAndSyncExnessAccount(creds);
-        if (!verified.ok) {
-          exAcct.connected = false;
-          exAcct.lastError = verified.error;
-          authStatus = 'DISCONNECTED';
-          lastAuthError = verified.error;
-          lastBrokerOrdersSyncHealthy = false;
-          return false;
+      let snapRes: Awaited<ReturnType<typeof getExnessTradingSnapshot>> | null = null;
+      if (snapshotDue) {
+        if (needsDetails) {
+          const verified = await verifyAndSyncExnessAccount(creds);
+          if (!verified.ok) {
+            if (
+              isExnessRateLimitError(verified.status, verified.errorCode, verified.error) &&
+              (exAcct.connected || Boolean(exAcct.lastSyncAt))
+            ) {
+              exAcct.connected = true;
+              exAcct.lastError = null;
+              return true;
+            }
+            exAcct.connected = false;
+            exAcct.lastError = verified.error;
+            authStatus = 'DISCONNECTED';
+            lastAuthError = verified.error;
+            lastBrokerOrdersSyncHealthy = false;
+            return false;
+          }
+          exAcct.exnessAccessPoint = verified.accessPoint;
+          exAcct.leverage = verified.details.leverage || exAcct.leverage || 200;
+          exAcct.currency = verified.snapshot.currency || verified.details.currency || 'USD';
+          lastExnessAccountDetailsFetchTs.set(acctKey, nowMs);
+          lastExnessSnapshotFetchTs.set(acctKey, nowMs);
+          snapRes = { ok: true as const, snapshot: verified.snapshot, accessPoint: verified.accessPoint };
+        } else {
+          const fetchedSnap = await getExnessTradingSnapshot(creds);
+          if (!fetchedSnap.ok) {
+            if (
+              isExnessRateLimitError(fetchedSnap.status, fetchedSnap.errorCode, fetchedSnap.error) &&
+              (exAcct.connected || Boolean(exAcct.lastSyncAt))
+            ) {
+              exAcct.connected = true;
+              exAcct.lastError = null;
+              return true;
+            }
+            exAcct.lastError = fetchedSnap.error;
+            lastBrokerOrdersSyncHealthy = false;
+            return false;
+          }
+          lastExnessSnapshotFetchTs.set(acctKey, nowMs);
+          if (fetchedSnap.accessPoint) exAcct.exnessAccessPoint = fetchedSnap.accessPoint;
+          snapRes = fetchedSnap;
         }
-        exAcct.exnessAccessPoint = verified.accessPoint;
-        exAcct.leverage = verified.details.leverage || exAcct.leverage || 200;
-        exAcct.currency = verified.snapshot.currency || verified.details.currency || 'USD';
-        lastExnessAccountDetailsFetchTs.set(acctKey, nowMs);
-        snapRes = { ok: true as const, snapshot: verified.snapshot, accessPoint: verified.accessPoint };
-      } else {
-        snapRes = await getExnessTradingSnapshot(creds);
-        if (!snapRes.ok) {
-          exAcct.lastError = snapRes.error;
-          lastBrokerOrdersSyncHealthy = false;
-          return false;
-        }
-        if (snapRes.accessPoint) exAcct.exnessAccessPoint = snapRes.accessPoint;
+      }
+
+      if (!snapRes || !snapRes.ok) {
+        // Snapshot was recently synced (<10s ago); still allow boundary/candle checks to run smoothly
+        return true;
       }
 
       const snap = snapRes.snapshot;
@@ -20251,8 +20324,11 @@ export async function syncPrimaryExnessBrokerState(
               );
             }
           }
+          if (getExnessRateLimitRemainingMs() > 0) {
+            break;
+          }
           if ((lastExnessCandleFetchTs[ep] || 0) > prevFetchTs && idxEp < allEpics.length - 1) {
-            await new Promise(resolve => setTimeout(resolve, 120));
+            await new Promise(resolve => setTimeout(resolve, 220));
           }
         } catch {
           // Isolate per-instrument Exness sync errors so remaining instruments continue updating
@@ -20543,8 +20619,11 @@ async function syncExnessInstrumentsForAllConnected(
           );
         }
       }
+      if (getExnessRateLimitRemainingMs() > 0) {
+        break;
+      }
       if ((lastExnessCandleFetchTs[ep] || 0) > prevFetchTs && idxEp < exEpics.length - 1) {
-        await new Promise(resolve => setTimeout(resolve, 120));
+        await new Promise(resolve => setTimeout(resolve, 220));
       }
     } catch {
       // Isolate per-instrument Exness sync errors
@@ -24432,9 +24511,14 @@ app.post('/api/instruments/remove', async (req: Request, res: Response) => {
   }
 
   const brokerEpic = BROKER_EPIC_MAP[epic] || epic;
+  const symOwnerBroker = getSymbolOwnerBroker(sym);
   const hasOpenOrWorking =
     positions.some(p => p.epic === epic) ||
-    manualExternalPositions.some(p => String(p.brokerEpic || '').toUpperCase() === brokerEpic);
+    manualExternalPositions.some(
+      p =>
+        String(p.brokerEpic || '').toUpperCase() === brokerEpic &&
+        (p.brokerType || 'CAPITAL_COM') === symOwnerBroker
+    );
   if (hasOpenOrWorking) {
     return res.status(409).json({
       ok: false,
