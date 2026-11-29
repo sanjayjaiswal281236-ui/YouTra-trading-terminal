@@ -1327,12 +1327,6 @@ export async function getExnessCandles(
   const isCrypto247 = /^(BTC|ETH|SOL|XRP|LTC|ADA|DOGE|BNB|AVAX|DOT|LINK|BCH)/i.test(
     String(params.instrument || '').trim()
   );
-  // 24/7 crypto has no weekend gaps; using a 1.6x lookback and stopping at requestedCount would terminate
-  // days in the past before reaching current candles! Use 1.05x for 24/7 crypto and keep advancing batches
-  // until we reach the live edge (`nowMs - 2 * barMs`) before slicing the most recent `requestedCount` bars.
-  const lookbackMultiplier = isCrypto247 ? 1.05 : requestedCount <= 32 ? 1.25 : 1.55;
-  const lookbackMs = Math.ceil(requestedCount * barMs * lookbackMultiplier);
-  let nextFromIso = params.fromIso || new Date(nowMs - lookbackMs).toISOString();
 
   const fetchBatch = async (fromCursorIso: string, batchCount: number) => {
     const fetchWithTf = async (tf: string) => {
@@ -1389,47 +1383,128 @@ export async function getExnessCandles(
 
   const byTs = new Map<number, ExnessCandle>();
   const targetLiveEdgeMs = nowMs - Math.max(barMs * 2, 120_000);
-  const maxBatches = requestedCount > 500 ? 6 : requestedCount > 60 ? 4 : 2;
-  let globalMaxTs = 0;
+  const sleepMs = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
-  for (let batch = 0; batch < maxBatches; batch++) {
-    const batchCount = requestedCount <= 60 ? Math.min(500, Math.max(requestedCount, 60)) : 500;
-    const res = await fetchBatch(nextFromIso, batchCount);
-    if (!res.ok || !res.data) {
-      if (batch === 0) {
-        return { ok: false, error: res.error || 'Could not load Exness candles.' };
-      }
-      break;
-    }
-    const batchCandles = parseRawList(res.data);
-    if (batchCandles.length === 0) break;
-
-    let maxBatchTs = 0;
+  const ingestCandles = (list: ExnessCandle[]) => {
+    let minTs = Number.MAX_SAFE_INTEGER;
+    let maxTs = 0;
     let added = 0;
-    for (const c of batchCandles) {
-      if (c.timestamp > maxBatchTs) maxBatchTs = c.timestamp;
-      if (c.timestamp > globalMaxTs) globalMaxTs = c.timestamp;
-      if (!byTs.has(c.timestamp)) {
+    for (const c of list) {
+      if (c.timestamp < minTs) minTs = c.timestamp;
+      if (c.timestamp > maxTs) maxTs = c.timestamp;
+      const prev = byTs.get(c.timestamp);
+      if (!prev) {
         byTs.set(c.timestamp, c);
         added += 1;
+      } else if (c.timestamp >= nowMs - barMs * 2) {
+        // Keep freshest OHLC for the live/most-recent bar
+        byTs.set(c.timestamp, c);
       }
     }
-    const reachedLiveEdge = globalMaxTs >= targetLiveEdgeMs;
-    const gotShortPage = batchCandles.length < Math.min(batchCount, 400);
-    if (reachedLiveEdge || gotShortPage || added === 0 || maxBatchTs <= 0) {
-      break;
-    }
-    nextFromIso = new Date(maxBatchTs + 1000).toISOString();
-  }
+    return { minTs, maxTs, added };
+  };
 
-  // Final safety tail fetch: if multi-batch walk still ended behind the live edge (e.g. partial rate-limit),
-  // fetch a fresh tail directly near `now` so we NEVER overwrite live price with days-old historical candles!
-  if (!params.fromIso && globalMaxTs > 0 && globalMaxTs < targetLiveEdgeMs) {
-    const tailFromIso = new Date(nowMs - Math.max(barMs * 40, 3_600_000)).toISOString();
-    const tailRes = await fetchBatch(tailFromIso, 120).catch(() => ({ ok: false as const, data: null }));
-    if (tailRes.ok && tailRes.data) {
-      for (const c of parseRawList(tailRes.data)) {
-        byTs.set(c.timestamp, c);
+  if (params.fromIso) {
+    // Explicit forward cursor requested by caller
+    let cursorIso = params.fromIso;
+    const maxBatches = requestedCount > 500 ? 6 : requestedCount > 60 ? 4 : 2;
+    for (let batch = 0; batch < maxBatches; batch++) {
+      if (batch > 0) await sleepMs(150);
+      const batchCount = requestedCount <= 60 ? Math.min(250, Math.max(requestedCount, 60)) : 250;
+      const res = await fetchBatch(cursorIso, batchCount);
+      if (!res.ok || !res.data) {
+        if (batch === 0) {
+          return { ok: false, error: res.error || 'Could not load Exness candles.' };
+        }
+        break;
+      }
+      const batchCandles = parseRawList(res.data);
+      if (batchCandles.length === 0) break;
+      const { maxTs, added } = ingestCandles(batchCandles);
+      if (byTs.size >= requestedCount || maxTs >= targetLiveEdgeMs || added === 0 || maxTs <= 0) {
+        break;
+      }
+      cursorIso = new Date(maxTs + 1000).toISOString();
+    }
+  } else if (requestedCount <= 32) {
+    // Incremental poll: single compact window anchored right up to `nowMs` (zero gap, 1 request)
+    const pollBars = Math.max(requestedCount + 8, 24);
+    const pollFromMs = nowMs - Math.ceil(pollBars * barMs * (isCrypto247 ? 1.15 : 1.4));
+    const res = await fetchBatch(new Date(pollFromMs).toISOString(), Math.min(250, pollBars * 2));
+    if (!res.ok || !res.data) {
+      return { ok: false, error: res.error || 'Could not load Exness candles.' };
+    }
+    const batchCandles = parseRawList(res.data);
+    const { maxTs } = ingestCandles(batchCandles);
+    // If Exness capped the page short of the live edge, chase forward in 1–2 short hops
+    let forwardMaxTs = maxTs;
+    for (let hop = 0; hop < 2 && forwardMaxTs > 0 && forwardMaxTs < targetLiveEdgeMs; hop++) {
+      await sleepMs(120);
+      const hopRes = await fetchBatch(new Date(forwardMaxTs + 1000).toISOString(), 120);
+      if (!hopRes.ok || !hopRes.data) break;
+      const hopCandles = parseRawList(hopRes.data);
+      if (hopCandles.length === 0) break;
+      const hopStats = ingestCandles(hopCandles);
+      if (hopStats.added === 0 || hopStats.maxTs <= forwardMaxTs) break;
+      forwardMaxTs = hopStats.maxTs;
+    }
+  } else {
+    // Full / backfill load: ALWAYS fetch the MOST RECENT window FIRST and walk BACKWARD in contiguous
+    // overlapping chunks. Even if an older historical chunk hits a rate-limit, the recent history up to
+    // `nowMs` is 100% contiguous with ZERO multi-day gaps!
+    const chunkBars = 200; // 200 x 15m = 50 hours (~2.08 days) — safely under Exness per-call cap
+    const overlapBars = 2;
+    const chunkSpanMs = chunkBars * barMs;
+    const maxBackwardSteps = isCrypto247 ? 6 : 9; // ~12.5d for 24/7 crypto, ~18.7d for weekend-closed FX/metals
+    let windowEndMs = nowMs;
+
+    for (let step = 0; step < maxBackwardSteps; step++) {
+      if (step > 0) await sleepMs(180);
+      const windowStartMs = windowEndMs - chunkSpanMs;
+      const res = await fetchBatch(new Date(windowStartMs).toISOString(), 250);
+      if (!res.ok || !res.data) {
+        if (step === 0) {
+          return { ok: false, error: res.error || 'Could not load Exness candles.' };
+        }
+        // Preserve already-fetched contiguous recent candles instead of failing or creating gaps
+        break;
+      }
+
+      const batchCandles = parseRawList(res.data);
+      const { minTs, maxTs, added } = ingestCandles(batchCandles);
+
+      // On the newest chunk (step 0), guarantee we chase all the way to the live edge even if Exness
+      // caps a single response to fewer than `chunkBars` candles
+      if (step === 0 && maxTs > 0 && maxTs < targetLiveEdgeMs) {
+        let forwardMaxTs = maxTs;
+        for (let hop = 0; hop < 3 && forwardMaxTs > 0 && forwardMaxTs < targetLiveEdgeMs; hop++) {
+          await sleepMs(140);
+          const hopRes = await fetchBatch(new Date(forwardMaxTs + 1000).toISOString(), 250);
+          if (!hopRes.ok || !hopRes.data) break;
+          const hopCandles = parseRawList(hopRes.data);
+          if (hopCandles.length === 0) break;
+          const hopStats = ingestCandles(hopCandles);
+          if (hopStats.added === 0 || hopStats.maxTs <= forwardMaxTs) break;
+          forwardMaxTs = hopStats.maxTs;
+        }
+      }
+
+      if (byTs.size >= requestedCount) {
+        break;
+      }
+
+      // Advance backward seamlessly: anchor next chunk's right edge slightly inside earliest fetched bar
+      // (or step back by one full chunk span if this window fell inside a weekend market closure)
+      if (batchCandles.length > 0 && minTs < Number.MAX_SAFE_INTEGER && minTs < windowEndMs) {
+        const nextEnd = minTs + overlapBars * barMs;
+        windowEndMs = nextEnd < windowEndMs - barMs ? nextEnd : windowStartMs + overlapBars * barMs;
+      } else {
+        windowEndMs = windowStartMs + overlapBars * barMs;
+      }
+
+      // Stop if an earlier non-weekend chunk added nothing and we already stepped far back
+      if (step >= 3 && added === 0 && isCrypto247) {
+        break;
       }
     }
   }

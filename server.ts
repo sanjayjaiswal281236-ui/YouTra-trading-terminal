@@ -4656,6 +4656,55 @@ export function isLiveBarConfirmed(barTimestampSec: number, nowSec = Math.floor(
   );
 }
 
+/**
+ * Confirm any 15m bar as soon as its 15m close boundary has passed.
+ * For the very last bar returned by a broker (before the next bar has printed its first tick or
+ * right at a session/weekend close), require a 2-second settlement grace past the exact close
+ * boundary so orders fire immediately on close without dropping the final session candle.
+ */
+export function isCandleBarConfirmed(
+  barTimestampSec: number,
+  isLastReturnedBar: boolean,
+  nowSec = Math.floor(Date.now() / 1000)
+): boolean {
+  if (!isLastReturnedBar) {
+    return isLiveBarConfirmed(barTimestampSec, nowSec);
+  }
+  return isLiveBarConfirmed(barTimestampSec, nowSec - 2);
+}
+
+/**
+ * Detect unexpected multi-bar gaps in the trailing 15m candle cache so any chart affected by a
+ * partial fetch or rate-limit self-heals cleanly without leaving multi-day holes.
+ */
+export function hasUnexpectedRecentCandleGap(
+  epic: SymbolEpic,
+  bars: Array<{ timestamp: number }> | undefined
+): boolean {
+  if (!bars || bars.length < 2) return true;
+  const clean = String(epic || '').toUpperCase().replace(/^EXN_/, '');
+  const isCrypto247 = /^(BTC|ETH|SOL|XRP|LTC|ADA|DOGE|BNB|AVAX|DOT|LINK|BCH)/.test(clean);
+  const tail = bars.slice(-96);
+  // 24/7 crypto should never have an internal gap > 45 minutes (3 bars) in the last 24h
+  // Non-crypto instruments can have weekend closures (~52-60h), so flag internal gaps > 75h
+  const maxAllowedGapSec = isCrypto247 ? BAR_INTERVAL_SEC * 3 : 75 * 3600;
+  for (let i = 1; i < tail.length; i++) {
+    const gap = tail[i].timestamp - tail[i - 1].timestamp;
+    if (gap > maxAllowedGapSec) {
+      return true;
+    }
+  }
+  // For 24/7 crypto, also verify the trailing 23h window has at least 60 bars (out of 92)
+  if (isCrypto247) {
+    const newestTs = tail[tail.length - 1].timestamp;
+    const within23h = tail.filter(b => newestTs - b.timestamp <= 23 * 3600).length;
+    if (within23h < 60) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function shouldBypassCandleFetchCooldown(
   epic: SymbolEpic,
   lastFetchMs: number,
@@ -13691,6 +13740,17 @@ export async function closeAutonomousWaveForSymbol(
   if (bucket === 'AUTO') {
     sym.finalExitPrice = ws.finalExitPrice;
   }
+  if (closedDealIds.size > 0 && sym) {
+    const exitAuditEntry = {
+      sentAt: new Date().toISOString(),
+      triggerBrickTime: sym.lastConfirmedBrickTime || null,
+    };
+    lastOrderAuditBySymbol[epic] = exitAuditEntry;
+    if (sym.diagnostics) {
+      sym.diagnostics.lastOrderSentAt = exitAuditEntry.sentAt;
+      sym.diagnostics.lastOrderTriggerBrickTime = exitAuditEntry.triggerBrickTime;
+    }
+  }
   ws.lastExitReason = reason;
   ws.state = 'WAVE_COMPLETED';
   addLog(
@@ -18409,7 +18469,7 @@ export async function syncCapitalCandlesForSymbol(
             high,
             low,
             close,
-            confirmed: !isLastFormingBar && isLiveBarConfirmed(tsSec, nowSec),
+            confirmed: isCandleBarConfirmed(tsSec, isLastFormingBar, nowSec),
           });
         }
       }
@@ -18489,7 +18549,7 @@ export async function syncCapitalCandlesForSymbol(
       const existing = candleCache[epic];
       const latestTs = parsed[parsed.length - 1].timestamp;
       for (const bar of parsed) {
-        const barConfirmed = bar.timestamp < latestTs && isLiveBarConfirmed(bar.timestamp, nowSec);
+        const barConfirmed = isCandleBarConfirmed(bar.timestamp, bar.timestamp >= latestTs, nowSec);
         const idx = existing.findIndex(c => c.timestamp === bar.timestamp);
         if (idx >= 0) {
           // Requirement 1.5: Once a candle is confirmed, its historical OHLC values remain immutable
@@ -19728,12 +19788,15 @@ async function syncExnessCandlesAndQuoteForSymbol(
   if (!sym) return false;
   const nowMs = Date.now();
   const nowSec = Math.floor(nowMs / 1000);
+  const existingBars = candleCache[epic] || [];
+  const hasRecentGap =
+    candleCacheSource[epic] === 'EXNESS' && hasUnexpectedRecentCandleGap(epic, existingBars);
   const needsBackfill =
     candleCacheSource[epic] === 'EXNESS' &&
-    (candleCache[epic]?.length || 0) < 600 &&
-    nowMs - (lastExnessFullBackfillAttemptTs[epic] || 0) >= 600_000;
+    (existingBars.length < 400 || hasRecentGap) &&
+    nowMs - (lastExnessFullBackfillAttemptTs[epic] || 0) >= (hasRecentGap ? 60_000 : 600_000);
   const isInitialLoad =
-    forceFull || candleCacheSource[epic] !== 'EXNESS' || (candleCache[epic]?.length || 0) < 40 || needsBackfill;
+    forceFull || candleCacheSource[epic] !== 'EXNESS' || existingBars.length < 40 || needsBackfill;
   const lastFetch = lastExnessCandleFetchTs[epic] || 0;
 
   if (!isInitialLoad && !shouldBypassCandleFetchCooldown(epic, lastFetch, 8000, nowMs, forceBoundary)) {
@@ -19741,7 +19804,7 @@ async function syncExnessCandlesAndQuoteForSymbol(
   }
 
   try {
-    const count = isInitialLoad ? 800 : 16;
+    const count = isInitialLoad ? 800 : 20;
     if (isInitialLoad) {
       lastExnessFullBackfillAttemptTs[epic] = nowMs;
     }
@@ -19763,25 +19826,33 @@ async function syncExnessCandlesAndQuoteForSymbol(
         high: c.high,
         low: c.low,
         close: c.close,
-        confirmed: idx < bidRes.candles.length - 1 && isLiveBarConfirmed(tsSec, nowSec),
+        confirmed: isCandleBarConfirmed(tsSec, idx === bidRes.candles.length - 1, nowSec),
       };
     });
 
     if (isInitialLoad) {
       const switchedFromOther = candleCacheSource[epic] !== 'EXNESS';
-      candleCache[epic] = parsedBars.slice(-2000);
-      candleCacheSource[epic] = 'EXNESS';
-      if (switchedFromOther) {
-        if (!(waveStates[epic]?.waveId && waveStates[epic]?.frozenBrickSize > 0)) {
-          sym.brickSize = 0;
+      const existingLatestTs =
+        !switchedFromOther && existingBars.length > 0
+          ? existingBars[existingBars.length - 1].timestamp
+          : 0;
+      const newLatestTs = parsedBars.length > 0 ? parsedBars[parsedBars.length - 1].timestamp : 0;
+      // Never allow a stale/rate-limited backfill to roll an already-fresher Exness cache backward in time
+      if (switchedFromOther || newLatestTs >= existingLatestTs - BAR_INTERVAL_SEC) {
+        candleCache[epic] = parsedBars.slice(-2000);
+        candleCacheSource[epic] = 'EXNESS';
+        if (switchedFromOther) {
+          if (!(waveStates[epic]?.waveId && waveStates[epic]?.frozenBrickSize > 0)) {
+            sym.brickSize = 0;
+          }
+          lastEvaluatedConfirmedBrickIdx[epic] = 0;
         }
-        lastEvaluatedConfirmedBrickIdx[epic] = 0;
       }
     } else {
       const existing = candleCache[epic];
       const latestTs = parsedBars[parsedBars.length - 1].timestamp;
       for (const bar of parsedBars) {
-        const barConfirmed = bar.timestamp < latestTs && isLiveBarConfirmed(bar.timestamp, nowSec);
+        const barConfirmed = isCandleBarConfirmed(bar.timestamp, bar.timestamp >= latestTs, nowSec);
         const idx = existing.findIndex(c => c.timestamp === bar.timestamp);
         if (idx >= 0) {
           if (!existing[idx].confirmed) {
@@ -20115,13 +20186,15 @@ export async function syncPrimaryExnessBrokerState(
           .map(p => ({ dealId: p.dealId || p.id, epic: p.epic }))
       );
 
-      // Sync Exness specs, live quotes, and 15m candles strictly for Exness-owned instruments
-      // (never hijack Capital.com or Dhan scripts when Capital.com is offline/disconnected)
+      // Sync Exness specs, live quotes, and 15m candles sequentially with light pacing so we never
+      // trigger Exness Cloudflare burst rate-limits (and never hijack Capital.com or Dhan scripts)
       const allEpics = getActiveEpics().filter(ep => getSymbolOwnerBroker(ep) === 'EXNESS');
-      await Promise.allSettled(
-        allEpics.map(async ep => {
+      for (let idxEp = 0; idxEp < allEpics.length; idxEp++) {
+        const ep = allEpics[idxEp];
+        try {
           const sym = symbolsState[ep];
-          if (!sym) return;
+          if (!sym) continue;
+          const prevFetchTs = lastExnessCandleFetchTs[ep] || 0;
           const targetExInst = sym.brokerEpic || BROKER_EPIC_MAP[ep] || ep;
           const mapped = await resolveExnessInstrumentForOrder(updatedCreds, ep, targetExInst);
           if (!mapped.supported) {
@@ -20129,7 +20202,7 @@ export async function syncPrimaryExnessBrokerState(
             if (sym.yahooTicker) {
               await fetchLiveMarketDataForSymbol(ep, forceBoundary);
             }
-            return;
+            continue;
           }
           const condRes = await getExnessInstrumentCondition(updatedCreds, mapped.instrument);
           const cond: ExnessInstrumentCondition = condRes.ok
@@ -20178,8 +20251,13 @@ export async function syncPrimaryExnessBrokerState(
               );
             }
           }
-        })
-      );
+          if ((lastExnessCandleFetchTs[ep] || 0) > prevFetchTs && idxEp < allEpics.length - 1) {
+            await new Promise(resolve => setTimeout(resolve, 120));
+          }
+        } catch {
+          // Isolate per-instrument Exness sync errors so remaining instruments continue updating
+        }
+      }
 
       // Recompute live mark-to-market closing price & USD P&L after live Exness quotes and contractSize are hydrated
       let summedFloatingPnl = 0;
@@ -20319,7 +20397,7 @@ async function syncDhanCandlesAndQuoteForSymbol(
       const sortedUnique = Array.from(byTs.values()).sort((a, b) => a.timestamp - b.timestamp);
       const parsedBars = sortedUnique.map((c, idx) => ({
         ...c,
-        confirmed: idx < sortedUnique.length - 1 && isLiveBarConfirmed(c.timestamp, nowSec),
+        confirmed: isCandleBarConfirmed(c.timestamp, idx === sortedUnique.length - 1, nowSec),
       }));
       if (isInitialLoad) {
         const switched = candleCacheSource[epic] !== 'DHAN';
@@ -20335,7 +20413,7 @@ async function syncDhanCandlesAndQuoteForSymbol(
         const existing = candleCache[epic];
         const latestTs = parsedBars[parsedBars.length - 1].timestamp;
         for (const bar of parsedBars) {
-          const barConfirmed = bar.timestamp < latestTs && isLiveBarConfirmed(bar.timestamp, nowSec);
+          const barConfirmed = isCandleBarConfirmed(bar.timestamp, bar.timestamp >= latestTs, nowSec);
           const idx = existing.findIndex(c => c.timestamp === bar.timestamp);
           if (idx >= 0) {
             if (!existing[idx].confirmed) {
@@ -20409,13 +20487,15 @@ async function syncExnessInstrumentsForAllConnected(
   if (!creds) return;
   const exEpics = getActiveEpics().filter(ep => getSymbolOwnerBroker(ep) === 'EXNESS');
   if (exEpics.length === 0) return;
-  await Promise.allSettled(
-    exEpics.map(async ep => {
+  for (let idxEp = 0; idxEp < exEpics.length; idxEp++) {
+    const ep = exEpics[idxEp];
+    try {
       const sym = symbolsState[ep];
-      if (!sym) return;
+      if (!sym) continue;
+      const prevFetchTs = lastExnessCandleFetchTs[ep] || 0;
       const targetInst = sym.brokerEpic || BROKER_EPIC_MAP[ep] || ep;
       const mapped = await resolveExnessInstrumentForOrder(creds, ep, targetInst);
-      if (!mapped.supported) return;
+      if (!mapped.supported) continue;
       const condRes = await getExnessInstrumentCondition(creds, mapped.instrument);
       const cond: ExnessInstrumentCondition = condRes.ok
         ? condRes.condition
@@ -20463,8 +20543,13 @@ async function syncExnessInstrumentsForAllConnected(
           );
         }
       }
-    })
-  );
+      if ((lastExnessCandleFetchTs[ep] || 0) > prevFetchTs && idxEp < exEpics.length - 1) {
+        await new Promise(resolve => setTimeout(resolve, 120));
+      }
+    } catch {
+      // Isolate per-instrument Exness sync errors
+    }
+  }
 }
 
 async function syncDhanInstrumentsForAllConnected(
@@ -21511,7 +21596,7 @@ export class ReadOnlyCapitalMarketDataService {
               high,
               low,
               close,
-              confirmed: !isLastFormingBar && isLiveBarConfirmed(tsSec, nowSec),
+              confirmed: isCandleBarConfirmed(tsSec, isLastFormingBar, nowSec),
             });
           }
         }
@@ -21602,7 +21687,7 @@ export class ReadOnlyCapitalMarketDataService {
         const existing = candleCache[epic];
         const latestTs = parsed[parsed.length - 1].timestamp;
         for (const bar of parsed) {
-          const barConfirmed = bar.timestamp < latestTs && isLiveBarConfirmed(bar.timestamp, nowSec);
+          const barConfirmed = isCandleBarConfirmed(bar.timestamp, bar.timestamp >= latestTs, nowSec);
           const idx = existing.findIndex(c => c.timestamp === bar.timestamp);
           if (idx >= 0) {
             if (!existing[idx].confirmed) {
