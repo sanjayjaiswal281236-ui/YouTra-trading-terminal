@@ -175,9 +175,13 @@ export interface SymbolStrategyConfig {
   greenCover: number;
   stAtrLen: number;
   stFactor: number;
+  hmRsiLen?: number;
+  hmWmaLen?: number;
+  hmEmaLen?: number;
   entryMode: 'while_holds' | 'first_crossover';
   useHighLow: boolean;
   useSupertrend: boolean;
+  useHilegaMilega?: boolean;
   exitOnSupertrendFlip: boolean;
   autoMode: boolean;
   brokerAutoMode?: {
@@ -275,6 +279,16 @@ export interface ExecutionDiagnostics {
   supertrendEntryAllowed?: boolean;
   supertrendExitAllowed?: boolean;
   supertrendGatePassed?: boolean;
+  hilegaMilegaEnabled?: boolean;
+  hilegaMilegaRsi?: number | null;
+  hilegaMilegaWma?: number | null;
+  hilegaMilegaEma?: number | null;
+  hilegaMilegaDirection?: 1 | -1 | 0 | null;
+  hilegaMilegaEntryAllowed?: boolean;
+  hilegaMilegaExitAllowed?: boolean;
+  hilegaMilegaGatePassed?: boolean;
+  hilegaMilegaEvalCloseTs?: number | null;
+  hilegaMilegaEvalCloseTime?: string | null;
   autoSwitchedAt?: string | null;
   modeChangedBy?: string | null;
   lastConfirmedBrickCloseTs?: number | null;

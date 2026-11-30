@@ -407,6 +407,10 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
   const [stModalOpen, setStModalOpen] = useState<boolean>(false);
   const [stLenDraft, setStLenDraft] = useState<string>('1');
   const [stFactorDraft, setStFactorDraft] = useState<string>('2.1');
+  const [hmModalOpen, setHmModalOpen] = useState<boolean>(false);
+  const [hmRsiDraft, setHmRsiDraft] = useState<string>('9');
+  const [hmWmaDraft, setHmWmaDraft] = useState<string>('21');
+  const [hmEmaDraft, setHmEmaDraft] = useState<string>('3');
 
   const openChartSupertrendSettings = () => {
     setStLenDraft(String(activeSymbol.config?.stAtrLen ?? 1));
@@ -419,6 +423,103 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
     const factor = Math.max(0.2, Math.min(10, Number(stFactorDraft) || 2.1));
     await onUpdateSymbolConfig(activeSymbol.epic, { stAtrLen: len, stFactor: factor });
     setStModalOpen(false);
+  };
+
+  const openChartHmSettings = () => {
+    setHmRsiDraft(String(activeSymbol.config?.hmRsiLen ?? 9));
+    setHmWmaDraft(String(activeSymbol.config?.hmWmaLen ?? 21));
+    setHmEmaDraft(String(activeSymbol.config?.hmEmaLen ?? 3));
+    setHmModalOpen(true);
+  };
+
+  const saveChartHmSettings = async () => {
+    const rsiLen = Math.max(2, Math.min(50, Math.round(Number(hmRsiDraft) || 9)));
+    const wmaLen = Math.max(2, Math.min(100, Math.round(Number(hmWmaDraft) || 21)));
+    const emaLen = Math.max(1, Math.min(50, Math.round(Number(hmEmaDraft) || 3)));
+    setIndicatorsState(prev => ({
+      ...prev,
+      hilegaMilega: {
+        ...prev.hilegaMilega,
+        rsiLength: rsiLen,
+        strengthWmaLength: wmaLen,
+        priceEmaLength: emaLen,
+      },
+    }));
+    await onUpdateSymbolConfig(activeSymbol.epic, {
+      hmRsiLen: rsiLen,
+      hmWmaLen: wmaLen,
+      hmEmaLen: emaLen,
+    });
+    setHmModalOpen(false);
+  };
+
+  // Reinstated Renko Settings card state (below Chart right-side trade panel)
+  const [renkoSettingsExpanded, setRenkoSettingsExpanded] = useState<boolean>(true);
+  const [renkoAtrLenDraft, setRenkoAtrLenDraft] = useState<string>(String(activeSymbol.config?.atrLen ?? 5));
+  const [renkoAtrDivDraft, setRenkoAtrDivDraft] = useState<string>(String(activeSymbol.config?.atrDiv ?? 5));
+  const [renkoGreenBuyDraft, setRenkoGreenBuyDraft] = useState<string>(String(activeSymbol.config?.greenBuy ?? 2));
+  const [renkoRedSellDraft, setRenkoRedSellDraft] = useState<string>(String(activeSymbol.config?.redSell ?? 2));
+  const [renkoEntryModeDraft, setRenkoEntryModeDraft] = useState<'while_holds' | 'first_crossover'>(
+    activeSymbol.config?.entryMode === 'first_crossover' ? 'first_crossover' : 'while_holds'
+  );
+  const [savingRenkoSettings, setSavingRenkoSettings] = useState<boolean>(false);
+
+  useEffect(() => {
+    setRenkoAtrLenDraft(String(activeSymbol.config?.atrLen ?? 5));
+    setRenkoAtrDivDraft(String(activeSymbol.config?.atrDiv ?? 5));
+    setRenkoGreenBuyDraft(String(activeSymbol.config?.greenBuy ?? 2));
+    setRenkoRedSellDraft(String(activeSymbol.config?.redSell ?? 2));
+    setRenkoEntryModeDraft(
+      activeSymbol.config?.entryMode === 'first_crossover' ? 'first_crossover' : 'while_holds'
+    );
+  }, [
+    activeSymbol.epic,
+    activeSymbol.config?.atrLen,
+    activeSymbol.config?.atrDiv,
+    activeSymbol.config?.greenBuy,
+    activeSymbol.config?.redSell,
+    activeSymbol.config?.entryMode,
+  ]);
+
+  const applyRenkoSettings = async () => {
+    setSavingRenkoSettings(true);
+    try {
+      const atrLen = Math.max(1, Math.min(50, Math.round(Number(renkoAtrLenDraft) || 5)));
+      const atrDiv = Math.max(0.5, Math.min(50, Number(Number(renkoAtrDivDraft || 5).toFixed(2))));
+      const greenBuy = Math.max(1, Math.min(10, Math.round(Number(renkoGreenBuyDraft) || 2)));
+      const redSell = Math.max(1, Math.min(10, Math.round(Number(renkoRedSellDraft) || 2)));
+      await onUpdateSymbolConfig(activeSymbol.epic, {
+        atrLen,
+        atrDiv,
+        greenBuy,
+        redSell,
+        entryMode: renkoEntryModeDraft,
+      });
+    } finally {
+      setSavingRenkoSettings(false);
+    }
+  };
+
+  const resetRenkoSettingsDefaults = async () => {
+    setSavingRenkoSettings(true);
+    try {
+      setRenkoAtrLenDraft('5');
+      setRenkoAtrDivDraft('5');
+      setRenkoGreenBuyDraft('2');
+      setRenkoRedSellDraft('2');
+      setRenkoEntryModeDraft('while_holds');
+      await onUpdateSymbolConfig(activeSymbol.epic, {
+        atrLen: 5,
+        atrDiv: 5,
+        greenBuy: 2,
+        redSell: 2,
+        redExit: 1,
+        greenCover: 1,
+        entryMode: 'while_holds',
+      });
+    } finally {
+      setSavingRenkoSettings(false);
+    }
   };
 
   // TradingView-style Left Toolbar active tool & persisted per-epic chart drawings
@@ -1024,8 +1125,9 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
   // Resolve BUY 1, BUY 2, SELL 1, SELL 2, TP and SL levels using engine data
   const bs = Math.max(activeSymbol.tick, activeSymbol.brickSize || activeSymbol.cmp * 0.002);
   const lc = activeSymbol.lastClose || activeSymbol.cmp;
-  const gBuy = activeSymbol.config.greenBuy || 2;
-  const rSell = activeSymbol.config.redSell || 2;
+  const hmActiveForAuto = Boolean(isAuto && activeSymbol.config.useHilegaMilega);
+  const gBuy = hmActiveForAuto ? 1 : (activeSymbol.config.greenBuy || 2);
+  const rSell = hmActiveForAuto ? 1 : (activeSymbol.config.redSell || 2);
   const rExit = activeSymbol.config.redExit || 1;
   const gCover = activeSymbol.config.greenCover || 1;
 
@@ -1370,7 +1472,8 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
     changeSummary: string
   ) => {
     const dealId = pos.dealId || pos.id;
-    const isWorking = pos.orderStatus === 'WORKING' || pos.lotType === 'MANUAL_LIMIT';
+    const isWorking =
+      pos.orderStatus === 'WORKING' || (pos.orderStatus !== 'FILLED' && pos.lotType === 'MANUAL_LIMIT');
     const baseEntry = pendingModification?.dealId === dealId ? pendingModification.proposedEntryPrice : pos.entryPrice;
     const baseSl =
       pendingModification?.dealId === dealId
@@ -5080,12 +5183,21 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
             const stEnabled = Boolean(activeSymbol.config?.useSupertrend);
             const stDir = activeSymbol.diagnostics?.supertrendDirection ?? activeSymbol.trend;
             const stBull = stDir !== -1;
+            const hmEnabled = Boolean(activeSymbol.config?.useHilegaMilega);
+            const hmDir = activeSymbol.diagnostics?.hilegaMilegaDirection ?? null;
+            const hmBadgeLabel = hmDir === 1 ? 'BULLISH' : hmDir === -1 ? 'BEARISH' : 'NEUTRAL';
+            const hmBadgeTone =
+              hmDir === 1
+                ? 'text-emerald-600 dark:text-emerald-400'
+                : hmDir === -1
+                ? 'text-rose-600 dark:text-rose-400'
+                : 'text-slate-500 dark:text-slate-400';
             const greenRun = activeSymbol.greenRun || 0;
             const redRun = activeSymbol.redRun || 0;
-            const qualifiedBuy =
-              activeSymbol.trend === 1 && greenRun >= (activeSymbol.config?.greenBuy || 2);
-            const qualifiedSell =
-              activeSymbol.trend === -1 && redRun >= (activeSymbol.config?.redSell || 2);
+            const reqGreen = isAuto && hmEnabled ? 1 : (activeSymbol.config?.greenBuy || 2);
+            const reqRed = isAuto && hmEnabled ? 1 : (activeSymbol.config?.redSell || 2);
+            const qualifiedBuy = activeSymbol.trend === 1 && greenRun >= reqGreen;
+            const qualifiedSell = activeSymbol.trend === -1 && redRun >= reqRed;
             const qualifiedDir: 'BUY' | 'SELL' | null = qualifiedBuy
               ? 'BUY'
               : qualifiedSell
@@ -5475,6 +5587,47 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                     </button>
                   </div>
 
+                  {/* Hilega-Milega (AUTO) Row */}
+                  <div className="h-10 px-2.5 rounded-xl bg-slate-50 dark:bg-[#090d14] border border-slate-200/80 dark:border-[#1f2937] flex items-center justify-between gap-1.5">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span
+                        className="text-[11.5px] font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap"
+                        title="Hilega-Milega (AUTO): 1-brick entry when RSI & EMA cross above/below WMA; 1-brick reversal exit when HM flips. Combines with Supertrend when both are ON."
+                      >
+                        Hilega-Milega (AUTO)
+                      </span>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={hmEnabled}
+                        onClick={() =>
+                          onUpdateSymbolConfig(activeSymbol.epic, { useHilegaMilega: !hmEnabled })
+                        }
+                        className={`relative inline-flex h-5 w-9 shrink-0 rounded-full transition-colors cursor-pointer ${
+                          hmEnabled ? 'bg-emerald-600' : 'bg-slate-300 dark:bg-slate-700'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-4 w-4 mt-0.5 rounded-full bg-white shadow transition-transform ${
+                            hmEnabled ? 'translate-x-[18px]' : 'translate-x-0.5'
+                          }`}
+                        />
+                      </button>
+                      <span className={`text-[10.5px] font-bold tracking-wide truncate ${hmBadgeTone}`}>
+                        {hmBadgeLabel}
+                      </span>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={openChartHmSettings}
+                      className="h-7 px-2 rounded-lg border border-slate-200 dark:border-[#243043] bg-white dark:bg-[#111722] text-[11px] font-semibold text-slate-600 dark:text-slate-300 inline-flex items-center gap-1 tabular-nums cursor-pointer shrink-0 hover:border-emerald-400 dark:hover:border-emerald-500/50 transition-colors"
+                    >
+                      <SlidersHorizontal className="w-3 h-3" />
+                      ({activeSymbol.config.hmRsiLen ?? 9}, {activeSymbol.config.hmWmaLen ?? 21}, {activeSymbol.config.hmEmaLen ?? 3})
+                    </button>
+                  </div>
+
                   {/* Bottom Signal Summary + Deploy / Locked / Emergency CTA */}
                   <div className="space-y-2.5 pt-0.5">
                     <div className="min-w-0">
@@ -5547,6 +5700,210 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                     )}
                   </div>
                 </div>
+
+                {/* Reinstated Renko Settings Card (Below Main Trade Panel) */}
+                {(() => {
+                  const curAtrLen = activeSymbol.config?.atrLen ?? 5;
+                  const curAtrDiv = activeSymbol.config?.atrDiv ?? 5;
+                  const curGreenBuy = activeSymbol.config?.greenBuy ?? 2;
+                  const curRedSell = activeSymbol.config?.redSell ?? 2;
+                  const curEntryMode =
+                    activeSymbol.config?.entryMode === 'first_crossover' ? 'first_crossover' : 'while_holds';
+                  const renkoDirty =
+                    Number(renkoAtrLenDraft) !== curAtrLen ||
+                    Number(renkoAtrDivDraft) !== curAtrDiv ||
+                    Number(renkoGreenBuyDraft) !== curGreenBuy ||
+                    Number(renkoRedSellDraft) !== curRedSell ||
+                    renkoEntryModeDraft !== curEntryMode;
+                  const previewAtrDiv = Math.max(0.5, Number(renkoAtrDivDraft) || curAtrDiv || 5);
+                  const previewBrick =
+                    activeSymbol.atr23h > 0
+                      ? activeSymbol.atr23h / previewAtrDiv
+                      : activeSymbol.brickSize;
+
+                  return (
+                    <div className="rounded-2xl bg-white dark:bg-[#0e131b] border border-slate-200/90 dark:border-[#1f2937] p-3.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] space-y-3">
+                      <button
+                        type="button"
+                        onClick={() => setRenkoSettingsExpanded(prev => !prev)}
+                        className="w-full flex items-center justify-between gap-2 text-left cursor-pointer"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <Sliders className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                          <span className="text-[12.5px] font-bold text-slate-900 dark:text-white whitespace-nowrap">
+                            Renko Settings
+                          </span>
+                          <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 truncate">
+                            ATR({curAtrLen}) ÷ {curAtrDiv} · {activeBrokerCurrencySym}
+                            {fmtPrice(activeSymbol.brickSize, activeSymbol.tick)}
+                          </span>
+                        </div>
+                        {renkoSettingsExpanded ? (
+                          <ChevronUp className="w-4 h-4 text-slate-400 shrink-0" />
+                        ) : (
+                          <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+                        )}
+                      </button>
+
+                      {renkoSettingsExpanded && (
+                        <div className="space-y-3 pt-0.5">
+                          {/* ATR Length & ATR Divisor */}
+                          <div className="grid grid-cols-2 gap-2">
+                            <div className="space-y-1">
+                              <label className="block text-[10.5px] font-semibold text-slate-500 dark:text-slate-400">
+                                ATR Length
+                              </label>
+                              <input
+                                type="number"
+                                min={1}
+                                max={50}
+                                step={1}
+                                value={renkoAtrLenDraft}
+                                onChange={e => setRenkoAtrLenDraft(e.target.value)}
+                                className="w-full h-9 px-2.5 rounded-xl bg-slate-50 dark:bg-[#090d14] border border-slate-200 dark:border-[#243043] text-[12.5px] font-bold tabular-nums text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
+                              />
+                            </div>
+                            <div className="space-y-1">
+                              <label className="block text-[10.5px] font-semibold text-slate-500 dark:text-slate-400">
+                                ATR Divisor
+                              </label>
+                              <input
+                                type="number"
+                                min={0.5}
+                                max={50}
+                                step={0.5}
+                                value={renkoAtrDivDraft}
+                                onChange={e => setRenkoAtrDivDraft(e.target.value)}
+                                className="w-full h-9 px-2.5 rounded-xl bg-slate-50 dark:bg-[#090d14] border border-slate-200 dark:border-[#243043] text-[12.5px] font-bold tabular-nums text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
+                              />
+                            </div>
+                          </div>
+
+                          {/* Buy Bricks & Sell Bricks */}
+                          <div className="grid grid-cols-2 gap-2">
+                            <div className="space-y-1">
+                              <div className="flex items-center justify-between gap-1">
+                                <label className="text-[10.5px] font-semibold text-slate-500 dark:text-slate-400">
+                                  Buy Bricks (G)
+                                </label>
+                                {isAuto && hmEnabled && (
+                                  <span className="text-[9.5px] font-bold text-emerald-600 dark:text-emerald-400">
+                                    HM: 1B
+                                  </span>
+                                )}
+                              </div>
+                              <input
+                                type="number"
+                                min={1}
+                                max={10}
+                                step={1}
+                                value={renkoGreenBuyDraft}
+                                onChange={e => setRenkoGreenBuyDraft(e.target.value)}
+                                className="w-full h-9 px-2.5 rounded-xl bg-slate-50 dark:bg-[#090d14] border border-slate-200 dark:border-[#243043] text-[12.5px] font-bold tabular-nums text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
+                              />
+                            </div>
+                            <div className="space-y-1">
+                              <div className="flex items-center justify-between gap-1">
+                                <label className="text-[10.5px] font-semibold text-slate-500 dark:text-slate-400">
+                                  Sell Bricks (R)
+                                </label>
+                                {isAuto && hmEnabled && (
+                                  <span className="text-[9.5px] font-bold text-emerald-600 dark:text-emerald-400">
+                                    HM: 1B
+                                  </span>
+                                )}
+                              </div>
+                              <input
+                                type="number"
+                                min={1}
+                                max={10}
+                                step={1}
+                                value={renkoRedSellDraft}
+                                onChange={e => setRenkoRedSellDraft(e.target.value)}
+                                className="w-full h-9 px-2.5 rounded-xl bg-slate-50 dark:bg-[#090d14] border border-slate-200 dark:border-[#243043] text-[12.5px] font-bold tabular-nums text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
+                              />
+                            </div>
+                          </div>
+
+                          {/* Entry Trigger Mode */}
+                          <div className="space-y-1">
+                            <label className="block text-[10.5px] font-semibold text-slate-500 dark:text-slate-400">
+                              Entry Mode
+                            </label>
+                            <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-[#090d14] border border-slate-200/80 dark:border-[#1f2937]">
+                              <button
+                                type="button"
+                                onClick={() => setRenkoEntryModeDraft('while_holds')}
+                                className={`h-7 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer ${
+                                  renkoEntryModeDraft === 'while_holds'
+                                    ? 'bg-white dark:bg-[#162032] text-slate-900 dark:text-white shadow-xs'
+                                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                                }`}
+                              >
+                                While Holds
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setRenkoEntryModeDraft('first_crossover')}
+                                className={`h-7 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer ${
+                                  renkoEntryModeDraft === 'first_crossover'
+                                    ? 'bg-white dark:bg-[#162032] text-slate-900 dark:text-white shadow-xs'
+                                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                                }`}
+                              >
+                                First Cross
+                              </button>
+                            </div>
+                          </div>
+
+                          {/* Live Brick Size & Exit Info Strip */}
+                          <div className="px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-[#090d14] border border-slate-200/80 dark:border-[#1f2937] flex items-center justify-between gap-2 text-[11px] tabular-nums">
+                            <span className="text-slate-500 dark:text-slate-400">
+                              23h ATR:{' '}
+                              <strong className="text-slate-800 dark:text-slate-200">
+                                {activeBrokerCurrencySym}
+                                {fmtPrice(activeSymbol.atr23h, activeSymbol.tick)}
+                              </strong>
+                            </span>
+                            <span className="text-slate-500 dark:text-slate-400">
+                              Brick:{' '}
+                              <strong className="text-emerald-700 dark:text-emerald-400">
+                                {activeBrokerCurrencySym}
+                                {fmtPrice(previewBrick, activeSymbol.tick)}
+                              </strong>
+                            </span>
+                          </div>
+
+                          {/* Apply & Reset Controls */}
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={savingRenkoSettings || !renkoDirty}
+                              onClick={() => void applyRenkoSettings()}
+                              className="flex-1 h-9 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 dark:disabled:bg-[#141b26] disabled:text-slate-400 text-white text-[11.5px] font-bold transition-colors cursor-pointer disabled:cursor-not-allowed"
+                            >
+                              {savingRenkoSettings
+                                ? 'Applying…'
+                                : renkoDirty
+                                ? 'Apply Renko Settings'
+                                : 'Settings Applied'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={savingRenkoSettings}
+                              onClick={() => void resetRenkoSettingsDefaults()}
+                              title="Reset Renko Settings to defaults (ATR 5 / Div 5 / 2G / 2R)"
+                              className="h-9 px-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-[#141b26] dark:hover:bg-[#1c2536] border border-slate-200 dark:border-[#243043] text-slate-600 dark:text-slate-300 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                            >
+                              <RotateCcw className="w-3.5 h-3.5" />
+                              <span>Reset</span>
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
             );
 
@@ -5585,7 +5942,11 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
           open={showScriptsDrawer}
           onClose={() => setShowScriptsDrawer(false)}
           activeSymbol={activeSymbol}
-          onOpenTuner={() => setShowTunerDrawer(true)}
+          onOpenTuner={() => {
+            setShowRightPanelDesktop(true);
+            setShowMobileRightDrawer(true);
+            setRenkoSettingsExpanded(true);
+          }}
           onUpdateSymbolConfig={onUpdateSymbolConfig}
         />
       )}
@@ -5770,6 +6131,83 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
               <button
                 type="button"
                 onClick={() => void saveChartSupertrendSettings()}
+                className="h-9 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+              >
+                Save
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Hilega-Milega Settings Modal */}
+      {hmModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 font-sans">
+          <div className="w-full max-w-xs rounded-2xl bg-white dark:bg-[#0e131b] border border-slate-200 dark:border-[#1f2937] p-5 space-y-4 shadow-xl">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                Hilega-Milega Settings ({activeSymbol.epic})
+              </h3>
+              <button
+                type="button"
+                onClick={() => setHmModalOpen(false)}
+                className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-3 gap-2.5">
+              <div>
+                <label className="block text-xs text-slate-500 dark:text-slate-400 mb-1">
+                  RSI Len
+                </label>
+                <input
+                  type="number"
+                  min={2}
+                  max={50}
+                  value={hmRsiDraft}
+                  onChange={e => setHmRsiDraft(e.target.value)}
+                  className="w-full h-10 px-2.5 rounded-xl bg-slate-50 dark:bg-[#090d14] border border-slate-200 dark:border-[#243043] text-sm font-bold tabular-nums text-slate-900 dark:text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-500 dark:text-slate-400 mb-1">
+                  WMA Len
+                </label>
+                <input
+                  type="number"
+                  min={2}
+                  max={100}
+                  value={hmWmaDraft}
+                  onChange={e => setHmWmaDraft(e.target.value)}
+                  className="w-full h-10 px-2.5 rounded-xl bg-slate-50 dark:bg-[#090d14] border border-slate-200 dark:border-[#243043] text-sm font-bold tabular-nums text-slate-900 dark:text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-500 dark:text-slate-400 mb-1">
+                  EMA Len
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={50}
+                  value={hmEmaDraft}
+                  onChange={e => setHmEmaDraft(e.target.value)}
+                  className="w-full h-10 px-2.5 rounded-xl bg-slate-50 dark:bg-[#090d14] border border-slate-200 dark:border-[#243043] text-sm font-bold tabular-nums text-slate-900 dark:text-white"
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setHmModalOpen(false)}
+                className="h-9 px-3.5 rounded-xl bg-slate-100 dark:bg-[#141b26] text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void saveChartHmSettings()}
                 className="h-9 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
               >
                 Save

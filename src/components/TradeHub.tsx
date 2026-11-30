@@ -252,6 +252,10 @@ export const TradeHub: React.FC<TradeHubProps> = ({
   const [stModalEpic, setStModalEpic] = useState<string | null>(null);
   const [stLenDraft, setStLenDraft] = useState<string>('1');
   const [stFactorDraft, setStFactorDraft] = useState<string>('2.1');
+  const [hmModalEpic, setHmModalEpic] = useState<string | null>(null);
+  const [hmRsiDraft, setHmRsiDraft] = useState<string>('9');
+  const [hmWmaDraft, setHmWmaDraft] = useState<string>('21');
+  const [hmEmaDraft, setHmEmaDraft] = useState<string>('3');
   const [copiedCronUrl, setCopiedCronUrl] = useState(false);
   const [auditScopeFilter, setAuditScopeFilter] = useState<'ALL' | 'AUTO' | 'MANUAL'>('ALL');
 
@@ -293,7 +297,9 @@ export const TradeHub: React.FC<TradeHubProps> = ({
   // Separate Filled Open Positions vs Working Limit Orders (full set + active broker counts)
   const filledPositions = useMemo(() => {
     const internal = positions.filter(
-      p => p.orderStatus === 'FILLED' || p.lotType === 'EDGE_STOP' || p.lotType === 'MANUAL_POSITION'
+      p =>
+        p.orderStatus === 'FILLED' ||
+        (p.orderStatus !== 'WORKING' && (p.lotType === 'EDGE_STOP' || p.lotType === 'MANUAL_POSITION'))
     );
     const external = manualExternalPositions.filter(e => e.orderStatus === 'FILLED');
     const brokerTotal =
@@ -315,7 +321,9 @@ export const TradeHub: React.FC<TradeHubProps> = ({
 
   const workingOrders = useMemo(() => {
     const internal = positions.filter(
-      p => p.orderStatus === 'WORKING' || p.lotType === 'PULLBACK_50' || p.lotType === 'MANUAL_LIMIT'
+      p =>
+        p.orderStatus === 'WORKING' ||
+        (p.orderStatus !== 'FILLED' && (p.lotType === 'PULLBACK_50' || p.lotType === 'MANUAL_LIMIT'))
     );
     const external = manualExternalPositions.filter(e => e.orderStatus === 'WORKING');
     const brokerTotal =
@@ -553,6 +561,26 @@ export const TradeHub: React.FC<TradeHubProps> = ({
     setStModalEpic(null);
   };
 
+  const openHmSettings = (sym: SymbolMarket) => {
+    setHmModalEpic(sym.epic);
+    setHmRsiDraft(String(sym.config.hmRsiLen ?? 9));
+    setHmWmaDraft(String(sym.config.hmWmaLen ?? 21));
+    setHmEmaDraft(String(sym.config.hmEmaLen ?? 3));
+  };
+
+  const saveHmSettings = async () => {
+    if (!hmModalEpic) return;
+    const rsiLen = Math.max(2, Math.min(50, Math.round(Number(hmRsiDraft) || 9)));
+    const wmaLen = Math.max(2, Math.min(100, Math.round(Number(hmWmaDraft) || 21)));
+    const emaLen = Math.max(1, Math.min(50, Math.round(Number(hmEmaDraft) || 3)));
+    await onUpdateSymbolConfig(hmModalEpic, {
+      hmRsiLen: rsiLen,
+      hmWmaLen: wmaLen,
+      hmEmaLen: emaLen,
+    });
+    setHmModalEpic(null);
+  };
+
   const filterButtons: Array<{ id: CategoryFilter; label: string }> = [
     { id: 'ALL', label: 'All' },
     { id: 'AUTO', label: 'AUTO' },
@@ -724,10 +752,21 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                 const stEnabled = Boolean(sym.config?.useSupertrend);
                 const stDir = sym.diagnostics?.supertrendDirection ?? sym.trend;
                 const stBull = stDir !== -1;
+                const hmEnabled = Boolean(sym.config?.useHilegaMilega);
+                const hmDir = sym.diagnostics?.hilegaMilegaDirection ?? null;
+                const hmBadgeLabel = hmDir === 1 ? 'BULLISH' : hmDir === -1 ? 'BEARISH' : 'NEUTRAL';
+                const hmBadgeTone =
+                  hmDir === 1
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : hmDir === -1
+                    ? 'text-rose-600 dark:text-rose-400'
+                    : 'text-slate-500 dark:text-slate-400';
                 const greenRun = sym.greenRun || 0;
                 const redRun = sym.redRun || 0;
-                const qualifiedBuy = sym.trend === 1 && greenRun >= (sym.config?.greenBuy || 2);
-                const qualifiedSell = sym.trend === -1 && redRun >= (sym.config?.redSell || 2);
+                const reqGreen = isAuto && hmEnabled ? 1 : (sym.config?.greenBuy || 2);
+                const reqRed = isAuto && hmEnabled ? 1 : (sym.config?.redSell || 2);
+                const qualifiedBuy = sym.trend === 1 && greenRun >= reqGreen;
+                const qualifiedSell = sym.trend === -1 && redRun >= reqRed;
                 const qualifiedDir: 'BUY' | 'SELL' | null = qualifiedBuy ? 'BUY' : qualifiedSell ? 'SELL' : null;
                 const pctSign = sym.change24h >= 0 ? '+' : '';
                 const deltaApprox = Number(((sym.cmp * sym.change24h) / 100).toFixed(2));
@@ -1063,6 +1102,45 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                       >
                         <SlidersHorizontal className="w-3 h-3" />
                         ({sym.config.stAtrLen ?? 1}, {sym.config.stFactor ?? 2.1})
+                      </button>
+                    </div>
+
+                    {/* Hilega-Milega (AUTO) Row */}
+                    <div className="h-10 px-3 rounded-xl bg-slate-50 dark:bg-[#090d14] border border-slate-200/80 dark:border-[#1f2937] flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <span
+                          className="text-[12px] font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap"
+                          title="Hilega-Milega (AUTO): 1-brick entry when RSI & EMA cross above/below WMA; 1-brick reversal exit when HM flips. Combines with Supertrend when both are ON."
+                        >
+                          Hilega-Milega (AUTO)
+                        </span>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={hmEnabled}
+                          onClick={() => onUpdateSymbolConfig(sym.epic, { useHilegaMilega: !hmEnabled })}
+                          className={`relative inline-flex h-5 w-9 shrink-0 rounded-full transition-colors cursor-pointer ${
+                            hmEnabled ? 'bg-emerald-600' : 'bg-slate-300 dark:bg-slate-700'
+                          }`}
+                        >
+                          <span
+                            className={`inline-block h-4 w-4 mt-0.5 rounded-full bg-white shadow transition-transform ${
+                              hmEnabled ? 'translate-x-[18px]' : 'translate-x-0.5'
+                            }`}
+                          />
+                        </button>
+                        <span className={`text-[11px] font-bold tracking-wide ${hmBadgeTone}`}>
+                          {hmBadgeLabel}
+                        </span>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => openHmSettings(sym)}
+                        className="h-7 px-2 rounded-lg border border-slate-200 dark:border-[#243043] bg-white dark:bg-[#111722] text-[11px] font-semibold text-slate-600 dark:text-slate-300 inline-flex items-center gap-1 tabular-nums cursor-pointer"
+                      >
+                        <SlidersHorizontal className="w-3 h-3" />
+                        ({sym.config.hmRsiLen ?? 9}, {sym.config.hmWmaLen ?? 21}, {sym.config.hmEmaLen ?? 3})
                       </button>
                     </div>
 
@@ -2155,8 +2233,9 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                             ? formatDubaiAuditDateTime(latest15mTs)
                             : diag?.latestConfirmedCandleCloseTime || sym.lastConfirmedCandleCloseTime || null;
 
-                          // Supertrend gate column
+                          // Supertrend & Hilega-Milega gate column
                           const stEnabled = Boolean(sym.config?.useSupertrend);
+                          const hmEnabled = Boolean(sym.config?.useHilegaMilega);
                           const stEvalTs =
                             diag?.supertrendEvalCloseTs ?? firstQualTs ?? uxBrickTs ?? null;
                           const stEvalDisplay = stEvalTs
@@ -2174,6 +2253,12 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                             diag?.supertrendValue != null && Number.isFinite(diag.supertrendValue)
                               ? fmtPrice(diag.supertrendValue, sym.tick)
                               : '—';
+                          const hmDirLabel =
+                            diag?.hilegaMilegaDirection === 1
+                              ? 'BULLISH'
+                              : diag?.hilegaMilegaDirection === -1
+                              ? 'BEARISH'
+                              : 'NEUTRAL';
 
                           // Broker positions & working orders strictly for this instrument & broker
                           const matchingInternal = positions.filter(
@@ -2187,14 +2272,14 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                           const openInternal = matchingInternal.filter(
                             p =>
                               p.orderStatus === 'FILLED' ||
-                              p.lotType === 'EDGE_STOP' ||
-                              p.lotType === 'MANUAL_POSITION'
+                              (p.orderStatus !== 'WORKING' &&
+                                (p.lotType === 'EDGE_STOP' || p.lotType === 'MANUAL_POSITION'))
                           );
                           const workInternal = matchingInternal.filter(
                             p =>
                               p.orderStatus === 'WORKING' ||
-                              p.lotType === 'PULLBACK_50' ||
-                              p.lotType === 'MANUAL_LIMIT'
+                              (p.orderStatus !== 'FILLED' &&
+                                (p.lotType === 'PULLBACK_50' || p.lotType === 'MANUAL_LIMIT'))
                           );
                           const openExternal = matchingExternal.filter(e => e.orderStatus === 'FILLED');
                           const workExternal = matchingExternal.filter(e => e.orderStatus === 'WORKING');
@@ -2284,6 +2369,13 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                             guardTitle = 'Broker Offline';
                             guardTone = 'text-rose-600 dark:text-rose-400';
                             guardDetail = `${symBrokerLabel} session is currently disconnected.`;
+                          } else if (
+                            diag?.blockingCondition?.includes('HILEGA_MILEGA') ||
+                            (hmEnabled && diag && diag.hilegaMilegaGatePassed === false)
+                          ) {
+                            guardTitle = 'Hilega-Milega Gate';
+                            guardTone = 'text-amber-600 dark:text-amber-400';
+                            guardDetail = diag?.blockingCondition || 'Blocked by Hilega-Milega filter.';
                           } else if (
                             diag?.blockingCondition?.includes('SUPERTREND') ||
                             (stEnabled && diag && diag.supertrendGatePassed === false)
@@ -2391,7 +2483,7 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                                 )}
                               </td>
 
-                              {/* 4. ST Closing Time (If Enabled) */}
+                              {/* 4. ST / HM Gate Column */}
                               <td className="py-3.5 px-4 space-y-0.5 font-mono tabular-nums min-w-[195px]">
                                 {stEnabled ? (
                                   <>
@@ -2399,18 +2491,25 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                                       {stEvalDisplay}
                                     </div>
                                     <div className="text-[11px] text-slate-600 dark:text-slate-300">
-                                      {stDirLabel} · {stValDisplay}
+                                      ST: {stDirLabel} · {stValDisplay}
                                     </div>
                                   </>
                                 ) : (
-                                  <>
-                                    <div className="text-[12px] font-medium text-slate-400 dark:text-slate-500">
-                                      Disabled (OFF)
-                                    </div>
-                                    <div className="text-[11px] text-slate-400 dark:text-slate-500">
-                                      ST({sym.config?.stAtrLen ?? 1}, {sym.config?.stFactor ?? 2.1}) not active
-                                    </div>
-                                  </>
+                                  <div className="text-[11px] text-slate-400 dark:text-slate-500">
+                                    ST({sym.config?.stAtrLen ?? 1}, {sym.config?.stFactor ?? 2.1}): OFF
+                                  </div>
+                                )}
+                                {hmEnabled ? (
+                                  <div className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                                    HM: {hmDirLabel}
+                                    {diag?.hilegaMilegaRsi != null && diag?.hilegaMilegaWma != null
+                                      ? ` (${diag.hilegaMilegaRsi}/${diag.hilegaMilegaWma})`
+                                      : ''}
+                                  </div>
+                                ) : (
+                                  <div className="text-[11px] text-slate-400 dark:text-slate-500">
+                                    HM({sym.config?.hmRsiLen ?? 9}, {sym.config?.hmWmaLen ?? 21}, {sym.config?.hmEmaLen ?? 3}): OFF
+                                  </div>
                                 )}
                               </td>
 
@@ -2546,6 +2645,81 @@ export const TradeHub: React.FC<TradeHubProps> = ({
               <button
                 type="button"
                 onClick={saveSupertrendSettings}
+                className="h-9 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+              >
+                Save
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {hmModalEpic && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-xs rounded-2xl bg-white dark:bg-[#0e131b] border border-slate-200 dark:border-[#1f2937] p-5 space-y-4 shadow-xl">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                Hilega-Milega Settings ({hmModalEpic})
+              </h3>
+              <button
+                type="button"
+                onClick={() => setHmModalEpic(null)}
+                className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-3 gap-2.5">
+              <div>
+                <label className="block text-xs text-slate-500 dark:text-slate-400 mb-1">
+                  RSI Len
+                </label>
+                <input
+                  type="number"
+                  min={2}
+                  max={50}
+                  value={hmRsiDraft}
+                  onChange={e => setHmRsiDraft(e.target.value)}
+                  className="w-full h-10 px-2.5 rounded-xl bg-slate-50 dark:bg-[#090d14] border border-slate-200 dark:border-[#243043] text-sm font-bold tabular-nums text-slate-900 dark:text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-500 dark:text-slate-400 mb-1">
+                  WMA Len
+                </label>
+                <input
+                  type="number"
+                  min={2}
+                  max={100}
+                  value={hmWmaDraft}
+                  onChange={e => setHmWmaDraft(e.target.value)}
+                  className="w-full h-10 px-2.5 rounded-xl bg-slate-50 dark:bg-[#090d14] border border-slate-200 dark:border-[#243043] text-sm font-bold tabular-nums text-slate-900 dark:text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-500 dark:text-slate-400 mb-1">
+                  EMA Len
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={50}
+                  value={hmEmaDraft}
+                  onChange={e => setHmEmaDraft(e.target.value)}
+                  className="w-full h-10 px-2.5 rounded-xl bg-slate-50 dark:bg-[#090d14] border border-slate-200 dark:border-[#243043] text-sm font-bold tabular-nums text-slate-900 dark:text-white"
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setHmModalEpic(null)}
+                className="h-9 px-3.5 rounded-xl bg-slate-100 dark:bg-[#141b26] text-xs font-semibold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={saveHmSettings}
                 className="h-9 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
               >
                 Save

@@ -118,7 +118,7 @@ import {
   type CanonicalProductionConfig,
   type PreBootstrapReconciliationEvidence,
 } from './scripts/bootstrap_production_firestore';
-import { computeSupertrend } from './src/utils/chartIndicators';
+import { computeSupertrend, computeHilegaMilega } from './src/utils/chartIndicators';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1842,9 +1842,13 @@ interface SymbolStrategyConfig {
   greenCover: number;
   stAtrLen: number;
   stFactor: number;
+  hmRsiLen?: number;
+  hmWmaLen?: number;
+  hmEmaLen?: number;
   entryMode: 'while_holds' | 'first_crossover';
   useHighLow: boolean;
   useSupertrend: boolean;
+  useHilegaMilega?: boolean;
   exitOnSupertrendFlip: boolean;
   autoMode: boolean;
   brokerAutoMode?: {
@@ -1956,6 +1960,16 @@ export interface ExecutionDiagnostics {
   supertrendEntryAllowed?: boolean;
   supertrendExitAllowed?: boolean;
   supertrendGatePassed?: boolean;
+  hilegaMilegaEnabled?: boolean;
+  hilegaMilegaRsi?: number | null;
+  hilegaMilegaWma?: number | null;
+  hilegaMilegaEma?: number | null;
+  hilegaMilegaDirection?: 1 | -1 | 0 | null;
+  hilegaMilegaEntryAllowed?: boolean;
+  hilegaMilegaExitAllowed?: boolean;
+  hilegaMilegaGatePassed?: boolean;
+  hilegaMilegaEvalCloseTs?: number | null;
+  hilegaMilegaEvalCloseTime?: string | null;
   autoSwitchedAt?: string | null;
   modeChangedBy?: string | null;
   lastConfirmedBrickCloseTs?: number | null;
@@ -4182,6 +4196,16 @@ function createInitialDiagnostics(epic: SymbolEpic): ExecutionDiagnostics {
     supertrendDirection: null,
     supertrendEntryAllowed: true,
     supertrendExitAllowed: true,
+    hilegaMilegaEnabled: false,
+    hilegaMilegaRsi: null,
+    hilegaMilegaWma: null,
+    hilegaMilegaEma: null,
+    hilegaMilegaDirection: null,
+    hilegaMilegaEntryAllowed: true,
+    hilegaMilegaExitAllowed: true,
+    hilegaMilegaGatePassed: true,
+    hilegaMilegaEvalCloseTs: null,
+    hilegaMilegaEvalCloseTime: null,
   };
 }
 
@@ -4245,9 +4269,13 @@ export const symbolsState: Record<SymbolEpic, SymbolMarket> = {
       greenCover: 1,
       stAtrLen: 1,
       stFactor: 2.1,
+      hmRsiLen: 9,
+      hmWmaLen: 21,
+      hmEmaLen: 3,
       entryMode: 'while_holds',
       useHighLow: false, // Confirmed candle close mode for deterministic Renko bricks
       useSupertrend: false,
+      useHilegaMilega: false,
       exitOnSupertrendFlip: false,
       autoMode: false,
       allocationMode: 'lot',
@@ -4308,9 +4336,13 @@ export const symbolsState: Record<SymbolEpic, SymbolMarket> = {
       greenCover: 1,
       stAtrLen: 1,
       stFactor: 2.1,
+      hmRsiLen: 9,
+      hmWmaLen: 21,
+      hmEmaLen: 3,
       entryMode: 'first_crossover',
       useHighLow: false,
       useSupertrend: false,
+      useHilegaMilega: false,
       exitOnSupertrendFlip: false,
       autoMode: false,
       allocationMode: 'lot',
@@ -4371,9 +4403,13 @@ export const symbolsState: Record<SymbolEpic, SymbolMarket> = {
       greenCover: 1,
       stAtrLen: 1,
       stFactor: 2.1,
+      hmRsiLen: 9,
+      hmWmaLen: 21,
+      hmEmaLen: 3,
       entryMode: 'while_holds',
       useHighLow: false,
       useSupertrend: false,
+      useHilegaMilega: false,
       exitOnSupertrendFlip: false,
       autoMode: false,
       allocationMode: 'lot',
@@ -4434,9 +4470,13 @@ export const symbolsState: Record<SymbolEpic, SymbolMarket> = {
       greenCover: 1,
       stAtrLen: 1,
       stFactor: 2.1,
+      hmRsiLen: 9,
+      hmWmaLen: 21,
+      hmEmaLen: 3,
       entryMode: 'while_holds',
       useHighLow: false,
       useSupertrend: false,
+      useHilegaMilega: false,
       exitOnSupertrendFlip: false,
       autoMode: false,
       allocationMode: 'lot',
@@ -4497,9 +4537,13 @@ export const symbolsState: Record<SymbolEpic, SymbolMarket> = {
       greenCover: 1,
       stAtrLen: 1,
       stFactor: 2.1,
+      hmRsiLen: 9,
+      hmWmaLen: 21,
+      hmEmaLen: 3,
       entryMode: 'while_holds',
       useHighLow: false,
       useSupertrend: false,
+      useHilegaMilega: false,
       exitOnSupertrendFlip: false,
       autoMode: false,
       allocationMode: 'lot',
@@ -5061,8 +5105,12 @@ export function registerCustomInstrumentInMemory(
       redSell: 2,
       stAtrLen: 1,
       stFactor: 2.1,
+      hmRsiLen: 9,
+      hmWmaLen: 21,
+      hmEmaLen: 3,
       entryMode: 'while_holds',
       useSupertrend: false,
+      useHilegaMilega: false,
       exitOnSupertrendFlip: false,
       autoMode: false, // Always start custom instruments safely in MANUAL mode
       allocationMode: 'lot',
@@ -6006,7 +6054,17 @@ export async function restoreDurableTradingStateBeforeExecution(): Promise<{
             typeof savedCfg.stAtrLen === 'number' && savedCfg.stAtrLen > 0 ? savedCfg.stAtrLen : curCfg.stAtrLen,
           stFactor:
             typeof savedCfg.stFactor === 'number' && savedCfg.stFactor > 0 ? savedCfg.stFactor : curCfg.stFactor,
+          hmRsiLen:
+            typeof savedCfg.hmRsiLen === 'number' && savedCfg.hmRsiLen > 0 ? savedCfg.hmRsiLen : (curCfg.hmRsiLen ?? 9),
+          hmWmaLen:
+            typeof savedCfg.hmWmaLen === 'number' && savedCfg.hmWmaLen > 0 ? savedCfg.hmWmaLen : (curCfg.hmWmaLen ?? 21),
+          hmEmaLen:
+            typeof savedCfg.hmEmaLen === 'number' && savedCfg.hmEmaLen > 0 ? savedCfg.hmEmaLen : (curCfg.hmEmaLen ?? 3),
           useSupertrend: typeof savedCfg.useSupertrend === 'boolean' ? savedCfg.useSupertrend : curCfg.useSupertrend,
+          useHilegaMilega:
+            typeof savedCfg.useHilegaMilega === 'boolean'
+              ? savedCfg.useHilegaMilega
+              : Boolean(curCfg.useHilegaMilega),
           exitOnSupertrendFlip:
             typeof savedCfg.exitOnSupertrendFlip === 'boolean'
               ? savedCfg.exitOnSupertrendFlip
@@ -14186,6 +14244,134 @@ export function evaluateSupertrendGate(sym: SymbolMarket): {
 }
 
 /**
+ * Returns the effective confirmed Renko brick run required for entry.
+ * When Hilega-Milega (`useHilegaMilega`) is ON for AUTO strategy, entry triggers on 1 confirmed brick close
+ * (does NOT wait for a 2nd brick). When OFF (or in MANUAL strategy bucket), uses `greenBuy` / `redSell` (default 2).
+ */
+export function getEffectiveRequiredBricks(
+  cfg: Pick<SymbolStrategyConfig, 'greenBuy' | 'redSell' | 'useHilegaMilega'> | undefined,
+  bucket: 'AUTO' | 'MANUAL' = 'AUTO'
+): { gBuy: number; rSell: number } {
+  const baseGreen = Math.max(1, cfg?.greenBuy || 2);
+  const baseRed = Math.max(1, cfg?.redSell || 2);
+  if (bucket === 'AUTO' && cfg?.useHilegaMilega) {
+    return { gBuy: 1, rSell: 1 };
+  }
+  return { gBuy: baseGreen, rSell: baseRed };
+}
+
+/**
+ * Evaluates Hilega-Milega filter on confirmed Renko bricks for AUTO trading when `sym.config.useHilegaMilega === true`.
+ * Matches Chart `computeHilegaMilega` 1-for-1:
+ *   _rsi = rsi(close, hmRsiLen=9), strengthWma = wma(_rsi, hmWmaLen=21), priceEma = ema(_rsi, hmEmaLen=3)
+ *   HM BUY  (direction =  1): rsi > strengthWma && priceEma > strengthWma
+ *   HM SELL (direction = -1): rsi < strengthWma && priceEma < strengthWma
+ *   HM NEUTRAL (direction = 0): otherwise
+ * Fail-closed: if enabled and any component is null/non-finite, entry and HM-gated exit both return `false`.
+ */
+export function evaluateHilegaMilegaGate(sym: SymbolMarket): {
+  enabled: boolean;
+  rsi: number | null;
+  wma: number | null;
+  ema: number | null;
+  direction: 1 | -1 | 0 | null;
+  buyEntryPassed: boolean;
+  sellEntryPassed: boolean;
+  buyExitPassed: boolean;
+  sellExitPassed: boolean;
+  evalBrickTs: number | null;
+  evalBrickTime: string | null;
+} {
+  const enabled = Boolean(sym.config.useHilegaMilega);
+  const confirmedBricks = Array.isArray(sym.bricksHistory)
+    ? sym.bricksHistory.filter(b => b.confirmed !== false)
+    : [];
+  const lastBrick = confirmedBricks.length >= 2 ? confirmedBricks[confirmedBricks.length - 1] : null;
+  if (!lastBrick) {
+    return {
+      enabled,
+      rsi: null,
+      wma: null,
+      ema: null,
+      direction: null,
+      buyEntryPassed: !enabled,
+      sellEntryPassed: !enabled,
+      buyExitPassed: !enabled,
+      sellExitPassed: !enabled,
+      evalBrickTs: null,
+      evalBrickTime: null,
+    };
+  }
+  const hmMap = computeHilegaMilega(
+    confirmedBricks,
+    sym.config.hmRsiLen || 9,
+    sym.config.hmWmaLen || 21,
+    sym.config.hmEmaLen || 3
+  );
+  const pt = hmMap.get(lastBrick.index);
+  const hasAll =
+    pt != null &&
+    pt.rsi !== null &&
+    pt.strengthWma !== null &&
+    pt.priceEma !== null &&
+    Number.isFinite(pt.rsi) &&
+    Number.isFinite(pt.strengthWma) &&
+    Number.isFinite(pt.priceEma);
+
+  const rsiVal = pt && pt.rsi !== null && Number.isFinite(pt.rsi) ? Number(pt.rsi.toFixed(2)) : null;
+  const wmaVal = pt && pt.strengthWma !== null && Number.isFinite(pt.strengthWma) ? Number(pt.strengthWma.toFixed(2)) : null;
+  const emaVal = pt && pt.priceEma !== null && Number.isFinite(pt.priceEma) ? Number(pt.priceEma.toFixed(2)) : null;
+
+  const isBull = hasAll && pt!.rsi! > pt!.strengthWma! && pt!.priceEma! > pt!.strengthWma!;
+  const isBear = hasAll && pt!.rsi! < pt!.strengthWma! && pt!.priceEma! < pt!.strengthWma!;
+  const hmDir: 1 | -1 | 0 | null = !hasAll ? null : isBull ? 1 : isBear ? -1 : 0;
+
+  if (!enabled) {
+    return {
+      enabled: false,
+      rsi: rsiVal,
+      wma: wmaVal,
+      ema: emaVal,
+      direction: hmDir,
+      buyEntryPassed: true,
+      sellEntryPassed: true,
+      buyExitPassed: true,
+      sellExitPassed: true,
+      evalBrickTs: lastBrick.timestamp || null,
+      evalBrickTime: lastBrick.time || null,
+    };
+  }
+  if (!hasAll) {
+    return {
+      enabled: true,
+      rsi: rsiVal,
+      wma: wmaVal,
+      ema: emaVal,
+      direction: null,
+      buyEntryPassed: false,
+      sellEntryPassed: false,
+      buyExitPassed: false,
+      sellExitPassed: false,
+      evalBrickTs: lastBrick.timestamp || null,
+      evalBrickTime: lastBrick.time || null,
+    };
+  }
+  return {
+    enabled: true,
+    rsi: rsiVal,
+    wma: wmaVal,
+    ema: emaVal,
+    direction: hmDir,
+    buyEntryPassed: isBull,
+    sellEntryPassed: isBear,
+    buyExitPassed: isBear,
+    sellExitPassed: isBull,
+    evalBrickTs: lastBrick.timestamp || null,
+    evalBrickTime: lastBrick.time || null,
+  };
+}
+
+/**
  * STEP 1 OF TWO-LEG STRATEGY: Submit Leg 1 (BUY 1 or SELL 1) as a genuine LIMIT working order
  * after 2 consecutive confirmed bricks close.
  * - AUTO bucket (`bucket === 'AUTO'`): Leg 1 carries 5-brick Take Profit (`leg1TargetTp`) and NO Stop Loss (`sl: null`).
@@ -15577,8 +15763,7 @@ export async function submitAutonomousLeg2Order(
 }
 
 export function computeSignalKeyForSymbol(sym: SymbolMarket): string | null {
-  const gBuy = sym.config.greenBuy;
-  const rSell = sym.config.redSell;
+  const { gBuy, rSell } = getEffectiveRequiredBricks(sym.config, sym.config.autoMode ? 'AUTO' : 'MANUAL');
   const confirmed = Array.isArray(sym.bricksHistory)
     ? sym.bricksHistory.filter(b => b.confirmed !== false)
     : [];
@@ -15644,6 +15829,12 @@ function updateDiagnosticsForSymbol(
 
   const stGate = evaluateSupertrendGate(sym);
   const stEntryPassed = dir === 'BUY' ? stGate.buyEntryPassed : stGate.sellEntryPassed;
+  const hmGate = evaluateHilegaMilegaGate(sym);
+  const hmEntryPassed = dir === 'BUY' ? hmGate.buyEntryPassed : hmGate.sellEntryPassed;
+  const { gBuy: effGBuy, rSell: effRSell } = getEffectiveRequiredBricks(
+    sym.config,
+    sym.config.autoMode ? 'AUTO' : 'MANUAL'
+  );
 
   const sizing = calculateAutonomousPackageSizing(sym, entry1 || sym.cmp, entry2 || sym.cmp);
   const priceCheck =
@@ -15665,11 +15856,11 @@ function updateDiagnosticsForSymbol(
     : [];
   const latestConfirmedBrick = confirmedBricks.length > 0 ? confirmedBricks[confirmedBricks.length - 1] : null;
   let firstQualBrick: RenkoBrick | null = null;
-  if (sym.trend === 1 && sym.greenRun >= sym.config.greenBuy && confirmedBricks.length >= sym.greenRun) {
-    const firstQualIdx = confirmedBricks.length - (sym.greenRun - sym.config.greenBuy + 1);
+  if (sym.trend === 1 && sym.greenRun >= effGBuy && confirmedBricks.length >= sym.greenRun) {
+    const firstQualIdx = confirmedBricks.length - (sym.greenRun - effGBuy + 1);
     firstQualBrick = firstQualIdx >= 0 && firstQualIdx < confirmedBricks.length ? confirmedBricks[firstQualIdx] : latestConfirmedBrick;
-  } else if (sym.trend === -1 && sym.redRun >= sym.config.redSell && confirmedBricks.length >= sym.redRun) {
-    const firstQualIdx = confirmedBricks.length - (sym.redRun - sym.config.redSell + 1);
+  } else if (sym.trend === -1 && sym.redRun >= effRSell && confirmedBricks.length >= sym.redRun) {
+    const firstQualIdx = confirmedBricks.length - (sym.redRun - effRSell + 1);
     firstQualBrick = firstQualIdx >= 0 && firstQualIdx < confirmedBricks.length ? confirmedBricks[firstQualIdx] : latestConfirmedBrick;
   }
 
@@ -15699,9 +15890,9 @@ function updateDiagnosticsForSymbol(
   diag.greenRun = sym.greenRun;
   diag.redRun = sym.redRun;
   diag.qualificationStatus =
-    sym.trend === 1 && sym.greenRun >= sym.config.greenBuy
+    sym.trend === 1 && sym.greenRun >= effGBuy
       ? 'QUALIFIED_LONG'
-      : sym.trend === -1 && sym.redRun >= sym.config.redSell
+      : sym.trend === -1 && sym.redRun >= effRSell
       ? 'QUALIFIED_SHORT'
       : 'WAITING_BRICKS';
   diag.supertrendEnabled = stGate.enabled;
@@ -15710,6 +15901,16 @@ function updateDiagnosticsForSymbol(
   diag.supertrendGatePassed = stEntryPassed;
   diag.supertrendEvalCloseTs = stGate.enabled ? stGate.evalBrickTs : null;
   diag.supertrendEvalCloseTime = stGate.enabled ? stGate.evalBrickTime : null;
+  diag.hilegaMilegaEnabled = hmGate.enabled;
+  diag.hilegaMilegaRsi = hmGate.rsi;
+  diag.hilegaMilegaWma = hmGate.wma;
+  diag.hilegaMilegaEma = hmGate.ema;
+  diag.hilegaMilegaDirection = hmGate.direction;
+  diag.hilegaMilegaEntryAllowed = hmEntryPassed;
+  diag.hilegaMilegaExitAllowed = dir === 'BUY' ? hmGate.buyExitPassed : hmGate.sellExitPassed;
+  diag.hilegaMilegaGatePassed = hmEntryPassed;
+  diag.hilegaMilegaEvalCloseTs = hmGate.enabled ? hmGate.evalBrickTs : null;
+  diag.hilegaMilegaEvalCloseTime = hmGate.enabled ? hmGate.evalBrickTime : null;
   diag.lastOrderSentAt = lastOrderAuditBySymbol[epic]?.sentAt ?? null;
   diag.lastOrderTriggerBrickTime = lastOrderAuditBySymbol[epic]?.triggerBrickTime ?? null;
   diag.waveState = ws.state;
@@ -15761,9 +15962,16 @@ function updateDiagnosticsForSymbol(
   } else if (autoOpenCount > 0 || autoWorkingCount > 0) {
     diag.blockingCondition = 'Conflicting autonomous position/working order exists';
   } else if (!isQualifiedByBricks) {
-    const req = sym.trend === 1 ? sym.config.greenBuy : sym.config.redSell;
+    const req = sym.trend === 1 ? effGBuy : effRSell;
     const run = sym.trend === 1 ? `${sym.greenRun}/${req}G` : `${sym.redRun}/${req}R`;
     diag.blockingCondition = `Waiting for Brick #${req} (${run} closed)`;
+  } else if (hmGate.enabled && !hmEntryPassed) {
+    diag.blockingCondition =
+      hmGate.wma === null
+        ? 'Blocked [HILEGA_MILEGA_UNAVAILABLE]: Hilega-Milega enabled but insufficient bricks for calculation'
+        : dir === 'BUY'
+        ? `Blocked [HILEGA_MILEGA_FILTER]: RSI(${hmGate.rsi}) & EMA(${hmGate.ema}) must both be above WMA(${hmGate.wma}) for BUY`
+        : `Blocked [HILEGA_MILEGA_FILTER]: RSI(${hmGate.rsi}) & EMA(${hmGate.ema}) must both be below WMA(${hmGate.wma}) for SELL`;
   } else if (stGate.enabled && !stEntryPassed) {
     diag.blockingCondition =
       stGate.value === null
@@ -16124,9 +16332,8 @@ export async function initiateUnifiedStrategyExecution(params: {
   const ws = bState.waveStates[epic];
   const bs = sym.brickSize;
   const lc = sym.lastClose;
-  const gBuy = sym.config.greenBuy;
+  const { gBuy, rSell } = getEffectiveRequiredBricks(sym.config, bucket);
   const rExit = sym.config.redExit ?? 1;
-  const rSell = sym.config.redSell;
   const gCover = sym.config.greenCover ?? 1;
 
   if (emergencyStop) {
@@ -16225,6 +16432,25 @@ export async function initiateUnifiedStrategyExecution(params: {
           : direction === 'BUY'
           ? `Supertrend BUY entry filter not satisfied for ${epic}: qualifying green candle close ($${lc}) must be above Supertrend ($${stGate.value}).`
           : `Supertrend SELL entry filter not satisfied for ${epic}: qualifying red candle close ($${lc}) must be below Supertrend ($${stGate.value}).`;
+      return {
+        ok: false,
+        category: 'BROKER_REJECTED',
+        reason,
+      };
+    }
+  }
+
+  // Hilega-Milega entry qualification applies ONLY to AUTO strategy when `useHilegaMilega === true`
+  if (bucket === 'AUTO' && sym.config.useHilegaMilega) {
+    const hmGate = evaluateHilegaMilegaGate(sym);
+    const hmPassed = direction === 'BUY' ? hmGate.buyEntryPassed : hmGate.sellEntryPassed;
+    if (!hmPassed) {
+      const reason =
+        hmGate.wma === null
+          ? `Hilega-Milega filter enabled on ${epic}, but indicator values are unavailable (fail-closed).`
+          : direction === 'BUY'
+          ? `Hilega-Milega BUY entry filter not satisfied for ${epic}: RSI(${hmGate.rsi}) & EMA(${hmGate.ema}) must both be above WMA(${hmGate.wma}).`
+          : `Hilega-Milega SELL entry filter not satisfied for ${epic}: RSI(${hmGate.rsi}) & EMA(${hmGate.ema}) must both be below WMA(${hmGate.wma}).`;
       return {
         ok: false,
         category: 'BROKER_REJECTED',
@@ -16353,9 +16579,8 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
   const bs = sym.brickSize;
   const lc = sym.lastClose;
   const finalTrend = sym.trend;
-  const gBuy = sym.config.greenBuy;
+  const { gBuy, rSell } = getEffectiveRequiredBricks(sym.config, bucket);
   const rExit = sym.config.redExit ?? 1;
-  const rSell = sym.config.redSell;
   const gCover = sym.config.greenCover ?? 1;
   const currentModeVer = modeVersions[epic];
   const isUserInitiatedWave = bucket === 'MANUAL' || ws.initiationMode === 'MANUAL' || ws.initiationMode === 'CHART';
@@ -17493,18 +17718,23 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
 
   if (shouldEvaluateReversalExit) {
     const stGate = evaluateSupertrendGate(sym);
+    const hmGate = evaluateHilegaMilegaGate(sym);
     // Reversal price dynamically tracks (rExit + 1) = 2 bricks from the confirmed brick close
     if (ws.direction === 'BUY') {
       ws.reversalExitPrice = rnd(lc - (rExit + 1) * bs, sym.tick);
       const confirmedRedReversal = finalTrend === -1 && sym.redRun >= rExit;
-      // In AUTO mode with Supertrend enabled, exit requires 1 completed red brick AND close < Supertrend (Section 3)
-      // In MANUAL mode (or AUTO without Supertrend), exit requires 1 completed red brick (Section 2 & 4)
+      // In AUTO mode, each active indicator gate (Supertrend / Hilega-Milega) must agree on reversal exit.
+      // When BOTH ST and HM are ON, BOTH must confirm SELL on the reversal brick close.
       const stExitOk = bucket === 'AUTO' && sym.config.useSupertrend ? stGate.buyExitPassed : true;
-      if (confirmedRedReversal && stExitOk) {
+      const hmExitOk = bucket === 'AUTO' && sym.config.useHilegaMilega ? hmGate.buyExitPassed : true;
+      if (confirmedRedReversal && stExitOk && hmExitOk) {
+        const exitTags: string[] = [];
+        if (bucket === 'AUTO' && sym.config.useSupertrend) exitTags.push(`ST $${stGate.value}`);
+        if (bucket === 'AUTO' && sym.config.useHilegaMilega) exitTags.push(`HM SELL (RSI ${hmGate.rsi}/EMA ${hmGate.ema} < WMA ${hmGate.wma})`);
         await closeAutonomousWaveForSymbol(
           epic,
-          bucket === 'AUTO' && sym.config.useSupertrend
-            ? `Confirmed RED Reversal Renko Candle Closed Below Supertrend (${sym.redRun}R @ $${lc} < ST $${stGate.value})`
+          exitTags.length > 0
+            ? `Confirmed RED Reversal Renko Candle Closed (${sym.redRun}R @ $${lc} · ${exitTags.join(' + ')})`
             : `Confirmed RED Reversal Renko Candle Closed (${sym.redRun}R @ $${lc})`,
           bucket
         );
@@ -17513,11 +17743,15 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
       ws.reversalExitPrice = rnd(lc + (gCover + 1) * bs, sym.tick);
       const confirmedGreenReversal = finalTrend === 1 && sym.greenRun >= gCover;
       const stExitOk = bucket === 'AUTO' && sym.config.useSupertrend ? stGate.sellExitPassed : true;
-      if (confirmedGreenReversal && stExitOk) {
+      const hmExitOk = bucket === 'AUTO' && sym.config.useHilegaMilega ? hmGate.sellExitPassed : true;
+      if (confirmedGreenReversal && stExitOk && hmExitOk) {
+        const exitTags: string[] = [];
+        if (bucket === 'AUTO' && sym.config.useSupertrend) exitTags.push(`ST $${stGate.value}`);
+        if (bucket === 'AUTO' && sym.config.useHilegaMilega) exitTags.push(`HM BUY (RSI ${hmGate.rsi}/EMA ${hmGate.ema} > WMA ${hmGate.wma})`);
         await closeAutonomousWaveForSymbol(
           epic,
-          bucket === 'AUTO' && sym.config.useSupertrend
-            ? `Confirmed GREEN Reversal Renko Candle Closed Above Supertrend (${sym.greenRun}G @ $${lc} > ST $${stGate.value})`
+          exitTags.length > 0
+            ? `Confirmed GREEN Reversal Renko Candle Closed (${sym.greenRun}G @ $${lc} · ${exitTags.join(' + ')})`
             : `Confirmed GREEN Reversal Renko Candle Closed (${sym.greenRun}G @ $${lc})`,
           bucket
         );
@@ -17649,6 +17883,7 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
 
   let isQualifiedByBricks = false;
   const stGateForEntry = evaluateSupertrendGate(sym);
+  const hmGateForEntry = evaluateHilegaMilegaGate(sym);
   let attemptedThisCycle = false;
   let execResultThisCycle: Awaited<ReturnType<typeof initiateUnifiedStrategyExecution>> | null = null;
   let execDirectionThisCycle: 'BUY' | 'SELL' = finalTrend === 1 ? 'BUY' : 'SELL';
@@ -17757,11 +17992,14 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
       sym.shortTp = 0;
       sym.shortRevExit = 0;
       isQualifiedByBricks = sym.greenRun >= gBuy;
-      sym.isQualified = isQualifiedByBricks && (!sym.config.autoMode || stGateForEntry.buyEntryPassed);
+      sym.isQualified =
+        isQualifiedByBricks &&
+        (!sym.config.autoMode || (stGateForEntry.buyEntryPassed && hmGateForEntry.buyEntryPassed));
 
       const shouldAttemptLong =
         isQualifiedByBricks &&
         stGateForEntry.buyEntryPassed &&
+        hmGateForEntry.buyEntryPassed &&
         sym.config.autoMode &&
         !globalPaused &&
         !emergencyStop &&
@@ -17788,11 +18026,14 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
       sym.longTp = 0;
       sym.longRevExit = 0;
       isQualifiedByBricks = sym.redRun >= rSell;
-      sym.isQualified = isQualifiedByBricks && (!sym.config.autoMode || stGateForEntry.sellEntryPassed);
+      sym.isQualified =
+        isQualifiedByBricks &&
+        (!sym.config.autoMode || (stGateForEntry.sellEntryPassed && hmGateForEntry.sellEntryPassed));
 
       const shouldAttemptShort =
         isQualifiedByBricks &&
         stGateForEntry.sellEntryPassed &&
+        hmGateForEntry.sellEntryPassed &&
         sym.config.autoMode &&
         !globalPaused &&
         !emergencyStop &&
@@ -17860,6 +18101,7 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
   } else {
     const lastAttempt = bState.lastRejectedSignalAttempt[epic];
     const stEntryPassedNow = finalTrend === 1 ? stGateForEntry.buyEntryPassed : stGateForEntry.sellEntryPassed;
+    const hmEntryPassedNow = finalTrend === 1 ? hmGateForEntry.buyEntryPassed : hmGateForEntry.sellEntryPassed;
     if (!sym.config.autoMode) {
       decisionOutcome = 'SKIPPED';
       decisionReason = 'MANUAL_MODE';
@@ -17884,6 +18126,9 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
         finalTrend === 1
           ? `BRICK_RUN_INSUFFICIENT(${sym.greenRun}/${gBuy}G)`
           : `BRICK_RUN_INSUFFICIENT(${sym.redRun}/${rSell}R)`;
+    } else if (!hmEntryPassedNow) {
+      decisionOutcome = 'SKIPPED';
+      decisionReason = `HILEGA_MILEGA_FILTER_BLOCKED(rsi=${hmGateForEntry.rsi},ema=${hmGateForEntry.ema},wma=${hmGateForEntry.wma})`;
     } else if (!stEntryPassedNow) {
       decisionOutcome = 'SKIPPED';
       decisionReason = `SUPERTREND_FILTER_BLOCKED(close=${lc},st=${stGateForEntry.value})`;
@@ -17962,14 +18207,17 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
   }
 
   if (postWaveIdle) {
+    const activeFilterSuffix = `${sym.config.useSupertrend ? ' + Supertrend' : ''}${sym.config.useHilegaMilega ? ' + Hilega-Milega' : ''}`;
     if (sym.isQualified) {
       sym.statusBanner = sym.diagnostics?.blockingCondition || (
         sym.config.autoMode
-          ? `AUTO MODE — Setup Qualified (${finalTrend === 1 ? `${sym.greenRun}/${gBuy}G` : `${sym.redRun}/${rSell}R`}${sym.config.useSupertrend ? ' + Supertrend' : ''}).`
+          ? `AUTO MODE — Setup Qualified (${finalTrend === 1 ? `${sym.greenRun}/${gBuy}G` : `${sym.redRun}/${rSell}R`}${activeFilterSuffix}).`
           : `MANUAL MODE — AUTOMATIC EXECUTION DISABLED · Qualified (${finalTrend === 1 ? `${sym.greenRun}/${gBuy}G` : `${sym.redRun}/${rSell}R`}).`
       );
-    } else if (isQualifiedByBricks && sym.config.autoMode && sym.config.useSupertrend) {
-      sym.statusBanner = sym.diagnostics?.blockingCondition || 'AUTO MODE — Waiting for Supertrend confirmation.';
+    } else if (isQualifiedByBricks && sym.config.autoMode && (sym.config.useSupertrend || sym.config.useHilegaMilega)) {
+      sym.statusBanner =
+        sym.diagnostics?.blockingCondition ||
+        `AUTO MODE — Waiting for ${[sym.config.useHilegaMilega ? 'Hilega-Milega' : '', sym.config.useSupertrend ? 'Supertrend' : ''].filter(Boolean).join(' + ')} confirmation.`;
     } else {
       sym.statusBanner = finalTrend === 1
         ? `Waiting for Confirmed Green Brick #${gBuy} (${sym.greenRun}/${gBuy}G Closed).`
@@ -17995,7 +18243,7 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
       sym.sell2Limit = 0;
       sym.shortTp = 0;
       sym.shortRevExit = 0;
-      sym.statusBanner = `🔒 AUTO Wave [${ws.state}] · BUY 1 (${ws.leg1Status}): $${sym.buy1Stop} (5-Brick TP: $${sym.longTp}, No SL) · BUY 2 (${ws.leg2Status}): $${sym.buy2Limit} (No TP, No SL) · Exit on Confirmed Red Reversal${sym.config.useSupertrend ? ' < Supertrend' : ''}.`;
+      sym.statusBanner = `🔒 AUTO Wave [${ws.state}] · BUY 1 (${ws.leg1Status}): $${sym.buy1Stop} (5-Brick TP: $${sym.longTp}, No SL) · BUY 2 (${ws.leg2Status}): $${sym.buy2Limit} (No TP, No SL) · Exit on Confirmed Red Reversal${sym.config.useSupertrend ? ' < Supertrend' : ''}${sym.config.useHilegaMilega ? ' + HM SELL' : ''}.`;
     } else {
       sym.sell1Stop = ws.leg1ActualEntryPrice || ws.leg1SetupPrice;
       sym.sell2Limit = ws.leg2ActualEntryPrice || ws.leg2MidpointPrice;
@@ -18005,7 +18253,7 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
       sym.buy2Limit = 0;
       sym.longTp = 0;
       sym.longRevExit = 0;
-      sym.statusBanner = `🔒 AUTO Wave [${ws.state}] · SELL 1 (${ws.leg1Status}): $${sym.sell1Stop} (5-Brick TP: $${sym.shortTp}, No SL) · SELL 2 (${ws.leg2Status}): $${sym.sell2Limit} (No TP, No SL) · Exit on Confirmed Green Reversal${sym.config.useSupertrend ? ' > Supertrend' : ''}.`;
+      sym.statusBanner = `🔒 AUTO Wave [${ws.state}] · SELL 1 (${ws.leg1Status}): $${sym.sell1Stop} (5-Brick TP: $${sym.shortTp}, No SL) · SELL 2 (${ws.leg2Status}): $${sym.sell2Limit} (No TP, No SL) · Exit on Confirmed Green Reversal${sym.config.useSupertrend ? ' > Supertrend' : ''}${sym.config.useHilegaMilega ? ' + HM BUY' : ''}.`;
     }
   }
 
@@ -18138,14 +18386,14 @@ export function populateReadOnlyChartSignalLevelsForSymbol(sym: SymbolMarket): v
   const bs = sym.brickSize;
   const lc = sym.lastClose;
   const finalTrend = sym.trend;
-  const gBuy = sym.config.greenBuy;
+  const { gBuy, rSell } = getEffectiveRequiredBricks(sym.config, sym.config.autoMode ? 'AUTO' : 'MANUAL');
   const rExit = sym.config.redExit ?? 1;
-  const rSell = sym.config.redSell;
   const gCover = sym.config.greenCover ?? 1;
 
   const waveIdle =
     ws.state === 'WAITING_FOR_SIGNAL' || ws.state === 'WAITING_FOR_NEXT_SIGNAL';
   const stGate = evaluateSupertrendGate(sym);
+  const hmGate = evaluateHilegaMilegaGate(sym);
 
   let isQualifiedByBricks = false;
   if (waveIdle) {
@@ -18165,7 +18413,9 @@ export function populateReadOnlyChartSignalLevelsForSymbol(sym: SymbolMarket): v
       sym.shortTp = 0;
       sym.shortRevExit = 0;
       isQualifiedByBricks = sym.greenRun >= gBuy;
-      sym.isQualified = isQualifiedByBricks && (!sym.config.autoMode || stGate.buyEntryPassed);
+      sym.isQualified =
+        isQualifiedByBricks &&
+        (!sym.config.autoMode || (stGate.buyEntryPassed && hmGate.buyEntryPassed));
     } else {
       const remRed = Math.max(0, rSell - sym.redRun);
       sym.sell1Stop = rnd(lc - remRed * bs, sym.tick);
@@ -18177,7 +18427,9 @@ export function populateReadOnlyChartSignalLevelsForSymbol(sym: SymbolMarket): v
       sym.longTp = 0;
       sym.longRevExit = 0;
       isQualifiedByBricks = sym.redRun >= rSell;
-      sym.isQualified = isQualifiedByBricks && (!sym.config.autoMode || stGate.sellEntryPassed);
+      sym.isQualified =
+        isQualifiedByBricks &&
+        (!sym.config.autoMode || (stGate.sellEntryPassed && hmGate.sellEntryPassed));
     }
   }
 
@@ -18245,14 +18497,17 @@ export function populateReadOnlyChartSignalLevelsForSymbol(sym: SymbolMarket): v
   }
 
   if (waveIdle) {
+    const activeFilterSuffix = `${sym.config.useSupertrend ? ' + Supertrend' : ''}${sym.config.useHilegaMilega ? ' + Hilega-Milega' : ''}`;
     if (sym.isQualified) {
       sym.statusBanner = sym.diagnostics?.blockingCondition || (
         sym.config.autoMode
-          ? `AUTO MODE — Setup Qualified (${finalTrend === 1 ? `${sym.greenRun}/${gBuy}G` : `${sym.redRun}/${rSell}R`}${sym.config.useSupertrend ? ' + Supertrend' : ''}).`
+          ? `AUTO MODE — Setup Qualified (${finalTrend === 1 ? `${sym.greenRun}/${gBuy}G` : `${sym.redRun}/${rSell}R`}${activeFilterSuffix}).`
           : `MANUAL MODE — AUTOMATIC EXECUTION DISABLED · Qualified (${finalTrend === 1 ? `${sym.greenRun}/${gBuy}G` : `${sym.redRun}/${rSell}R`}).`
       );
-    } else if (isQualifiedByBricks && sym.config.autoMode && sym.config.useSupertrend) {
-      sym.statusBanner = sym.diagnostics?.blockingCondition || 'AUTO MODE — Waiting for Supertrend confirmation.';
+    } else if (isQualifiedByBricks && sym.config.autoMode && (sym.config.useSupertrend || sym.config.useHilegaMilega)) {
+      sym.statusBanner =
+        sym.diagnostics?.blockingCondition ||
+        `AUTO MODE — Waiting for ${[sym.config.useHilegaMilega ? 'Hilega-Milega' : '', sym.config.useSupertrend ? 'Supertrend' : ''].filter(Boolean).join(' + ')} confirmation.`;
     } else {
       sym.statusBanner = finalTrend === 1
         ? `Waiting for Confirmed Green Brick #${gBuy} (${sym.greenRun}/${gBuy}G Closed).`
@@ -23973,6 +24228,7 @@ app.post('/api/bot/symbol-config', async (req: Request, res: Response) => {
 
   const prevAuto = sym.config.autoMode;
   const prevEntryMode = sym.config.entryMode;
+  const prevHm = Boolean(sym.config.useHilegaMilega);
   const atrChanged =
     (config.atrLen !== undefined && config.atrLen !== sym.config.atrLen) ||
     (config.atrDiv !== undefined && config.atrDiv !== sym.config.atrDiv);
@@ -24031,6 +24287,22 @@ app.post('/api/bot/symbol-config', async (req: Request, res: Response) => {
         : sym.config.allocationMode || 'lot',
     redExit: config.redExit ?? sym.config.redExit ?? 1,
     greenCover: config.greenCover ?? sym.config.greenCover ?? 1,
+    hmRsiLen:
+      typeof config.hmRsiLen === 'number' && config.hmRsiLen > 0
+        ? Math.max(2, Math.min(50, Math.round(config.hmRsiLen)))
+        : (sym.config.hmRsiLen ?? 9),
+    hmWmaLen:
+      typeof config.hmWmaLen === 'number' && config.hmWmaLen > 0
+        ? Math.max(2, Math.min(100, Math.round(config.hmWmaLen)))
+        : (sym.config.hmWmaLen ?? 21),
+    hmEmaLen:
+      typeof config.hmEmaLen === 'number' && config.hmEmaLen > 0
+        ? Math.max(1, Math.min(50, Math.round(config.hmEmaLen)))
+        : (sym.config.hmEmaLen ?? 3),
+    useHilegaMilega:
+      typeof config.useHilegaMilega === 'boolean'
+        ? config.useHilegaMilega
+        : Boolean(sym.config.useHilegaMilega),
     useHighLow: false,
   };
   if (atrChanged) {
@@ -24038,6 +24310,7 @@ app.post('/api/bot/symbol-config', async (req: Request, res: Response) => {
   }
 
   const toggledToAuto = effectiveAutoMode && !prevAuto;
+  const toggledHmOn = Boolean(sym.config.useHilegaMilega) && !prevHm;
   const switchedToWhileHolds =
     sym.config.autoMode && sym.config.entryMode === 'while_holds' && prevEntryMode === 'first_crossover';
 
@@ -24069,12 +24342,11 @@ app.post('/api/bot/symbol-config', async (req: Request, res: Response) => {
         resetWaveToIdleAfterRejection(epic, sym, 'AUTO');
       }
       const curSigKey = computeSignalKeyForSymbol(sym);
-      const gBuyCfg = sym.config.greenBuy || 2;
-      const rSellCfg = sym.config.redSell || 2;
+      const { gBuy: gBuyCfg, rSell: rSellCfg } = getEffectiveRequiredBricks(sym.config, 'AUTO');
       const hasActiveQualifiedRun =
         (sym.trend === 1 && sym.greenRun >= gBuyCfg) ||
         (sym.trend === -1 && sym.redRun >= rSellCfg);
-      // Anchor current already-qualified run regardless of Supertrend or entryMode so switching MANUAL->AUTO waits for next fresh signal
+      // Anchor current already-qualified run regardless of Supertrend/HM or entryMode so switching MANUAL->AUTO waits for next fresh signal
       modeSwitchAnchorSignalKey[epic] = hasActiveQualifiedRun && curSigKey ? curSigKey : null;
       if (sym.config.entryMode === 'first_crossover' && sym.isQualified && curSigKey) {
         firstCrossoverWaitSignalKey[epic] = curSigKey;
@@ -24145,9 +24417,43 @@ app.post('/api/bot/symbol-config', async (req: Request, res: Response) => {
     lastRejectedSignalAttempt[epic] = null;
   }
 
+  // If Hilega-Milega was just turned ON mid-run while already in AUTO mode, anchor the current run
+  // so it never fires unexpectedly on an old brick — it waits cleanly for the next fresh signal.
+  if (toggledHmOn && sym.config.autoMode && !toggledToAuto) {
+    const curSigKey = computeSignalKeyForSymbol(sym);
+    if (curSigKey) {
+      modeSwitchAnchorSignalKey[epic] = curSigKey;
+      lastRejectedSignalAttempt[epic] = null;
+      addLog(
+        'INFO',
+        'Mode-Control',
+        epic,
+        `[HM_TOGGLE_ANCHOR] Hilega-Milega (AUTO) enabled mid-run on ${epic}; anchored current run ${curSigKey} — waiting for next fresh signal.`
+      );
+    }
+  }
+
   const autoJustActivated = toggledToAuto || switchedToWhileHolds;
   if (candleCache[epic]?.length > 0) {
-    await recomputeRenkoForSymbol(sym, candleCache[epic], sym.cmp, autoJustActivated);
+    if (atrChanged && sym.config.autoMode && !toggledToAuto) {
+      // Recompute bricks read-only first, then anchor the recalculated run so changing ATR settings mid-run
+      // on an AUTO symbol never fires an unexpected order on historical recalculated bricks.
+      await recomputeRenkoForSymbol(sym, candleCache[epic], sym.cmp, false, { chartOnlyReadOnly: true });
+      const postAtrSigKey = computeSignalKeyForSymbol(sym);
+      if (postAtrSigKey) {
+        modeSwitchAnchorSignalKey[epic] = postAtrSigKey;
+        lastRejectedSignalAttempt[epic] = null;
+        addLog(
+          'INFO',
+          'Mode-Control',
+          epic,
+          `[RENKO_SETTINGS_ANCHOR] Renko ATR settings updated (${sym.config.atrLen}/${sym.config.atrDiv}) on AUTO symbol ${epic}; anchored current run ${postAtrSigKey} — waiting for next fresh signal.`
+        );
+      }
+      await reconcileWaveStateAndEvaluateConfirmedBricks(sym, false, false);
+    } else {
+      await recomputeRenkoForSymbol(sym, candleCache[epic], sym.cmp, autoJustActivated);
+    }
   } else {
     await reconcileWaveStateAndEvaluateConfirmedBricks(sym, false, autoJustActivated);
   }
@@ -33694,6 +34000,15 @@ export async function startServer() {
         const cfg = operatorPrefs.symbolConfigs[ep];
         if (cfg && typeof cfg === 'object' && symbolsState[ep]) {
           if (typeof cfg.autoMode === 'boolean') symbolsState[ep].config.autoMode = cfg.autoMode;
+          if (typeof cfg.atrLen === 'number' && cfg.atrLen > 0) symbolsState[ep].config.atrLen = cfg.atrLen;
+          if (typeof cfg.atrDiv === 'number' && cfg.atrDiv > 0) symbolsState[ep].config.atrDiv = cfg.atrDiv;
+          if (typeof cfg.greenBuy === 'number' && cfg.greenBuy > 0) symbolsState[ep].config.greenBuy = cfg.greenBuy;
+          if (typeof cfg.redSell === 'number' && cfg.redSell > 0) symbolsState[ep].config.redSell = cfg.redSell;
+          if (typeof cfg.redExit === 'number' && cfg.redExit > 0) symbolsState[ep].config.redExit = cfg.redExit;
+          if (typeof cfg.greenCover === 'number' && cfg.greenCover > 0) symbolsState[ep].config.greenCover = cfg.greenCover;
+          if (cfg.entryMode === 'while_holds' || cfg.entryMode === 'first_crossover') {
+            symbolsState[ep].config.entryMode = cfg.entryMode;
+          }
           if (typeof cfg.lot1Size === 'number' && cfg.lot1Size > 0) symbolsState[ep].config.lot1Size = cfg.lot1Size;
           if (typeof cfg.lot2Size === 'number' && cfg.lot2Size > 0) symbolsState[ep].config.lot2Size = cfg.lot2Size;
           if (cfg.allocationMode === 'margin' || cfg.allocationMode === 'lot') {
@@ -33702,6 +34017,10 @@ export async function startServer() {
           if (typeof cfg.useSupertrend === 'boolean') symbolsState[ep].config.useSupertrend = cfg.useSupertrend;
           if (typeof cfg.stAtrLen === 'number' && cfg.stAtrLen > 0) symbolsState[ep].config.stAtrLen = cfg.stAtrLen;
           if (typeof cfg.stFactor === 'number' && cfg.stFactor > 0) symbolsState[ep].config.stFactor = cfg.stFactor;
+          if (typeof cfg.useHilegaMilega === 'boolean') symbolsState[ep].config.useHilegaMilega = cfg.useHilegaMilega;
+          if (typeof cfg.hmRsiLen === 'number' && cfg.hmRsiLen > 0) symbolsState[ep].config.hmRsiLen = cfg.hmRsiLen;
+          if (typeof cfg.hmWmaLen === 'number' && cfg.hmWmaLen > 0) symbolsState[ep].config.hmWmaLen = cfg.hmWmaLen;
+          if (typeof cfg.hmEmaLen === 'number' && cfg.hmEmaLen > 0) symbolsState[ep].config.hmEmaLen = cfg.hmEmaLen;
           if (cfg.autoSwitchedAt === null || typeof cfg.autoSwitchedAt === 'string') {
             symbolsState[ep].config.autoSwitchedAt = cfg.autoSwitchedAt;
           }
