@@ -748,7 +748,7 @@ export async function getExnessTradingSnapshot(
     };
   });
 
-  const orders: ExnessPendingOrderItem[] = rawOrders.map((o: any) => {
+  const parsedRawOrders: ExnessPendingOrderItem[] = rawOrders.map((o: any) => {
     const price = num(o.price ?? o.order_price ?? o.open_price, 0);
     const rawSl = o.stop_loss_price ?? o.stop_loss ?? o.sl ?? null;
     const rawTp = o.take_profit_price ?? o.take_profit ?? o.tp ?? null;
@@ -763,10 +763,117 @@ export async function getExnessTradingSnapshot(
       price,
       stopLoss,
       takeProfit,
-      positionId: o.position_id != null ? String(o.position_id) : null,
+      positionId: o.position_id != null && String(o.position_id).trim() ? String(o.position_id).trim() : null,
       createdAt: parseExnessTimestampIso(o),
     };
   });
+
+  // Exness /snapshot returns position-attached SL/TP protection brackets inside raw.orders
+  // (type='sltp' / linked position_id / price=0 with stopLoss or takeProfit).
+  // Separate them from genuine pending entry orders and merge SL/TP onto their parent open position.
+  const orders: ExnessPendingOrderItem[] = [];
+  const attachedSlTpOrders: ExnessPendingOrderItem[] = [];
+  for (const o of parsedRawOrders) {
+    const t = (o.type || '').toLowerCase().trim();
+    const isSlTpType =
+      t === 'sltp' ||
+      t === 'sl_tp' ||
+      t === 'sl' ||
+      t === 'tp' ||
+      t === 'stop_loss' ||
+      t === 'take_profit' ||
+      t.includes('sltp') ||
+      t.includes('stop_loss') ||
+      t.includes('take_profit');
+    const hasPositionLink = Boolean(o.positionId);
+    const hasZeroEntryWithBracket =
+      (!Number.isFinite(o.price) || o.price <= 0) &&
+      ((o.stopLoss != null && o.stopLoss > 0) || (o.takeProfit != null && o.takeProfit > 0));
+    if (isSlTpType || hasPositionLink || hasZeroEntryWithBracket) {
+      attachedSlTpOrders.push(o);
+    } else {
+      orders.push(o);
+    }
+  }
+
+  for (const bracket of attachedSlTpOrders) {
+    const bracketInst = bracket.instrument.toUpperCase();
+    const needsSl = bracket.stopLoss != null && bracket.stopLoss > 0;
+    const needsTp = bracket.takeProfit != null && bracket.takeProfit > 0;
+    const posCanAcceptBracket = (p: ExnessPositionItem): boolean =>
+      (needsSl && (!p.stopLoss || p.stopLoss <= 0)) ||
+      (needsTp && (!p.takeProfit || p.takeProfit <= 0));
+    const bracketMatchesPosGeometry = (p: ExnessPositionItem): boolean => {
+      if (p.openPrice <= 0) return true;
+      if (p.side === 'buy') {
+        const slOk = !needsSl || bracket.stopLoss! < p.openPrice;
+        const tpOk = !needsTp || bracket.takeProfit! > p.openPrice;
+        return slOk && tpOk;
+      }
+      const slOk = !needsSl || bracket.stopLoss! > p.openPrice;
+      const tpOk = !needsTp || bracket.takeProfit! < p.openPrice;
+      return slOk && tpOk;
+    };
+
+    // 1. Exact position_id match (authoritative when Exness includes position_id)
+    let targetPos = bracket.positionId
+      ? positions.find(p => p.positionId === bracket.positionId)
+      : undefined;
+
+    // 2. Fallback: exact openTime millisecond + instrument + side + volume match
+    if (!targetPos) {
+      targetPos = positions.find(
+        p =>
+          posCanAcceptBracket(p) &&
+          p.instrument.toUpperCase() === bracketInst &&
+          p.side === bracket.side &&
+          Math.abs(p.volume - bracket.volume) <= 1e-6 &&
+          p.openTime === bracket.createdAt
+      );
+    }
+
+    // 2b. Fallback: exact openTime millisecond + instrument + volume + SL/TP geometry (handles opposite closing-side label)
+    if (!targetPos) {
+      targetPos = positions.find(
+        p =>
+          posCanAcceptBracket(p) &&
+          p.instrument.toUpperCase() === bracketInst &&
+          Math.abs(p.volume - bracket.volume) <= 1e-6 &&
+          p.openTime === bracket.createdAt &&
+          bracketMatchesPosGeometry(p)
+      );
+    }
+
+    // 3. Fallback: closest openTime (within 15s) on same instrument + side + volume missing that SL/TP
+    if (!targetPos) {
+      const bracketTs = Date.parse(bracket.createdAt);
+      let bestPos: ExnessPositionItem | undefined;
+      let bestDiff = 15_000;
+      for (const p of positions) {
+        if (!posCanAcceptBracket(p)) continue;
+        if (p.instrument.toUpperCase() !== bracketInst) continue;
+        if (p.side !== bracket.side) continue;
+        if (Math.abs(p.volume - bracket.volume) > 1e-6) continue;
+        const posTs = Date.parse(p.openTime);
+        const diff =
+          Number.isFinite(bracketTs) && Number.isFinite(posTs) ? Math.abs(bracketTs - posTs) : Infinity;
+        if (diff <= bestDiff) {
+          bestDiff = diff;
+          bestPos = p;
+        }
+      }
+      targetPos = bestPos;
+    }
+
+    if (targetPos) {
+      if (needsSl && (!targetPos.stopLoss || targetPos.stopLoss <= 0)) {
+        targetPos.stopLoss = bracket.stopLoss;
+      }
+      if (needsTp && (!targetPos.takeProfit || targetPos.takeProfit <= 0)) {
+        targetPos.takeProfit = bracket.takeProfit;
+      }
+    }
+  }
 
   const balance = num(acct.balance, 0);
   const unrealizedFromPos = positions.reduce((s, p) => s + p.profit + p.swap + p.commission, 0);
