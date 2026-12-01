@@ -9798,25 +9798,38 @@ function computeCurrentAutonomousOpenRiskUsd(): number {
  * NOTE: Already-filled broker positions (including external US30) are ALREADY deducted from `acctAvailable`
  * by Capital.com `/accounts`, so we NEVER subtract filled positions' margin again (no double-counting).
  */
-export function computePendingAndReservedMarginUsd(excludeLeg2ReservationForEpic?: SymbolEpic): number {
+export function computePendingAndReservedMarginUsd(
+  excludeLeg2ReservationForEpic?: SymbolEpic,
+  brokerType?: SupportedBrokerType
+): number {
   let pendingAndReserved = 0;
   for (const p of positions) {
     if (p.orderStatus === 'WORKING') {
+      if (brokerType) {
+        const pBroker: SupportedBrokerType =
+          p.brokerType === 'EXNESS' || p.brokerType === 'DHAN' || p.brokerType === 'CAPITAL_COM'
+            ? p.brokerType
+            : getSymbolOwnerBroker(p.epic);
+        if (pBroker !== brokerType) continue;
+      }
       const specs = instrumentBrokerSpecs[p.epic];
       if (specs && specs.marginFactorPct > 0) {
         pendingAndReserved += computeRequiredMarginUsd(p.size, p.entryPrice, specs);
       }
     }
   }
-  for (const ext of manualExternalPositions) {
-    if (ext.orderStatus === 'WORKING') {
-      pendingAndReserved += ext.estimatedMarginUsd;
+  if (!brokerType || brokerType === 'CAPITAL_COM') {
+    for (const ext of manualExternalPositions) {
+      if (ext.orderStatus === 'WORKING') {
+        pendingAndReserved += ext.estimatedMarginUsd;
+      }
     }
   }
   for (const bucket of ['AUTO', 'MANUAL'] as const) {
     const stateMap = bucket === 'MANUAL' ? manualWaveStates : waveStates;
     for (const ep of Object.keys(stateMap) as SymbolEpic[]) {
       if (excludeLeg2ReservationForEpic && ep === excludeLeg2ReservationForEpic) continue;
+      if (brokerType && getSymbolOwnerBroker(ep) !== brokerType) continue;
       const ws = stateMap[ep];
       const hasLeg1Active =
         ws.waveId !== null &&
@@ -9836,8 +9849,12 @@ export function computePendingAndReservedMarginUsd(excludeLeg2ReservationForEpic
   return Number(pendingAndReserved.toFixed(2));
 }
 
-export function computeEffectiveAvailableMargin(acctAvailable: number, excludeLeg2ReservationForEpic?: SymbolEpic): number {
-  const reserved = computePendingAndReservedMarginUsd(excludeLeg2ReservationForEpic);
+export function computeEffectiveAvailableMargin(
+  acctAvailable: number,
+  excludeLeg2ReservationForEpic?: SymbolEpic,
+  brokerType?: SupportedBrokerType
+): number {
+  const reserved = computePendingAndReservedMarginUsd(excludeLeg2ReservationForEpic, brokerType);
   return Math.max(0, Number((acctAvailable - reserved).toFixed(2)));
 }
 
@@ -9931,11 +9948,12 @@ export function calculateAutonomousPackageSizing(
   explicitRiskBudgetUsd?: number | null
 ): PackageSizingResult {
   const specs = getAuthoritativeBrokerSpecs(sym.epic);
+  const brokerType = getSymbolOwnerBroker(sym.epic);
   const ownerAcct = getPrimaryPortfolioForSymbol(sym.epic) || getActivePrimaryPortfolio();
   const funds = getAvailableAccountFunds(sym.epic);
-  const effectiveAvailable = computeEffectiveAvailableMargin(funds.availableMargin);
+  const effectiveAvailable = computeEffectiveAvailableMargin(funds.availableMargin, undefined, brokerType);
   const currentUsedBrokerMargin = Math.max(0, funds.equity - funds.availableMargin);
-  const pendingReserved = computePendingAndReservedMarginUsd();
+  const pendingReserved = computePendingAndReservedMarginUsd(undefined, brokerType);
   const committedMargin = currentUsedBrokerMargin + pendingReserved;
   const configuredMaxCapUsd = getConfiguredMaxMarginAllocationUsd();
 
@@ -9986,10 +10004,10 @@ export function calculateAutonomousPackageSizing(
     );
   }
 
-  if (funds.balance <= 0 || funds.equity <= 0 || effectiveAvailable <= 0) {
+  if (funds.equity <= 0 || effectiveAvailable <= 0) {
     return baseFail(
       'INSUFFICIENT_MARGIN',
-      `Account balance/available margin is zero or unavailable ($${effectiveAvailable.toFixed(2)})`
+      `Account equity/available margin is zero or unavailable (Equity: $${funds.equity.toFixed(2)}, Avail: $${effectiveAvailable.toFixed(2)})`
     );
   }
 
@@ -10123,8 +10141,9 @@ export function calculateAutonomousPackageSizing(
 
 export function calcLotSizeFromMarginPct(sym: SymbolMarket, marginPct: number, refPrice?: number): number {
   const specs = getAuthoritativeBrokerSpecs(sym.epic);
-  const funds = getAvailableAccountFunds();
-  const avail = computeEffectiveAvailableMargin(funds.availableMargin);
+  const brokerType = getSymbolOwnerBroker(sym.epic);
+  const funds = getAvailableAccountFunds(sym.epic);
+  const avail = computeEffectiveAvailableMargin(funds.availableMargin, undefined, brokerType);
   const px = refPrice && refPrice > 0 ? refPrice : sym.cmp;
   if (!specs || specs.marginFactorPct <= 0 || specs.lotSize <= 0 || avail <= 0 || px <= 0) {
     return 0;
@@ -15630,18 +15649,20 @@ export async function submitAutonomousLeg2Order(
   const diag = instrumentDiagnostics[sym.epic];
   try {
     const specs = getAuthoritativeBrokerSpecs(sym.epic);
-    const funds = getAvailableAccountFunds();
+    const brokerType = getSymbolOwnerBroker(sym.epic);
+    const ownerAcct = getPrimaryPortfolioForSymbol(sym.epic) || portfolios[0];
+    const funds = getAvailableAccountFunds(sym.epic);
     // Exclude this symbol's already-reserved Leg 2 margin when computing available funds for submitting Leg 2
-    const effectiveAvail = computeEffectiveAvailableMargin(funds.availableMargin, sym.epic);
+    const effectiveAvail = computeEffectiveAvailableMargin(funds.availableMargin, sym.epic, brokerType);
 
-    if (!specs || specs.marginFactorPct <= 0 || specs.lotSize <= 0 || effectiveAvail <= 0) {
+    if (!specs || specs.marginFactorPct <= 0 || specs.lotSize <= 0 || funds.equity <= 0 || effectiveAvail <= 0) {
       ws.leg2PlannedQty = 0;
       diag.rejectionCategory = 'INSUFFICIENT_MARGIN';
       diag.rejectionReason = `Cannot size ${ws.direction} 2: insufficient margin or missing broker specs`;
       return false;
     }
 
-    const acctCurrency = portfolios[0]?.currency || 'USD';
+    const acctCurrency = ownerAcct?.currency || 'USD';
     const fxConv = isCurrencyConversionSupported(specs.currency, acctCurrency);
     if (!fxConv.valid || fxConv.rate <= 0) {
       ws.leg2PlannedQty = 0;
@@ -16065,9 +16086,11 @@ function updateDiagnosticsForSymbol(
   const ws = waveStates[epic];
   const diag = instrumentDiagnostics[epic];
   const specs = getAuthoritativeBrokerSpecs(epic);
-  const funds = getAvailableAccountFunds();
-  const effectiveAvail = computeEffectiveAvailableMargin(funds.availableMargin);
-  const acctCurrency = portfolios[0]?.currency || 'USD';
+  const brokerType = getSymbolOwnerBroker(epic);
+  const ownerAcct = getPrimaryPortfolioForSymbol(epic) || portfolios[0];
+  const funds = getAvailableAccountFunds(epic);
+  const effectiveAvail = computeEffectiveAvailableMargin(funds.availableMargin, undefined, brokerType);
+  const acctCurrency = ownerAcct?.currency || 'USD';
   const fxConv = isCurrencyConversionSupported(specs?.currency || 'USD', acctCurrency);
 
   const dir: 'BUY' | 'SELL' = sym.trend === 1 ? 'BUY' : 'SELL';
@@ -26117,8 +26140,9 @@ export function validateNewManualOrder(params: {
 } {
   const { sym, direction, orderType, size, limitPrice, stopLoss, takeProfit } = params;
   const specs = getAuthoritativeBrokerSpecs(sym.epic);
-  const funds = getAvailableAccountFunds();
-  const availMargin = computeEffectiveAvailableMargin(funds.availableMargin);
+  const brokerType = getSymbolOwnerBroker(sym.epic);
+  const funds = getAvailableAccountFunds(sym.epic);
+  const availMargin = computeEffectiveAvailableMargin(funds.availableMargin, undefined, brokerType);
   const minLot = specs?.minDealSize || sym.minDealSize;
   const maxLot = specs?.maxDealSize || sym.maxDealSize;
   const step = specs?.minSizeIncrement || sym.dealSizeIncrement;
@@ -28917,10 +28941,12 @@ app.post('/api/bot/calculate-lot', (req: Request, res: Response) => {
 
   const sym = symbolsState[(epic as SymbolEpic) || 'XAUUSD'] || symbolsState.XAUUSD;
   const specs = instrumentBrokerSpecs[sym.epic];
-  const funds = getAvailableAccountFunds();
+  const brokerType = getSymbolOwnerBroker(sym.epic);
+  const ownerAcct = getPrimaryPortfolioForSymbol(sym.epic) || portfolios[0];
+  const funds = getAvailableAccountFunds(sym.epic);
   const eq = Number(equity) > 0 ? Number(equity) : funds.equity;
   const avail = Number(availableMargin) > 0 ? Number(availableMargin) : funds.availableMargin;
-  const effectiveAvail = Math.min(avail, computeEffectiveAvailableMargin(funds.availableMargin));
+  const effectiveAvail = Math.min(avail, computeEffectiveAvailableMargin(funds.availableMargin, undefined, brokerType));
   const lev = specs?.effectiveLeverage > 0 ? specs.effectiveLeverage : 0;
   const marginFactorPct = specs?.marginFactorPct > 0 ? specs.marginFactorPct : 0;
   const rPct = Number(riskPercent) || 1.0;
@@ -28933,7 +28959,7 @@ app.post('/api/bot/calculate-lot', (req: Request, res: Response) => {
     Number(bodyMaxCap) > 0 && Number.isFinite(Number(bodyMaxCap))
       ? Number(Number(bodyMaxCap).toFixed(2))
       : getConfiguredMaxMarginAllocationUsd();
-  const acctCurrency = portfolios[0]?.currency || 'USD';
+  const acctCurrency = ownerAcct?.currency || 'USD';
   const capConv = convertUsdCapToAccountCurrency(activeMaxCapUsd, acctCurrency);
 
   if (avail <= 0 || lev <= 0 || entry <= 0 || !capConv.valid) {
@@ -29006,7 +29032,8 @@ app.post('/api/bot/calculate-lot', (req: Request, res: Response) => {
     ((totalContracts * entry * lotSizeMult) * (marginFactorPct / 100)).toFixed(2)
   );
   const maxLoss = Number((Math.min(finalLot1, finalLot2) * combinedRiskPerUnit).toFixed(2));
-  const currentUsedMargin = Math.max(0, funds.equity - funds.availableMargin) + computePendingAndReservedMarginUsd();
+  const currentUsedMargin =
+    Math.max(0, funds.equity - funds.availableMargin) + computePendingAndReservedMarginUsd(undefined, brokerType);
   const marginUtilizationAfterPct = eq > 0 ? Number((((currentUsedMargin + fundsRequired) / eq) * 100).toFixed(2)) : 0;
 
   const manualState = getManualRiskAndUnprotectedState();
