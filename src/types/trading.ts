@@ -169,6 +169,9 @@ export interface RenkoBrick {
 export interface SymbolStrategyConfig {
   atrLen: number;
   atrDiv: number;
+  useCustomAtr?: boolean;
+  customAtrLen?: number;
+  customAtrDiv?: number;
   greenBuy: number;
   redExit: number;
   redSell: number;

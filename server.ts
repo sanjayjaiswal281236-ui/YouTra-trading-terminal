@@ -1836,6 +1836,9 @@ interface RenkoBrick {
 interface SymbolStrategyConfig {
   atrLen: number;
   atrDiv: number;
+  useCustomAtr?: boolean;
+  customAtrLen?: number;
+  customAtrDiv?: number;
   greenBuy: number;
   redExit: number;
   redSell: number;
@@ -6019,16 +6022,30 @@ export async function restoreDurableTradingStateBeforeExecution(): Promise<{
           : typeof savedCfg.autoMode === 'boolean'
           ? savedCfg.autoMode
           : curCfg.autoMode;
+        const restoredAtrLen =
+          typeof savedCfg.atrLen === 'number' && savedCfg.atrLen > 0 ? savedCfg.atrLen : curCfg.atrLen;
+        const restoredAtrDiv =
+          typeof savedCfg.atrDiv === 'number' && savedCfg.atrDiv > 0 ? savedCfg.atrDiv : curCfg.atrDiv;
+        const restoredUseCustomAtr =
+          typeof savedCfg.useCustomAtr === 'boolean'
+            ? savedCfg.useCustomAtr
+            : restoredAtrLen !== 5 || restoredAtrDiv !== 5;
+        const restoredCustomAtrLen =
+          typeof savedCfg.customAtrLen === 'number' && savedCfg.customAtrLen > 0
+            ? savedCfg.customAtrLen
+            : restoredAtrLen;
+        const restoredCustomAtrDiv =
+          typeof savedCfg.customAtrDiv === 'number' && savedCfg.customAtrDiv > 0
+            ? savedCfg.customAtrDiv
+            : restoredAtrDiv;
         symbolsState[ep].config = {
           ...curCfg,
           autoMode: restoredAutoMode,
-          atrLen: typeof savedCfg.atrLen === 'number' && savedCfg.atrLen > 0 ? savedCfg.atrLen : curCfg.atrLen,
-          atrDiv:
-            ep === 'XAUUSD' && savedCfg.atrDiv === 15
-              ? 5
-              : typeof savedCfg.atrDiv === 'number' && savedCfg.atrDiv > 0
-              ? savedCfg.atrDiv
-              : curCfg.atrDiv,
+          atrLen: restoredUseCustomAtr ? restoredAtrLen : 5,
+          atrDiv: restoredUseCustomAtr ? restoredAtrDiv : 5,
+          useCustomAtr: restoredUseCustomAtr,
+          customAtrLen: restoredCustomAtrLen,
+          customAtrDiv: restoredCustomAtrDiv,
           greenBuy: typeof savedCfg.greenBuy === 'number' && savedCfg.greenBuy > 0 ? savedCfg.greenBuy : curCfg.greenBuy,
           redSell: typeof savedCfg.redSell === 'number' && savedCfg.redSell > 0 ? savedCfg.redSell : curCfg.redSell,
           entryMode:
@@ -6336,9 +6353,6 @@ export async function restoreDurableTradingStateBeforeExecution(): Promise<{
 
   durableTradingStateHydrated = true;
   durableTradingStateHydrationError = null;
-  if (stateRes.data?.symbolConfigs?.XAUUSD?.atrDiv === 15 && symbolsState.XAUUSD?.config?.atrDiv === 5) {
-    void persistSymbolConfigsDurably('XAUUSD', 'XAUUSD_DEFAULT_ATRDIV_5', { immediate: true }).catch(() => {});
-  }
   return {
     ok: true,
     restored: Boolean(stateRes.exists),
@@ -24800,9 +24814,30 @@ app.post('/api/bot/symbol-config', async (req: Request, res: Response) => {
   const prevAuto = sym.config.autoMode;
   const prevEntryMode = sym.config.entryMode;
   const prevHm = Boolean(sym.config.useHilegaMilega);
-  const atrChanged =
-    (config.atrLen !== undefined && config.atrLen !== sym.config.atrLen) ||
-    (config.atrDiv !== undefined && config.atrDiv !== sym.config.atrDiv);
+  const prevAtrLen = sym.config.atrLen;
+  const prevAtrDiv = sym.config.atrDiv;
+
+  const nextCustomAtrLen =
+    typeof config.customAtrLen === 'number' && config.customAtrLen > 0
+      ? Math.max(1, Math.min(50, Math.round(config.customAtrLen)))
+      : typeof config.atrLen === 'number' && config.atrLen > 0 && config.useCustomAtr !== false
+      ? Math.max(1, Math.min(50, Math.round(config.atrLen)))
+      : (sym.config.customAtrLen ?? sym.config.atrLen ?? 5);
+  const nextCustomAtrDiv =
+    typeof config.customAtrDiv === 'number' && config.customAtrDiv > 0
+      ? Math.max(0.5, Math.min(50, Number(config.customAtrDiv.toFixed(2))))
+      : typeof config.atrDiv === 'number' && config.atrDiv > 0 && config.useCustomAtr !== false
+      ? Math.max(0.5, Math.min(50, Number(config.atrDiv.toFixed(2))))
+      : (sym.config.customAtrDiv ?? sym.config.atrDiv ?? 5);
+  const nextUseCustomAtr =
+    typeof config.useCustomAtr === 'boolean'
+      ? config.useCustomAtr
+      : config.atrLen !== undefined || config.atrDiv !== undefined
+      ? nextCustomAtrLen !== 5 || nextCustomAtrDiv !== 5
+      : Boolean(sym.config.useCustomAtr ?? (sym.config.atrLen !== 5 || sym.config.atrDiv !== 5));
+  const resolvedAtrLen = nextUseCustomAtr ? nextCustomAtrLen : 5;
+  const resolvedAtrDiv = nextUseCustomAtr ? nextCustomAtrDiv : 5;
+  const atrChanged = resolvedAtrLen !== prevAtrLen || resolvedAtrDiv !== prevAtrDiv;
 
   const ownerBroker = getSymbolOwnerBroker(sym);
   let nextBrokerAutoMode = sym.config.brokerAutoMode ? { ...sym.config.brokerAutoMode } : undefined;
@@ -24848,6 +24883,11 @@ app.post('/api/bot/symbol-config', async (req: Request, res: Response) => {
   sym.config = {
     ...sym.config,
     ...config,
+    atrLen: resolvedAtrLen,
+    atrDiv: resolvedAtrDiv,
+    useCustomAtr: nextUseCustomAtr,
+    customAtrLen: nextCustomAtrLen,
+    customAtrDiv: nextCustomAtrDiv,
     autoMode: effectiveAutoMode,
     ...(nextBrokerAutoMode ? { brokerAutoMode: nextBrokerAutoMode } : {}),
     autoSwitchedAt: resolvedAutoSwitchedAt,
@@ -34729,9 +34769,10 @@ export async function startServer() {
         if (cfg && typeof cfg === 'object' && symbolsState[ep]) {
           if (typeof cfg.autoMode === 'boolean') symbolsState[ep].config.autoMode = cfg.autoMode;
           if (typeof cfg.atrLen === 'number' && cfg.atrLen > 0) symbolsState[ep].config.atrLen = cfg.atrLen;
-          if (typeof cfg.atrDiv === 'number' && cfg.atrDiv > 0) {
-            symbolsState[ep].config.atrDiv = ep === 'XAUUSD' && cfg.atrDiv === 15 ? 5 : cfg.atrDiv;
-          }
+          if (typeof cfg.atrDiv === 'number' && cfg.atrDiv > 0) symbolsState[ep].config.atrDiv = cfg.atrDiv;
+          if (typeof cfg.useCustomAtr === 'boolean') symbolsState[ep].config.useCustomAtr = cfg.useCustomAtr;
+          if (typeof cfg.customAtrLen === 'number' && cfg.customAtrLen > 0) symbolsState[ep].config.customAtrLen = cfg.customAtrLen;
+          if (typeof cfg.customAtrDiv === 'number' && cfg.customAtrDiv > 0) symbolsState[ep].config.customAtrDiv = cfg.customAtrDiv;
           if (typeof cfg.greenBuy === 'number' && cfg.greenBuy > 0) symbolsState[ep].config.greenBuy = cfg.greenBuy;
           if (typeof cfg.redSell === 'number' && cfg.redSell > 0) symbolsState[ep].config.redSell = cfg.redSell;
           if (typeof cfg.redExit === 'number' && cfg.redExit > 0) symbolsState[ep].config.redExit = cfg.redExit;

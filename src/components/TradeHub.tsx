@@ -256,6 +256,9 @@ export const TradeHub: React.FC<TradeHubProps> = ({
   const [hmRsiDraft, setHmRsiDraft] = useState<string>('9');
   const [hmWmaDraft, setHmWmaDraft] = useState<string>('21');
   const [hmEmaDraft, setHmEmaDraft] = useState<string>('3');
+  const [atrModalEpic, setAtrModalEpic] = useState<string | null>(null);
+  const [atrLenDraft, setAtrLenDraft] = useState<string>('5');
+  const [atrDivDraft, setAtrDivDraft] = useState<string>('5');
   const [copiedCronUrl, setCopiedCronUrl] = useState(false);
   const [auditScopeFilter, setAuditScopeFilter] = useState<'ALL' | 'AUTO' | 'MANUAL'>('ALL');
 
@@ -579,6 +582,68 @@ export const TradeHub: React.FC<TradeHubProps> = ({
       hmEmaLen: emaLen,
     });
     setHmModalEpic(null);
+  };
+
+  const openAtrSettings = (sym: SymbolMarket) => {
+    const customLen = sym.config.customAtrLen ?? sym.config.atrLen ?? 5;
+    const customDiv = sym.config.customAtrDiv ?? sym.config.atrDiv ?? 5;
+    setAtrModalEpic(sym.epic);
+    setAtrLenDraft(String(customLen));
+    setAtrDivDraft(String(customDiv));
+  };
+
+  const toggleCustomAtr = async (sym: SymbolMarket) => {
+    const isCustomOn = Boolean(
+      sym.config?.useCustomAtr ?? (sym.config?.atrLen !== 5 || sym.config?.atrDiv !== 5)
+    );
+    if (isCustomOn) {
+      await onUpdateSymbolConfig(sym.epic, {
+        useCustomAtr: false,
+        atrLen: 5,
+        atrDiv: 5,
+      });
+      return;
+    }
+    const savedLen = sym.config?.customAtrLen ?? 5;
+    const savedDiv = sym.config?.customAtrDiv ?? 5;
+    if (savedLen === 5 && savedDiv === 5) {
+      openAtrSettings(sym);
+      return;
+    }
+    await onUpdateSymbolConfig(sym.epic, {
+      useCustomAtr: true,
+      atrLen: savedLen,
+      atrDiv: savedDiv,
+      customAtrLen: savedLen,
+      customAtrDiv: savedDiv,
+    });
+  };
+
+  const saveAtrSettings = async () => {
+    if (!atrModalEpic) return;
+    const atrLen = Math.max(1, Math.min(50, Math.round(Number(atrLenDraft) || 5)));
+    const atrDiv = Math.max(0.5, Math.min(50, Number(Number(atrDivDraft || 5).toFixed(2))));
+    const isCustom = atrLen !== 5 || atrDiv !== 5;
+    await onUpdateSymbolConfig(atrModalEpic, {
+      useCustomAtr: isCustom,
+      atrLen: isCustom ? atrLen : 5,
+      atrDiv: isCustom ? atrDiv : 5,
+      customAtrLen: atrLen,
+      customAtrDiv: atrDiv,
+    });
+    setAtrModalEpic(null);
+  };
+
+  const resetAtrSettingsToStd = async () => {
+    if (!atrModalEpic) return;
+    await onUpdateSymbolConfig(atrModalEpic, {
+      useCustomAtr: false,
+      atrLen: 5,
+      atrDiv: 5,
+      customAtrLen: 5,
+      customAtrDiv: 5,
+    });
+    setAtrModalEpic(null);
   };
 
   const filterButtons: Array<{ id: CategoryFilter; label: string }> = [
@@ -1143,6 +1208,60 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                         ({sym.config.hmRsiLen ?? 9}, {sym.config.hmWmaLen ?? 21}, {sym.config.hmEmaLen ?? 3})
                       </button>
                     </div>
+
+                    {/* Renko ATR (AUTO) Row */}
+                    {(() => {
+                      const effAtrLen = sym.config?.atrLen ?? 5;
+                      const effAtrDiv = sym.config?.atrDiv ?? 5;
+                      const customAtrEnabled = Boolean(
+                        sym.config?.useCustomAtr ?? (effAtrLen !== 5 || effAtrDiv !== 5)
+                      );
+                      return (
+                        <div className="h-10 px-3 rounded-xl bg-slate-50 dark:bg-[#090d14] border border-slate-200/80 dark:border-[#1f2937] flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <span
+                              className="text-[12px] font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap"
+                              title="Renko ATR (AUTO): Default brick size is ATR 5 (23h) ÷ 5. Toggle ON or click settings to set a custom 23h ATR Length & Divisor for this instrument."
+                            >
+                              Renko ATR (AUTO)
+                            </span>
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={customAtrEnabled}
+                              onClick={() => toggleCustomAtr(sym)}
+                              className={`relative inline-flex h-5 w-9 shrink-0 rounded-full transition-colors cursor-pointer ${
+                                customAtrEnabled ? 'bg-emerald-600' : 'bg-slate-300 dark:bg-slate-700'
+                              }`}
+                            >
+                              <span
+                                className={`inline-block h-4 w-4 mt-0.5 rounded-full bg-white shadow transition-transform ${
+                                  customAtrEnabled ? 'translate-x-[18px]' : 'translate-x-0.5'
+                                }`}
+                              />
+                            </button>
+                            <span
+                              className={`text-[11px] font-bold tracking-wide tabular-nums whitespace-nowrap ${
+                                customAtrEnabled
+                                  ? 'text-emerald-600 dark:text-emerald-400'
+                                  : 'text-slate-500 dark:text-slate-400'
+                              }`}
+                            >
+                              {customAtrEnabled ? `CUSTOM ${effAtrLen}÷${effAtrDiv}` : 'STD 5÷5'}
+                            </span>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => openAtrSettings(sym)}
+                            className="h-7 px-2 rounded-lg border border-slate-200 dark:border-[#243043] bg-white dark:bg-[#111722] text-[11px] font-semibold text-slate-600 dark:text-slate-300 inline-flex items-center gap-1 tabular-nums cursor-pointer"
+                          >
+                            <SlidersHorizontal className="w-3 h-3" />
+                            ({effAtrLen}, {effAtrDiv})
+                          </button>
+                        </div>
+                      );
+                    })()}
 
                     {/* Bottom Signal Summary + Deploy / Locked CTA */}
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-1">
@@ -2724,6 +2843,82 @@ export const TradeHub: React.FC<TradeHubProps> = ({
               >
                 Save
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {atrModalEpic && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-xs rounded-2xl bg-white dark:bg-[#0e131b] border border-slate-200 dark:border-[#1f2937] p-5 space-y-4 shadow-xl">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                Renko ATR Settings ({atrModalEpic})
+              </h3>
+              <button
+                type="button"
+                onClick={() => setAtrModalEpic(null)}
+                className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs text-slate-500 dark:text-slate-400 mb-1">
+                  ATR Length (23h)
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={50}
+                  step={1}
+                  value={atrLenDraft}
+                  onChange={e => setAtrLenDraft(e.target.value)}
+                  className="w-full h-10 px-3 rounded-xl bg-slate-50 dark:bg-[#090d14] border border-slate-200 dark:border-[#243043] text-sm font-bold tabular-nums text-slate-900 dark:text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-500 dark:text-slate-400 mb-1">
+                  ATR Divisor
+                </label>
+                <input
+                  type="number"
+                  min={0.5}
+                  max={50}
+                  step={0.5}
+                  value={atrDivDraft}
+                  onChange={e => setAtrDivDraft(e.target.value)}
+                  className="w-full h-10 px-3 rounded-xl bg-slate-50 dark:bg-[#090d14] border border-slate-200 dark:border-[#243043] text-sm font-bold tabular-nums text-slate-900 dark:text-white"
+                />
+              </div>
+            </div>
+            <p className="text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
+              Default is <span className="font-semibold text-slate-700 dark:text-slate-200">ATR 5 (23h) ÷ 5</span>. Changing this updates live Renko brick size for <span className="font-semibold text-slate-700 dark:text-slate-200">{atrModalEpic}</span> (open trades keep their frozen TP/SL).
+            </p>
+            <div className="flex items-center justify-between gap-2 pt-1">
+              <button
+                type="button"
+                onClick={resetAtrSettingsToStd}
+                className="h-9 px-3 rounded-xl border border-slate-200 dark:border-[#243043] text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#141b26] cursor-pointer"
+              >
+                Reset 5÷5
+              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setAtrModalEpic(null)}
+                  className="h-9 px-3.5 rounded-xl bg-slate-100 dark:bg-[#141b26] text-xs font-semibold cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={saveAtrSettings}
+                  className="h-9 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+                >
+                  Save
+                </button>
+              </div>
             </div>
           </div>
         </div>
