@@ -9,6 +9,7 @@ import {
   SupportedBrokerType,
   SymbolStrategyConfig,
   ProtectionSettings,
+  RenkoBrick,
 } from '../types/trading';
 import { usePriceFlashes, useConfirmedBrickTracker } from '../hooks/usePriceFlash';
 import { apiFetch } from '../utils/nativeBridge';
@@ -453,74 +454,103 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
     setHmModalOpen(false);
   };
 
-  // Reinstated Renko Settings card state (below Chart right-side trade panel)
-  const [renkoSettingsExpanded, setRenkoSettingsExpanded] = useState<boolean>(true);
-  const [renkoAtrLenDraft, setRenkoAtrLenDraft] = useState<string>(String(activeSymbol.config?.atrLen ?? 5));
-  const [renkoAtrDivDraft, setRenkoAtrDivDraft] = useState<string>(String(activeSymbol.config?.atrDiv ?? 5));
-  const [renkoGreenBuyDraft, setRenkoGreenBuyDraft] = useState<string>(String(activeSymbol.config?.greenBuy ?? 2));
-  const [renkoRedSellDraft, setRenkoRedSellDraft] = useState<string>(String(activeSymbol.config?.redSell ?? 2));
-  const [renkoEntryModeDraft, setRenkoEntryModeDraft] = useState<'while_holds' | 'first_crossover'>(
-    activeSymbol.config?.entryMode === 'first_crossover' ? 'first_crossover' : 'while_holds'
-  );
-  const [savingRenkoSettings, setSavingRenkoSettings] = useState<boolean>(false);
+  // Display-only Chart Renko ATR preview state (strictly visual — NEVER modifies live bot config or trading)
+  const [renkoPreviewByEpic, setRenkoPreviewByEpic] = useState<
+    Record<string, { enabled: boolean; atrLen: number; atrDiv: number }>
+  >({});
+  const [renkoPreviewData, setRenkoPreviewData] = useState<{
+    epic: string;
+    atrLen: number;
+    atrDiv: number;
+    atr23h: number;
+    brickSize: number;
+    bricks: RenkoBrick[];
+  } | null>(null);
+  const [renkoPreviewLoading, setRenkoPreviewLoading] = useState<boolean>(false);
+  const [renkoModalOpen, setRenkoModalOpen] = useState<boolean>(false);
+  const [renkoAtrLenDraft, setRenkoAtrLenDraft] = useState<string>('5');
+  const [renkoAtrDivDraft, setRenkoAtrDivDraft] = useState<string>('5');
 
-  useEffect(() => {
-    setRenkoAtrLenDraft(String(activeSymbol.config?.atrLen ?? 5));
-    setRenkoAtrDivDraft(String(activeSymbol.config?.atrDiv ?? 5));
-    setRenkoGreenBuyDraft(String(activeSymbol.config?.greenBuy ?? 2));
-    setRenkoRedSellDraft(String(activeSymbol.config?.redSell ?? 2));
-    setRenkoEntryModeDraft(
-      activeSymbol.config?.entryMode === 'first_crossover' ? 'first_crossover' : 'while_holds'
-    );
-  }, [
-    activeSymbol.epic,
-    activeSymbol.config?.atrLen,
-    activeSymbol.config?.atrDiv,
-    activeSymbol.config?.greenBuy,
-    activeSymbol.config?.redSell,
-    activeSymbol.config?.entryMode,
-  ]);
+  const activeRenkoPreviewCfg = renkoPreviewByEpic[activeSymbol.epic] || {
+    enabled: false,
+    atrLen: activeSymbol.config?.atrLen ?? 5,
+    atrDiv: activeSymbol.config?.atrDiv ?? 5,
+  };
 
-  const applyRenkoSettings = async () => {
-    setSavingRenkoSettings(true);
-    try {
-      const atrLen = Math.max(1, Math.min(50, Math.round(Number(renkoAtrLenDraft) || 5)));
-      const atrDiv = Math.max(0.5, Math.min(50, Number(Number(renkoAtrDivDraft || 5).toFixed(2))));
-      const greenBuy = Math.max(1, Math.min(10, Math.round(Number(renkoGreenBuyDraft) || 2)));
-      const redSell = Math.max(1, Math.min(10, Math.round(Number(renkoRedSellDraft) || 2)));
-      await onUpdateSymbolConfig(activeSymbol.epic, {
+  const toggleChartRenkoPreview = () => {
+    setRenkoPreviewByEpic(prev => {
+      const cur = prev[activeSymbol.epic] || {
+        enabled: false,
+        atrLen: activeSymbol.config?.atrLen ?? 5,
+        atrDiv: activeSymbol.config?.atrDiv ?? 5,
+      };
+      return {
+        ...prev,
+        [activeSymbol.epic]: { ...cur, enabled: !cur.enabled },
+      };
+    });
+  };
+
+  const openChartRenkoModal = () => {
+    setRenkoAtrLenDraft(String(activeRenkoPreviewCfg.atrLen));
+    setRenkoAtrDivDraft(String(activeRenkoPreviewCfg.atrDiv));
+    setRenkoModalOpen(true);
+  };
+
+  const saveChartRenkoPreviewSettings = () => {
+    const atrLen = Math.max(1, Math.min(50, Math.round(Number(renkoAtrLenDraft) || 5)));
+    const atrDiv = Math.max(0.5, Math.min(50, Number(Number(renkoAtrDivDraft || 5).toFixed(2))));
+    setRenkoPreviewByEpic(prev => ({
+      ...prev,
+      [activeSymbol.epic]: {
+        enabled: true,
         atrLen,
         atrDiv,
-        greenBuy,
-        redSell,
-        entryMode: renkoEntryModeDraft,
-      });
-    } finally {
-      setSavingRenkoSettings(false);
-    }
+      },
+    }));
+    setRenkoModalOpen(false);
   };
 
-  const resetRenkoSettingsDefaults = async () => {
-    setSavingRenkoSettings(true);
-    try {
-      setRenkoAtrLenDraft('5');
-      setRenkoAtrDivDraft('5');
-      setRenkoGreenBuyDraft('2');
-      setRenkoRedSellDraft('2');
-      setRenkoEntryModeDraft('while_holds');
-      await onUpdateSymbolConfig(activeSymbol.epic, {
-        atrLen: 5,
-        atrDiv: 5,
-        greenBuy: 2,
-        redSell: 2,
-        redExit: 1,
-        greenCover: 1,
-        entryMode: 'while_holds',
-      });
-    } finally {
-      setSavingRenkoSettings(false);
+  useEffect(() => {
+    if (!activeRenkoPreviewCfg.enabled) {
+      setRenkoPreviewLoading(false);
+      return;
     }
-  };
+    let cancelled = false;
+    setRenkoPreviewLoading(true);
+    const qs = new URLSearchParams({
+      epic: activeSymbol.epic,
+      atrLen: String(activeRenkoPreviewCfg.atrLen),
+      atrDiv: String(activeRenkoPreviewCfg.atrDiv),
+    });
+    apiFetch(`/api/chart/renko-preview?${qs.toString()}`)
+      .then(r => (r.ok ? r.json() : null))
+      .then(data => {
+        if (cancelled || !data || !data.ok) return;
+        setRenkoPreviewData({
+          epic: activeSymbol.epic,
+          atrLen: data.atrLen,
+          atrDiv: data.atrDiv,
+          atr23h: Number(data.atr23h || 0),
+          brickSize: Number(data.brickSize || 0),
+          bricks: Array.isArray(data.bricks) ? data.bricks : [],
+        });
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setRenkoPreviewLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    activeSymbol.epic,
+    activeRenkoPreviewCfg.enabled,
+    activeRenkoPreviewCfg.atrLen,
+    activeRenkoPreviewCfg.atrDiv,
+    activeSymbol.lastConfirmedCandleTs,
+    activeSymbol.totalBricks,
+  ]);
 
   // TradingView-style Left Toolbar active tool & persisted per-epic chart drawings
   const [activeTool, setActiveTool] = useState<ChartToolId>('pointer');
@@ -933,8 +963,16 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
 
   const primaryAccount = portfolios[0];
 
-  // All confirmed bricks from the backend engine
-  const allBricks = activeSymbol.bricksHistory || [];
+  // Confirmed bricks for chart rendering: uses read-only ATR preview bricks ONLY when Chart Renko Preview toggle is ON
+  const isRenkoPreviewActive = Boolean(
+    activeRenkoPreviewCfg.enabled &&
+      renkoPreviewData &&
+      renkoPreviewData.epic === activeSymbol.epic &&
+      renkoPreviewData.bricks.length > 0
+  );
+  const allBricks = isRenkoPreviewActive
+    ? renkoPreviewData!.bricks
+    : activeSymbol.bricksHistory || [];
   const totalBricksCount = allBricks.length;
 
   const waveState = activeSymbol.waveState;
@@ -5628,6 +5666,58 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                     </button>
                   </div>
 
+                  {/* Renko ATR (Chart Preview Only) Row */}
+                  <div className="h-10 px-2.5 rounded-xl bg-slate-50 dark:bg-[#090d14] border border-slate-200/80 dark:border-[#1f2937] flex items-center justify-between gap-1.5">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span
+                        className="text-[11.5px] font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap"
+                        title="Chart display preview only: test custom 23h ATR Length & Divisor visually without affecting live AUTO/MANUAL trading"
+                      >
+                        Renko ATR (Chart)
+                      </span>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={activeRenkoPreviewCfg.enabled}
+                        onClick={toggleChartRenkoPreview}
+                        className={`relative inline-flex h-5 w-9 shrink-0 rounded-full transition-colors cursor-pointer ${
+                          activeRenkoPreviewCfg.enabled ? 'bg-amber-500' : 'bg-slate-300 dark:bg-slate-700'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-4 w-4 mt-0.5 rounded-full bg-white shadow transition-transform ${
+                            activeRenkoPreviewCfg.enabled ? 'translate-x-[18px]' : 'translate-x-0.5'
+                          }`}
+                        />
+                      </button>
+                      <span
+                        className={`text-[10.5px] font-bold tracking-wide truncate tabular-nums ${
+                          activeRenkoPreviewCfg.enabled
+                            ? 'text-amber-600 dark:text-amber-400'
+                            : 'text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        {activeRenkoPreviewCfg.enabled
+                          ? renkoPreviewLoading
+                            ? 'SYNC…'
+                            : isRenkoPreviewActive
+                            ? `PREVIEW · ${activeBrokerCurrencySym}${fmtPrice(renkoPreviewData!.brickSize, activeSymbol.tick)}`
+                            : 'PREVIEW'
+                          : 'LIVE'}
+                      </span>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={openChartRenkoModal}
+                      title="Configure display-only 23h ATR Length & Divisor"
+                      className="h-7 px-2 rounded-lg border border-slate-200 dark:border-[#243043] bg-white dark:bg-[#111722] text-[11px] font-semibold text-slate-600 dark:text-slate-300 inline-flex items-center gap-1 tabular-nums cursor-pointer shrink-0 hover:border-amber-400 dark:hover:border-amber-500/50 transition-colors"
+                    >
+                      <SlidersHorizontal className="w-3 h-3" />
+                      ({activeRenkoPreviewCfg.atrLen}, {activeRenkoPreviewCfg.atrDiv})
+                    </button>
+                  </div>
+
                   {/* Bottom Signal Summary + Deploy / Locked / Emergency CTA */}
                   <div className="space-y-2.5 pt-0.5">
                     <div className="min-w-0">
@@ -5700,210 +5790,6 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                     )}
                   </div>
                 </div>
-
-                {/* Reinstated Renko Settings Card (Below Main Trade Panel) */}
-                {(() => {
-                  const curAtrLen = activeSymbol.config?.atrLen ?? 5;
-                  const curAtrDiv = activeSymbol.config?.atrDiv ?? 5;
-                  const curGreenBuy = activeSymbol.config?.greenBuy ?? 2;
-                  const curRedSell = activeSymbol.config?.redSell ?? 2;
-                  const curEntryMode =
-                    activeSymbol.config?.entryMode === 'first_crossover' ? 'first_crossover' : 'while_holds';
-                  const renkoDirty =
-                    Number(renkoAtrLenDraft) !== curAtrLen ||
-                    Number(renkoAtrDivDraft) !== curAtrDiv ||
-                    Number(renkoGreenBuyDraft) !== curGreenBuy ||
-                    Number(renkoRedSellDraft) !== curRedSell ||
-                    renkoEntryModeDraft !== curEntryMode;
-                  const previewAtrDiv = Math.max(0.5, Number(renkoAtrDivDraft) || curAtrDiv || 5);
-                  const previewBrick =
-                    activeSymbol.atr23h > 0
-                      ? activeSymbol.atr23h / previewAtrDiv
-                      : activeSymbol.brickSize;
-
-                  return (
-                    <div className="rounded-2xl bg-white dark:bg-[#0e131b] border border-slate-200/90 dark:border-[#1f2937] p-3.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] space-y-3">
-                      <button
-                        type="button"
-                        onClick={() => setRenkoSettingsExpanded(prev => !prev)}
-                        className="w-full flex items-center justify-between gap-2 text-left cursor-pointer"
-                      >
-                        <div className="flex items-center gap-2 min-w-0">
-                          <Sliders className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                          <span className="text-[12.5px] font-bold text-slate-900 dark:text-white whitespace-nowrap">
-                            Renko Settings
-                          </span>
-                          <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 truncate">
-                            ATR({curAtrLen}) ÷ {curAtrDiv} · {activeBrokerCurrencySym}
-                            {fmtPrice(activeSymbol.brickSize, activeSymbol.tick)}
-                          </span>
-                        </div>
-                        {renkoSettingsExpanded ? (
-                          <ChevronUp className="w-4 h-4 text-slate-400 shrink-0" />
-                        ) : (
-                          <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
-                        )}
-                      </button>
-
-                      {renkoSettingsExpanded && (
-                        <div className="space-y-3 pt-0.5">
-                          {/* ATR Length & ATR Divisor */}
-                          <div className="grid grid-cols-2 gap-2">
-                            <div className="space-y-1">
-                              <label className="block text-[10.5px] font-semibold text-slate-500 dark:text-slate-400">
-                                ATR Length
-                              </label>
-                              <input
-                                type="number"
-                                min={1}
-                                max={50}
-                                step={1}
-                                value={renkoAtrLenDraft}
-                                onChange={e => setRenkoAtrLenDraft(e.target.value)}
-                                className="w-full h-9 px-2.5 rounded-xl bg-slate-50 dark:bg-[#090d14] border border-slate-200 dark:border-[#243043] text-[12.5px] font-bold tabular-nums text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
-                              />
-                            </div>
-                            <div className="space-y-1">
-                              <label className="block text-[10.5px] font-semibold text-slate-500 dark:text-slate-400">
-                                ATR Divisor
-                              </label>
-                              <input
-                                type="number"
-                                min={0.5}
-                                max={50}
-                                step={0.5}
-                                value={renkoAtrDivDraft}
-                                onChange={e => setRenkoAtrDivDraft(e.target.value)}
-                                className="w-full h-9 px-2.5 rounded-xl bg-slate-50 dark:bg-[#090d14] border border-slate-200 dark:border-[#243043] text-[12.5px] font-bold tabular-nums text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
-                              />
-                            </div>
-                          </div>
-
-                          {/* Buy Bricks & Sell Bricks */}
-                          <div className="grid grid-cols-2 gap-2">
-                            <div className="space-y-1">
-                              <div className="flex items-center justify-between gap-1">
-                                <label className="text-[10.5px] font-semibold text-slate-500 dark:text-slate-400">
-                                  Buy Bricks (G)
-                                </label>
-                                {isAuto && hmEnabled && (
-                                  <span className="text-[9.5px] font-bold text-emerald-600 dark:text-emerald-400">
-                                    HM: 1B
-                                  </span>
-                                )}
-                              </div>
-                              <input
-                                type="number"
-                                min={1}
-                                max={10}
-                                step={1}
-                                value={renkoGreenBuyDraft}
-                                onChange={e => setRenkoGreenBuyDraft(e.target.value)}
-                                className="w-full h-9 px-2.5 rounded-xl bg-slate-50 dark:bg-[#090d14] border border-slate-200 dark:border-[#243043] text-[12.5px] font-bold tabular-nums text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
-                              />
-                            </div>
-                            <div className="space-y-1">
-                              <div className="flex items-center justify-between gap-1">
-                                <label className="text-[10.5px] font-semibold text-slate-500 dark:text-slate-400">
-                                  Sell Bricks (R)
-                                </label>
-                                {isAuto && hmEnabled && (
-                                  <span className="text-[9.5px] font-bold text-emerald-600 dark:text-emerald-400">
-                                    HM: 1B
-                                  </span>
-                                )}
-                              </div>
-                              <input
-                                type="number"
-                                min={1}
-                                max={10}
-                                step={1}
-                                value={renkoRedSellDraft}
-                                onChange={e => setRenkoRedSellDraft(e.target.value)}
-                                className="w-full h-9 px-2.5 rounded-xl bg-slate-50 dark:bg-[#090d14] border border-slate-200 dark:border-[#243043] text-[12.5px] font-bold tabular-nums text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
-                              />
-                            </div>
-                          </div>
-
-                          {/* Entry Trigger Mode */}
-                          <div className="space-y-1">
-                            <label className="block text-[10.5px] font-semibold text-slate-500 dark:text-slate-400">
-                              Entry Mode
-                            </label>
-                            <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-[#090d14] border border-slate-200/80 dark:border-[#1f2937]">
-                              <button
-                                type="button"
-                                onClick={() => setRenkoEntryModeDraft('while_holds')}
-                                className={`h-7 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer ${
-                                  renkoEntryModeDraft === 'while_holds'
-                                    ? 'bg-white dark:bg-[#162032] text-slate-900 dark:text-white shadow-xs'
-                                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
-                                }`}
-                              >
-                                While Holds
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setRenkoEntryModeDraft('first_crossover')}
-                                className={`h-7 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer ${
-                                  renkoEntryModeDraft === 'first_crossover'
-                                    ? 'bg-white dark:bg-[#162032] text-slate-900 dark:text-white shadow-xs'
-                                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
-                                }`}
-                              >
-                                First Cross
-                              </button>
-                            </div>
-                          </div>
-
-                          {/* Live Brick Size & Exit Info Strip */}
-                          <div className="px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-[#090d14] border border-slate-200/80 dark:border-[#1f2937] flex items-center justify-between gap-2 text-[11px] tabular-nums">
-                            <span className="text-slate-500 dark:text-slate-400">
-                              23h ATR:{' '}
-                              <strong className="text-slate-800 dark:text-slate-200">
-                                {activeBrokerCurrencySym}
-                                {fmtPrice(activeSymbol.atr23h, activeSymbol.tick)}
-                              </strong>
-                            </span>
-                            <span className="text-slate-500 dark:text-slate-400">
-                              Brick:{' '}
-                              <strong className="text-emerald-700 dark:text-emerald-400">
-                                {activeBrokerCurrencySym}
-                                {fmtPrice(previewBrick, activeSymbol.tick)}
-                              </strong>
-                            </span>
-                          </div>
-
-                          {/* Apply & Reset Controls */}
-                          <div className="flex items-center gap-2">
-                            <button
-                              type="button"
-                              disabled={savingRenkoSettings || !renkoDirty}
-                              onClick={() => void applyRenkoSettings()}
-                              className="flex-1 h-9 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 dark:disabled:bg-[#141b26] disabled:text-slate-400 text-white text-[11.5px] font-bold transition-colors cursor-pointer disabled:cursor-not-allowed"
-                            >
-                              {savingRenkoSettings
-                                ? 'Applying…'
-                                : renkoDirty
-                                ? 'Apply Renko Settings'
-                                : 'Settings Applied'}
-                            </button>
-                            <button
-                              type="button"
-                              disabled={savingRenkoSettings}
-                              onClick={() => void resetRenkoSettingsDefaults()}
-                              title="Reset Renko Settings to defaults (ATR 5 / Div 5 / 2G / 2R)"
-                              className="h-9 px-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-[#141b26] dark:hover:bg-[#1c2536] border border-slate-200 dark:border-[#243043] text-slate-600 dark:text-slate-300 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                            >
-                              <RotateCcw className="w-3.5 h-3.5" />
-                              <span>Reset</span>
-                            </button>
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })()}
               </div>
             );
 
@@ -5945,7 +5831,6 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
           onOpenTuner={() => {
             setShowRightPanelDesktop(true);
             setShowMobileRightDrawer(true);
-            setRenkoSettingsExpanded(true);
           }}
           onUpdateSymbolConfig={onUpdateSymbolConfig}
         />
@@ -6211,6 +6096,75 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                 className="h-9 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
               >
                 Save
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Display-Only Renko ATR (23h) Chart Preview Modal */}
+      {renkoModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 font-sans">
+          <div className="w-full max-w-xs rounded-2xl bg-white dark:bg-[#0e131b] border border-slate-200 dark:border-[#1f2937] p-5 space-y-4 shadow-xl">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                Renko ATR Preview ({activeSymbol.epic})
+              </h3>
+              <button
+                type="button"
+                onClick={() => setRenkoModalOpen(false)}
+                className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs text-slate-500 dark:text-slate-400 mb-1">
+                  ATR Length (23h)
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={50}
+                  step={1}
+                  value={renkoAtrLenDraft}
+                  onChange={e => setRenkoAtrLenDraft(e.target.value)}
+                  className="w-full h-10 px-3 rounded-xl bg-slate-50 dark:bg-[#090d14] border border-slate-200 dark:border-[#243043] text-sm font-bold tabular-nums text-slate-900 dark:text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-500 dark:text-slate-400 mb-1">
+                  ATR Divisor
+                </label>
+                <input
+                  type="number"
+                  min={0.5}
+                  max={50}
+                  step={0.5}
+                  value={renkoAtrDivDraft}
+                  onChange={e => setRenkoAtrDivDraft(e.target.value)}
+                  className="w-full h-10 px-3 rounded-xl bg-slate-50 dark:bg-[#090d14] border border-slate-200 dark:border-[#243043] text-sm font-bold tabular-nums text-slate-900 dark:text-white"
+                />
+              </div>
+            </div>
+            <p className="text-[11px] leading-snug text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/35 border border-amber-200/80 dark:border-amber-500/30 rounded-xl px-3 py-2">
+              Chart display preview only — does not change live bot ATR settings, AUTO/MANUAL signals, or orders.
+            </p>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setRenkoModalOpen(false)}
+                className="h-9 px-3.5 rounded-xl bg-slate-100 dark:bg-[#141b26] text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={saveChartRenkoPreviewSettings}
+                className="h-9 px-4 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold cursor-pointer"
+              >
+                Preview
               </button>
             </div>
           </div>

@@ -24471,6 +24471,154 @@ app.post('/api/bot/symbol-config', async (req: Request, res: Response) => {
   });
 });
 
+// Read-only Chart Display Preview: compute Renko bricks for a custom 23h ATR Length & Divisor
+// Strictly display-only — NEVER mutates symbolsState, sym.config, Firestore, signals, or orders.
+app.get('/api/chart/renko-preview', (req: Request, res: Response) => {
+  const epic = String(req.query.epic || '').trim() as SymbolEpic;
+  const sym = symbolsState[epic];
+  if (!sym) {
+    return res.status(404).json({ ok: false, error: 'Symbol not found' });
+  }
+  const rawAtrLen = Number(req.query.atrLen);
+  const rawAtrDiv = Number(req.query.atrDiv);
+  const safeAtrLen = Number.isFinite(rawAtrLen)
+    ? Math.max(1, Math.min(50, Math.round(rawAtrLen)))
+    : Math.max(1, sym.config.atrLen || 5);
+  const safeAtrDiv = Number.isFinite(rawAtrDiv)
+    ? Math.max(0.5, Math.min(50, Number(rawAtrDiv.toFixed(2))))
+    : Math.max(0.5, sym.config.atrDiv || 5);
+
+  const rawCandles = candleCache[epic] || [];
+  const finalizedCandles =
+    rawCandles.length > 1 && rawCandles[rawCandles.length - 1].confirmed === false
+      ? rawCandles.slice(0, -1).filter(c => c.confirmed !== false)
+      : rawCandles.filter(c => c.confirmed !== false);
+
+  if (!finalizedCandles.length) {
+    return res.json({
+      ok: true,
+      epic,
+      atrLen: safeAtrLen,
+      atrDiv: safeAtrDiv,
+      atr23h: sym.atr23h,
+      brickSize: sym.brickSize,
+      bricks: sym.bricksHistory || [],
+      trend: sym.trend,
+      greenRun: sym.greenRun,
+      redRun: sym.redRun,
+      lastClose: sym.lastClose,
+    });
+  }
+
+  const atrCalc = computeSessionAtrAndBrickSize(
+    finalizedCandles,
+    sym.tick,
+    safeAtrLen,
+    safeAtrDiv,
+    APPROVED_ATR_LOOKBACK_MINUTES
+  );
+  const bs = Math.max(sym.tick, atrCalc.brickSize || sym.brickSize || sym.tick);
+  let lc = computeCanonicalRenkoGridAnchor(finalizedCandles[0].close, bs, sym.tick);
+  let trend: 0 | 1 | -1 = 0;
+  let greenRun = 0;
+  let redRun = 0;
+  let totalBricks = 0;
+  const bricks: RenkoBrick[] = [];
+  const eps = 1e-9;
+  const cnt = (x: number) => Math.floor(x / bs + eps);
+
+  for (let i = 0; i < finalizedCandles.length; i++) {
+    const c = finalizedCandles[i];
+    const up = c.close - lc;
+    const dn = lc - c.close;
+    let dir: 0 | 1 | -1 = 0;
+    let n = 0;
+    let startLv = lc;
+
+    if (trend === 0) {
+      if (up >= bs - eps && up >= dn) {
+        dir = 1;
+        n = cnt(up);
+        startLv = lc;
+      } else if (dn >= bs - eps) {
+        dir = -1;
+        n = cnt(dn);
+        startLv = lc;
+      }
+    } else if (trend === 1) {
+      if (up >= bs - eps) {
+        dir = 1;
+        n = cnt(up);
+        startLv = lc;
+      } else if (dn >= 2 * bs - eps) {
+        dir = -1;
+        n = cnt(dn) - 1;
+        startLv = lc - bs;
+      }
+    } else {
+      if (dn >= bs - eps) {
+        dir = -1;
+        n = cnt(dn);
+        startLv = lc;
+      } else if (up >= 2 * bs - eps) {
+        dir = 1;
+        n = cnt(up) - 1;
+        startLv = lc + bs;
+      }
+    }
+
+    if (n > 0 && dir !== 0) {
+      const cappedN = Math.min(n, 500);
+      const offsetK = n - cappedN;
+      for (let k = offsetK; k < n; k++) {
+        const bOpen = rnd(startLv + dir * k * bs, sym.tick);
+        const bClose = rnd(startLv + dir * (k + 1) * bs, sym.tick);
+        totalBricks += 1;
+        const brickCloseTs = c.timestamp + BAR_INTERVAL_SEC;
+        const timeStr = formatDubaiTime(new Date(brickCloseTs * 1000), {
+          hour12: false,
+          includeSeconds: false,
+          includeZone: false,
+        });
+        bricks.push({
+          index: totalBricks,
+          direction: dir,
+          open: bOpen,
+          close: bClose,
+          high: Math.max(bOpen, bClose),
+          low: Math.min(bOpen, bClose),
+          time: timeStr,
+          timestamp: brickCloseTs,
+          confirmed: true,
+        });
+      }
+      lc = rnd(startLv + dir * n * bs, sym.tick);
+      trend = dir;
+      if (dir === 1) {
+        greenRun += n;
+        redRun = 0;
+      } else {
+        redRun += n;
+        greenRun = 0;
+      }
+    }
+  }
+
+  return res.json({
+    ok: true,
+    epic,
+    atrLen: safeAtrLen,
+    atrDiv: safeAtrDiv,
+    atr23h: atrCalc.atr23h,
+    brickSize: bs,
+    bricks: bricks.slice(-500),
+    trend: trend === 0 ? sym.trend : trend,
+    greenRun,
+    redRun,
+    lastClose: lc,
+  });
+});
+
 // ============================================================================
 // DYNAMIC CAPITAL.COM INSTRUMENT SEARCH, ADD & SAFE REMOVAL
 // ============================================================================
