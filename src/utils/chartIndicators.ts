@@ -37,6 +37,8 @@ export interface HilegaMilegaPoint {
   rsi: number | null;
   strengthWma: number | null;
   priceEma: number | null;
+  direction: 1 | -1 | 0 | null;
+  crossover: 'BULL' | 'BEAR' | null;
 }
 
 export interface SupertrendPoint {
@@ -213,12 +215,37 @@ export function computeHilegaMilega(
   const wmaArr = computeWma(rsiArr, strengthWmaLength);
   const emaArr = computeEma(rsiArr, priceEmaLength);
 
+  let lastNonZeroDir: 1 | -1 | null = null;
+
   for (let i = 0; i < bricks.length; i++) {
+    const rsi = Number.isFinite(rsiArr[i]) ? rsiArr[i] : null;
+    const strengthWma = Number.isFinite(wmaArr[i]) ? wmaArr[i] : null;
+    const priceEma = Number.isFinite(emaArr[i]) ? emaArr[i] : null;
+    const hasAll = rsi !== null && strengthWma !== null && priceEma !== null;
+    const isBull = hasAll && rsi > strengthWma && priceEma > strengthWma;
+    const isBear = hasAll && rsi < strengthWma && priceEma < strengthWma;
+    const direction: 1 | -1 | 0 | null = !hasAll ? null : isBull ? 1 : isBear ? -1 : 0;
+
+    let crossover: 'BULL' | 'BEAR' | null = null;
+    if (direction === 1) {
+      if (lastNonZeroDir === -1) {
+        crossover = 'BULL';
+      }
+      lastNonZeroDir = 1;
+    } else if (direction === -1) {
+      if (lastNonZeroDir === 1) {
+        crossover = 'BEAR';
+      }
+      lastNonZeroDir = -1;
+    }
+
     map.set(bricks[i].index, {
       brickIndex: bricks[i].index,
-      rsi: Number.isFinite(rsiArr[i]) ? rsiArr[i] : null,
-      strengthWma: Number.isFinite(wmaArr[i]) ? wmaArr[i] : null,
-      priceEma: Number.isFinite(emaArr[i]) ? emaArr[i] : null,
+      rsi,
+      strengthWma,
+      priceEma,
+      direction,
+      crossover,
     });
   }
   return map;

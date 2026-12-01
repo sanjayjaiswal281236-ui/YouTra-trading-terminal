@@ -287,6 +287,49 @@ html[data-theme="light"][data-high-contrast="true"] {
   pointer-events: none;
 }
 
+/* Hilega-Milega Crossover 3D Blue Brick */
+.renko-brick-3d-crossover {
+  background: linear-gradient(160deg, #60a5fa 0%, #2563eb 52%, #1d4ed8 100%);
+  border-top: 1px solid #dbeafe;
+  border-left: 1px solid #93c5fd;
+  border-right: 1px solid #1e40af;
+  border-bottom: 1px solid #1e3a8a;
+  box-shadow:
+    2px 2px 6px rgba(37, 99, 235, 0.55),
+    inset 0 1px 0 rgba(255, 255, 255, 0.35);
+}
+
+/* Top extruded bevel face (HM Crossover Blue) */
+.renko-brick-3d-crossover::before {
+  content: "";
+  position: absolute;
+  top: -3.5px;
+  left: 1.5px;
+  right: -2px;
+  height: 3.5px;
+  background: linear-gradient(90deg, #93c5fd 0%, #60a5fa 70%, #2563eb 100%);
+  transform: skewX(-40deg);
+  transform-origin: bottom left;
+  border-radius: 1px 1px 0 0;
+  border-top: 1px solid rgba(219, 234, 254, 0.9);
+  pointer-events: none;
+}
+
+/* Right extruded depth face (HM Crossover Blue) */
+.renko-brick-3d-crossover::after {
+  content: "";
+  position: absolute;
+  top: -2px;
+  bottom: 1.5px;
+  right: -3.5px;
+  width: 3.5px;
+  background: linear-gradient(180deg, #2563eb 0%, #1d4ed8 65%, #1e3a8a 100%);
+  transform: skewY(-40deg);
+  transform-origin: top left;
+  border-radius: 0 1px 1px 0;
+  pointer-events: none;
+}
+
 /* ============================================================================
    2D FLAT RENKO BRICKS (Ultra-sharp institutional trading view option)
    ============================================================================ */
@@ -310,6 +353,12 @@ html[data-theme="light"][data-high-contrast="true"] {
 .renko-brick-2d-bear {
   background-color: #f43f5e;
   border: 1px solid #fda4af;
+}
+
+.renko-brick-2d-crossover {
+  background-color: #2563eb;
+  border: 1px solid #93c5fd;
+  box-shadow: 0 0 6px rgba(59, 130, 246, 0.45);
 }
 
 /* Reversal Pivot Highlight Badge on Brick */

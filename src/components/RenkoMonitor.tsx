@@ -372,13 +372,29 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
   const [indicatorsState, setIndicatorsState] = useState<ChartIndicatorsState>(() => {
     if (typeof window !== 'undefined') {
       try {
-        const raw = localStorage.getItem('youtra_chart_indicators_v1');
-        if (raw) {
-          const parsed = JSON.parse(raw);
+        const rawV2 = localStorage.getItem('youtra_chart_indicators_v2');
+        if (rawV2) {
+          const parsed = JSON.parse(rawV2);
           return {
             hilegaMilega: {
               ...DEFAULT_CHART_INDICATORS_STATE.hilegaMilega,
               ...(parsed?.hilegaMilega || {}),
+            },
+            supertrend: {
+              ...DEFAULT_CHART_INDICATORS_STATE.supertrend,
+              ...(parsed?.supertrend || {}),
+            },
+          };
+        }
+        // Migrate v1 custom lengths while ensuring Hilega-Milega starts ON by default on charts
+        const rawV1 = localStorage.getItem('youtra_chart_indicators_v1');
+        if (rawV1) {
+          const parsed = JSON.parse(rawV1);
+          return {
+            hilegaMilega: {
+              ...DEFAULT_CHART_INDICATORS_STATE.hilegaMilega,
+              ...(parsed?.hilegaMilega || {}),
+              enabled: true,
             },
             supertrend: {
               ...DEFAULT_CHART_INDICATORS_STATE.supertrend,
@@ -395,7 +411,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
   useEffect(() => {
     if (typeof window !== 'undefined') {
       try {
-        localStorage.setItem('youtra_chart_indicators_v1', JSON.stringify(indicatorsState));
+        localStorage.setItem('youtra_chart_indicators_v2', JSON.stringify(indicatorsState));
       } catch {
         // Ignore storage quota errors
       }
@@ -4029,6 +4045,21 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                   <span className="text-gray-600 dark:text-slate-300">
                     C: <strong className="text-gray-900 dark:text-white">${fmtPrice(hoveredBrick.close, activeSymbol.tick)}</strong>
                   </span>
+                  {(() => {
+                    const hmPt = indicatorsState.hilegaMilega.enabled
+                      ? hilegaMilegaMap.get(hoveredBrick.index)
+                      : undefined;
+                    if (!hmPt?.crossover) return null;
+                    return (
+                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-blue-600/20 border border-blue-500/60 text-blue-700 dark:text-blue-300 font-extrabold text-[10px]">
+                        <span className="w-1.5 h-1.5 rounded-full bg-blue-500" />
+                        {hmPt.crossover === 'BULL' ? 'HM BULL CROSSOVER' : 'HM BEAR CROSSOVER'}
+                        {hmPt.rsi !== null && hmPt.priceEma !== null && hmPt.strengthWma !== null
+                          ? ` (RSI ${hmPt.rsi.toFixed(1)} · EMA ${hmPt.priceEma.toFixed(1)} · WMA ${hmPt.strengthWma.toFixed(1)})`
+                          : ''}
+                      </span>
+                    );
+                  })()}
                   {activeSymbol.formingBrick && (
                     <span className="text-amber-700 dark:text-amber-300">
                       · Forming: <strong>{activeSymbol.formingBrick.progressPct}%</strong> ($
@@ -4685,11 +4716,21 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                       newlyConfirmedIdx !== undefined &&
                       brick.index === newlyConfirmedIdx;
 
+                    const hmPoint = indicatorsState.hilegaMilega.enabled
+                      ? hilegaMilegaMap.get(brick.index)
+                      : undefined;
+                    const hmCrossover = hmPoint?.crossover ?? null;
+                    const isHmCrossover = hmCrossover !== null;
+
                     const is3D = chartDimension === '3d';
                     const brickThemeClass = is3D
-                      ? isGreen
+                      ? isHmCrossover
+                        ? 'renko-brick-3d renko-brick-3d-crossover'
+                        : isGreen
                         ? 'renko-brick-3d renko-brick-3d-bull'
                         : 'renko-brick-3d renko-brick-3d-bear'
+                      : isHmCrossover
+                      ? 'renko-brick-2d renko-brick-2d-crossover'
                       : isGreen
                       ? 'renko-brick-2d renko-brick-2d-bull'
                       : 'renko-brick-2d renko-brick-2d-bear';
@@ -4698,6 +4739,11 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                       <div
                         key={brick.index}
                         onMouseEnter={() => setHoveredBrickIdx(brick.index)}
+                        title={
+                          isHmCrossover
+                            ? `HM ${hmCrossover === 'BULL' ? 'Bullish' : 'Bearish'} Crossover · #${brick.index} (${brick.time})`
+                            : undefined
+                        }
                         style={{
                           left: `${slotLeftPct}%`,
                           top: `${topPct}%`,
