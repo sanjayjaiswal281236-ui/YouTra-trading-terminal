@@ -54,6 +54,7 @@ export interface ExnessTradingSnapshot {
   usedMargin: number;
   unrealizedPnl: number;
   currency: string;
+  leverage?: number;
   positions: ExnessPositionItem[];
   orders: ExnessPendingOrderItem[];
   raw: Record<string, any>;
@@ -519,6 +520,50 @@ function num(v: any, fallback = 0): number {
   return Number.isFinite(n) ? n : fallback;
 }
 
+/**
+ * Parses Exness leverage values across all formats returned by Exness APIs:
+ * - numeric (e.g., 500, 2000, or Exness Unlimited sentinel 2100000000)
+ * - ratio strings (e.g., "1:2000", "1 : 500", "2000:1", "1/2000", "2000x")
+ * - unlimited strings (e.g., "unlimited", "1:unlimited", "inf")
+ * - objects (e.g., { numerator: 1, denominator: 2000 } or { value: 2000 })
+ * Returns capped conservative leverage (max 2000) or `fallback` when absent/unparseable.
+ */
+export function parseExnessLeverage(v: any, fallback = 0): number {
+  if (v == null) return fallback;
+  if (typeof v === 'number') {
+    if (!Number.isFinite(v) || v <= 0) return fallback;
+    return Math.max(1, Math.min(2000, Math.round(v)));
+  }
+  if (typeof v === 'string') {
+    const s = v.trim().toLowerCase();
+    if (!s) return fallback;
+    if (s.includes('unlimit') || s.includes('inf')) return 2000;
+    const ratioMatch = s.match(/(\d+(?:\.\d+)?)\s*[:/]\s*(\d+(?:\.\d+)?)/);
+    if (ratioMatch) {
+      const a = Number(ratioMatch[1]);
+      const b = Number(ratioMatch[2]);
+      const lev = Math.max(a, b);
+      if (Number.isFinite(lev) && lev > 0) return Math.max(1, Math.min(2000, Math.round(lev)));
+    }
+    const plain = Number(s.replace(/x$/i, '').replace(/,/g, ''));
+    if (Number.isFinite(plain) && plain > 0) {
+      return Math.max(1, Math.min(2000, Math.round(plain)));
+    }
+    return fallback;
+  }
+  if (typeof v === 'object') {
+    const cand =
+      v.denominator ??
+      v.leverage ??
+      v.max_leverage ??
+      v.ratio ??
+      v.value ??
+      v.numerator;
+    return parseExnessLeverage(cand, fallback);
+  }
+  return fallback;
+}
+
 export async function getExnessAccountDetails(
   creds: ExnessCredentials
 ): Promise<
@@ -540,13 +585,22 @@ export async function getExnessAccountDetails(
     };
   }
   const d = res.data.account || res.data;
+  const parsedLeverage = parseExnessLeverage(
+    d.leverage ??
+      d.account_leverage ??
+      d.leverage_ratio ??
+      d.max_leverage ??
+      d.leverage_size ??
+      res.data?.leverage,
+    0
+  );
   return {
     ok: true,
     accessPoint: res.accessPoint || creds.accessPoint || '',
     details: {
       accountId,
       currency: String(d.currency || d.account_currency || 'USD').toUpperCase(),
-      leverage: num(d.leverage, 100),
+      leverage: parsedLeverage,
       tradeMode: String(d.trade_mode || 'enabled'),
       accountStatus: String(d.account_status || 'active'),
       raw: d,
@@ -890,6 +944,11 @@ export async function getExnessTradingSnapshot(
       ? equity - balance
       : unrealizedFromPos;
 
+  const snapshotLeverage = parseExnessLeverage(
+    acct.leverage ?? acct.account_leverage ?? acct.leverage_ratio ?? acct.max_leverage ?? root?.leverage,
+    0
+  );
+
   return {
     ok: true,
     accessPoint: res.accessPoint || creds.accessPoint || '',
@@ -900,6 +959,7 @@ export async function getExnessTradingSnapshot(
       usedMargin: Number(usedMargin.toFixed(2)),
       unrealizedPnl: Number(unrealizedPnl.toFixed(2)),
       currency: String(acct.currency || 'USD').toUpperCase(),
+      leverage: snapshotLeverage > 0 ? snapshotLeverage : undefined,
       positions,
       orders,
       raw: root,

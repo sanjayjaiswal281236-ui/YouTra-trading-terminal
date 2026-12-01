@@ -30,6 +30,7 @@ import {
   validateExnessAccountId,
   validateExnessBaseUrl,
   loadExnessSigningKey,
+  parseExnessLeverage,
   type ExnessCredentials,
   type ExnessInstrumentCondition,
 } from './server/exnessClient';
@@ -2802,7 +2803,7 @@ async function hydrateBrokerAccountsFromFirestore(): Promise<number> {
         riskMode: 'percent_capital',
         riskPercent: 1.0,
         maxMarginAllocationUsd: getConfiguredMaxMarginAllocationUsd(),
-        leverage: 100,
+        leverage: 0,
         symbols: Array.isArray(doc.symbols) && doc.symbols.length > 0 ? doc.symbols : getActiveEpics(),
         circuitBreaker: false,
         connectedAt: doc.updatedAt || new Date().toISOString(),
@@ -8008,7 +8009,12 @@ async function syncSingleMemberAccount(acct: LivePortfolio): Promise<{ ok: boole
     }
     acct.exnessAccessPoint = exSync.accessPoint;
     acct.currency = exSync.snapshot.currency || exSync.details.currency || 'USD';
-    acct.leverage = exSync.details.leverage || acct.leverage || 100;
+    const syncedExLev = exSync.details.leverage || exSync.snapshot.leverage || 0;
+    if (syncedExLev > 0) {
+      acct.leverage = syncedExLev;
+    } else if (!acct.leverage || acct.leverage <= 0) {
+      acct.leverage = 2000;
+    }
     acct.balance = exSync.snapshot.balance;
     acct.equity = exSync.snapshot.equity;
     acct.availableMargin = exSync.snapshot.freeMargin;
@@ -14640,6 +14646,31 @@ export function evaluateHilegaMilegaGate(sym: SymbolMarket): {
 }
 
 /**
+ * Dual ST + HM Aligned Mode (AUTO only):
+ * Strictly active ONLY when BOTH Supertrend (`useSupertrend`) AND Hilega-Milega (`useHilegaMilega`)
+ * are enabled in AUTO mode and both indicators agree on direction on the latest confirmed brick.
+ * - Returns  1 ('BUY')  when ST & HM both pass BUY  (close > ST && RSI > WMA && EMA > WMA)
+ * - Returns -1 ('SELL') when ST & HM both pass SELL (close < ST && RSI < WMA && EMA < WMA)
+ * - Returns null otherwise (falls back to standard brick-color qualification).
+ * Allows entering/flipping in the agreed ST+HM direction without waiting for a same-color Renko brick.
+ */
+export function getDualStHmAlignedDirection(
+  sym: SymbolMarket,
+  stGate?: ReturnType<typeof evaluateSupertrendGate>,
+  hmGate?: ReturnType<typeof evaluateHilegaMilegaGate>
+): 1 | -1 | null {
+  if (!sym.config.autoMode || !sym.config.useSupertrend || !sym.config.useHilegaMilega) {
+    return null;
+  }
+  if (sym.totalBricks < 1) return null;
+  const st = stGate ?? evaluateSupertrendGate(sym);
+  const hm = hmGate ?? evaluateHilegaMilegaGate(sym);
+  if (st.buyEntryPassed && hm.buyEntryPassed) return 1;
+  if (st.sellEntryPassed && hm.sellEntryPassed) return -1;
+  return null;
+}
+
+/**
  * STEP 1 OF TWO-LEG STRATEGY: Submit Leg 1 (BUY 1 or SELL 1) as a genuine LIMIT working order
  * after 2 consecutive confirmed bricks close.
  * - AUTO bucket (`bucket === 'AUTO'`): Leg 1 carries 5-brick Take Profit (`leg1TargetTp`) and NO Stop Loss (`sl: null`).
@@ -16037,6 +16068,13 @@ export function computeSignalKeyForSymbol(sym: SymbolMarket): string | null {
   const confirmed = Array.isArray(sym.bricksHistory)
     ? sym.bricksHistory.filter(b => b.confirmed !== false)
     : [];
+  const dualDir = getDualStHmAlignedDirection(sym);
+  if (dualDir !== null && sym.trend !== dualDir) {
+    const latestBrick = confirmed.length > 0 ? confirmed[confirmed.length - 1] : null;
+    const idx = latestBrick?.index ?? Math.max(1, sym.totalBricks);
+    const tsPart = latestBrick && latestBrick.timestamp > 0 ? `@${latestBrick.timestamp}` : '';
+    return `${dualDir === 1 ? 'BUY' : 'SELL'}-${idx}${tsPart}`;
+  }
   if (sym.trend === 1 && sym.greenRun >= gBuy) {
     const startIdx = Math.max(1, sym.totalBricks - sym.greenRun + 1);
     const runStartBrick =
@@ -16093,15 +16131,17 @@ function updateDiagnosticsForSymbol(
   const acctCurrency = ownerAcct?.currency || 'USD';
   const fxConv = isCurrencyConversionSupported(specs?.currency || 'USD', acctCurrency);
 
-  const dir: 'BUY' | 'SELL' = sym.trend === 1 ? 'BUY' : 'SELL';
+  const stGate = evaluateSupertrendGate(sym);
+  const hmGate = evaluateHilegaMilegaGate(sym);
+  const dualAlignedDir = getDualStHmAlignedDirection(sym, stGate, hmGate);
+  const effectiveDiagTrend: 1 | -1 = dualAlignedDir ?? sym.trend;
+  const dir: 'BUY' | 'SELL' = effectiveDiagTrend === 1 ? 'BUY' : 'SELL';
   const entry1 = dir === 'BUY' ? sym.buy1Stop : sym.sell1Stop;
   const entry2 = dir === 'BUY' ? sym.buy2Limit : sym.sell2Limit;
   const stopLv = dir === 'BUY' ? sym.longRevExit : sym.shortRevExit;
   const tpLv = dir === 'BUY' ? sym.longTp : sym.shortTp;
 
-  const stGate = evaluateSupertrendGate(sym);
   const stEntryPassed = dir === 'BUY' ? stGate.buyEntryPassed : stGate.sellEntryPassed;
-  const hmGate = evaluateHilegaMilegaGate(sym);
   const hmEntryPassed = dir === 'BUY' ? hmGate.buyEntryPassed : hmGate.sellEntryPassed;
   const { gBuy: effGBuy, rSell: effRSell } = getEffectiveRequiredBricks(
     sym.config,
@@ -16128,7 +16168,9 @@ function updateDiagnosticsForSymbol(
     : [];
   const latestConfirmedBrick = confirmedBricks.length > 0 ? confirmedBricks[confirmedBricks.length - 1] : null;
   let firstQualBrick: RenkoBrick | null = null;
-  if (sym.trend === 1 && sym.greenRun >= effGBuy && confirmedBricks.length >= sym.greenRun) {
+  if (dualAlignedDir !== null && sym.trend !== dualAlignedDir) {
+    firstQualBrick = latestConfirmedBrick;
+  } else if (sym.trend === 1 && sym.greenRun >= effGBuy && confirmedBricks.length >= sym.greenRun) {
     const firstQualIdx = confirmedBricks.length - (sym.greenRun - effGBuy + 1);
     firstQualBrick = firstQualIdx >= 0 && firstQualIdx < confirmedBricks.length ? confirmedBricks[firstQualIdx] : latestConfirmedBrick;
   } else if (sym.trend === -1 && sym.redRun >= effRSell && confirmedBricks.length >= sym.redRun) {
@@ -16162,7 +16204,11 @@ function updateDiagnosticsForSymbol(
   diag.greenRun = sym.greenRun;
   diag.redRun = sym.redRun;
   diag.qualificationStatus =
-    sym.trend === 1 && sym.greenRun >= effGBuy
+    dualAlignedDir === 1
+      ? 'QUALIFIED_LONG'
+      : dualAlignedDir === -1
+      ? 'QUALIFIED_SHORT'
+      : sym.trend === 1 && sym.greenRun >= effGBuy
       ? 'QUALIFIED_LONG'
       : sym.trend === -1 && sym.redRun >= effRSell
       ? 'QUALIFIED_SHORT'
@@ -16721,9 +16767,15 @@ export async function initiateUnifiedStrategyExecution(params: {
   }
 
   // Re-verify signal qualification against authoritative Renko brick state
+  // When BOTH Supertrend and Hilega-Milega are ON in AUTO mode and agree on direction,
+  // allow entering in that aligned direction without waiting for a matching brick color.
+  const dualAlignedDirExec = bucket === 'AUTO' ? getDualStHmAlignedDirection(sym) : null;
+  const isDualStHmAlignedExec =
+    dualAlignedDirExec !== null &&
+    ((direction === 'BUY' && dualAlignedDirExec === 1) || (direction === 'SELL' && dualAlignedDirExec === -1));
   const isQualifiedLong = sym.trend === 1 && sym.greenRun >= gBuy;
   const isQualifiedShort = sym.trend === -1 && sym.redRun >= rSell;
-  const isDirectionQualified = direction === 'BUY' ? isQualifiedLong : isQualifiedShort;
+  const isDirectionQualified = (direction === 'BUY' ? isQualifiedLong : isQualifiedShort) || isDualStHmAlignedExec;
 
   if (!isDirectionQualified) {
     const req = direction === 'BUY' ? `${gBuy}G` : `${rSell}R`;
@@ -16744,8 +16796,8 @@ export async function initiateUnifiedStrategyExecution(params: {
         stGate.value === null
           ? `Supertrend filter enabled on ${epic}, but Supertrend value is unavailable (fail-closed).`
           : direction === 'BUY'
-          ? `Supertrend BUY entry filter not satisfied for ${epic}: qualifying green candle close ($${lc}) must be above Supertrend ($${stGate.value}).`
-          : `Supertrend SELL entry filter not satisfied for ${epic}: qualifying red candle close ($${lc}) must be below Supertrend ($${stGate.value}).`;
+          ? `Supertrend BUY entry filter not satisfied for ${epic}: qualifying candle close ($${lc}) must be above Supertrend ($${stGate.value}).`
+          : `Supertrend SELL entry filter not satisfied for ${epic}: qualifying candle close ($${lc}) must be below Supertrend ($${stGate.value}).`;
       return {
         ok: false,
         category: 'BROKER_REJECTED',
@@ -16774,13 +16826,13 @@ export async function initiateUnifiedStrategyExecution(params: {
   }
 
   if (direction === 'BUY') {
-    const remGreen = Math.max(0, gBuy - sym.greenRun);
+    const remGreen = isDualStHmAlignedExec ? 0 : Math.max(0, gBuy - sym.greenRun);
     sym.buy1Stop = rnd(lc + remGreen * bs, sym.tick);
     sym.buy2Limit = rnd(sym.buy1Stop - bs * 0.5, sym.tick);
     sym.longTp = rnd(sym.buy1Stop + 5 * bs, sym.tick);
     sym.longRevExit = rnd(lc - (rExit + 1) * bs, sym.tick);
   } else {
-    const remRed = Math.max(0, rSell - sym.redRun);
+    const remRed = isDualStHmAlignedExec ? 0 : Math.max(0, rSell - sym.redRun);
     sym.sell1Stop = rnd(lc - remRed * bs, sym.tick);
     sym.sell2Limit = rnd(sym.sell1Stop + bs * 0.5, sym.tick);
     sym.shortTp = rnd(sym.sell1Stop - 5 * bs, sym.tick);
@@ -18254,10 +18306,17 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
     Number(latestBrickForExit?.timestamp || 0),
     Number(sym.lastConfirmedCandleTs || 0)
   );
+  const isDualStHmAutoMode =
+    bucket === 'AUTO' && Boolean(sym.config.autoMode && sym.config.useSupertrend && sym.config.useHilegaMilega);
+  const preExitStGate = isDualStHmAutoMode ? evaluateSupertrendGate(sym) : undefined;
+  const preExitHmGate = isDualStHmAutoMode ? evaluateHilegaMilegaGate(sym) : undefined;
+  const preExitDualDir = isDualStHmAutoMode
+    ? getDualStHmAlignedDirection(sym, preExitStGate, preExitHmGate)
+    : null;
   const hasConfirmedOppositeTrendForAuto =
     bucket === 'AUTO' &&
-    ((ws.direction === 'BUY' && finalTrend === -1 && sym.redRun >= rExit) ||
-      (ws.direction === 'SELL' && finalTrend === 1 && sym.greenRun >= gCover));
+    ((ws.direction === 'BUY' && ((finalTrend === -1 && sym.redRun >= rExit) || preExitDualDir === -1)) ||
+      (ws.direction === 'SELL' && ((finalTrend === 1 && sym.greenRun >= gCover) || preExitDualDir === 1)));
   const shouldEvaluateReversalExit =
     hasActiveWave &&
     (newConfirmedBrickClosed ||
@@ -18265,24 +18324,25 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
       hasConfirmedOppositeTrendForAuto);
 
   if (shouldEvaluateReversalExit) {
-    const stGate = evaluateSupertrendGate(sym);
-    const hmGate = evaluateHilegaMilegaGate(sym);
+    const stGate = preExitStGate ?? evaluateSupertrendGate(sym);
+    const hmGate = preExitHmGate ?? evaluateHilegaMilegaGate(sym);
     // Reversal price dynamically tracks (rExit + 1) = 2 bricks from the confirmed brick close
     if (ws.direction === 'BUY') {
       ws.reversalExitPrice = rnd(lc - (rExit + 1) * bs, sym.tick);
       const confirmedRedReversal = finalTrend === -1 && sym.redRun >= rExit;
       // In AUTO mode, each active indicator gate (Supertrend / Hilega-Milega) must agree on reversal exit.
-      // When BOTH ST and HM are ON, BOTH must confirm SELL on the reversal brick close.
+      // When BOTH ST and HM are ON, exit immediately as soon as BOTH flip to SELL (even without waiting for a red brick).
       const stExitOk = bucket === 'AUTO' && sym.config.useSupertrend ? stGate.buyExitPassed : true;
       const hmExitOk = bucket === 'AUTO' && sym.config.useHilegaMilega ? hmGate.buyExitPassed : true;
-      if (confirmedRedReversal && stExitOk && hmExitOk) {
+      const shouldExitLong = isDualStHmAutoMode ? stExitOk && hmExitOk : confirmedRedReversal && stExitOk && hmExitOk;
+      if (shouldExitLong) {
         const exitTags: string[] = [];
         if (bucket === 'AUTO' && sym.config.useSupertrend) exitTags.push(`ST $${stGate.value}`);
         if (bucket === 'AUTO' && sym.config.useHilegaMilega) exitTags.push(`HM SELL (RSI ${hmGate.rsi}/EMA ${hmGate.ema} < WMA ${hmGate.wma})`);
         await closeAutonomousWaveForSymbol(
           epic,
           exitTags.length > 0
-            ? `Confirmed RED Reversal Renko Candle Closed (${sym.redRun}R @ $${lc} · ${exitTags.join(' + ')})`
+            ? `Confirmed ${confirmedRedReversal ? `RED Reversal (${sym.redRun}R` : `ST+HM Flip (`} @ $${lc} · ${exitTags.join(' + ')})`
             : `Confirmed RED Reversal Renko Candle Closed (${sym.redRun}R @ $${lc})`,
           bucket
         );
@@ -18292,14 +18352,15 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
       const confirmedGreenReversal = finalTrend === 1 && sym.greenRun >= gCover;
       const stExitOk = bucket === 'AUTO' && sym.config.useSupertrend ? stGate.sellExitPassed : true;
       const hmExitOk = bucket === 'AUTO' && sym.config.useHilegaMilega ? hmGate.sellExitPassed : true;
-      if (confirmedGreenReversal && stExitOk && hmExitOk) {
+      const shouldExitShort = isDualStHmAutoMode ? stExitOk && hmExitOk : confirmedGreenReversal && stExitOk && hmExitOk;
+      if (shouldExitShort) {
         const exitTags: string[] = [];
         if (bucket === 'AUTO' && sym.config.useSupertrend) exitTags.push(`ST $${stGate.value}`);
         if (bucket === 'AUTO' && sym.config.useHilegaMilega) exitTags.push(`HM BUY (RSI ${hmGate.rsi}/EMA ${hmGate.ema} > WMA ${hmGate.wma})`);
         await closeAutonomousWaveForSymbol(
           epic,
           exitTags.length > 0
-            ? `Confirmed GREEN Reversal Renko Candle Closed (${sym.greenRun}G @ $${lc} · ${exitTags.join(' + ')})`
+            ? `Confirmed ${confirmedGreenReversal ? `GREEN Reversal (${sym.greenRun}G` : `ST+HM Flip (`} @ $${lc} · ${exitTags.join(' + ')})`
             : `Confirmed GREEN Reversal Renko Candle Closed (${sym.greenRun}G @ $${lc})`,
           bucket
         );
@@ -18375,19 +18436,43 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
     return;
   }
 
-  // 6. Clear post-wave & signal-consumption locks once an opposite brick changes signal
-  if (bState.completedWaveDir[epic] === 1 && finalTrend === -1 && sym.redRun >= 1) {
-    bState.completedWaveDir[epic] = null;
-    bState.consumedSignalKeys[epic] = null;
-  } else if (bState.completedWaveDir[epic] === -1 && finalTrend === 1 && sym.greenRun >= 1) {
-    bState.completedWaveDir[epic] = null;
-    bState.consumedSignalKeys[epic] = null;
-  } else if (
-    bState.consumedSignalKeys[epic] &&
-    ((finalTrend === 1 && sym.greenRun >= 1 && bState.consumedSignalKeys[epic]!.startsWith('SELL')) ||
-      (finalTrend === -1 && sym.redRun >= 1 && bState.consumedSignalKeys[epic]!.startsWith('BUY')))
-  ) {
-    bState.consumedSignalKeys[epic] = null;
+  const stGateForEntry = evaluateSupertrendGate(sym);
+  const hmGateForEntry = evaluateHilegaMilegaGate(sym);
+  const dualAlignedDirForEntry = getDualStHmAlignedDirection(sym, stGateForEntry, hmGateForEntry);
+  const isDualStHmEntryMode = Boolean(sym.config.autoMode && sym.config.useSupertrend && sym.config.useHilegaMilega);
+  const effectiveTrendForSignal: 1 | -1 = dualAlignedDirForEntry ?? finalTrend;
+
+  // 6. Clear post-wave & signal-consumption locks once an opposite signal changes direction
+  // In dual ST+HM mode, ONLY clear a completed wave lock once BOTH ST & HM flip to the opposite direction
+  // (prevents infinite re-entry loops when a counter-color brick is used for entry).
+  if (isDualStHmEntryMode) {
+    if (bState.completedWaveDir[epic] === 1 && dualAlignedDirForEntry === -1) {
+      bState.completedWaveDir[epic] = null;
+      bState.consumedSignalKeys[epic] = null;
+    } else if (bState.completedWaveDir[epic] === -1 && dualAlignedDirForEntry === 1) {
+      bState.completedWaveDir[epic] = null;
+      bState.consumedSignalKeys[epic] = null;
+    } else if (
+      bState.consumedSignalKeys[epic] &&
+      ((dualAlignedDirForEntry === 1 && bState.consumedSignalKeys[epic]!.startsWith('SELL')) ||
+        (dualAlignedDirForEntry === -1 && bState.consumedSignalKeys[epic]!.startsWith('BUY')))
+    ) {
+      bState.consumedSignalKeys[epic] = null;
+    }
+  } else {
+    if (bState.completedWaveDir[epic] === 1 && finalTrend === -1 && sym.redRun >= 1) {
+      bState.completedWaveDir[epic] = null;
+      bState.consumedSignalKeys[epic] = null;
+    } else if (bState.completedWaveDir[epic] === -1 && finalTrend === 1 && sym.greenRun >= 1) {
+      bState.completedWaveDir[epic] = null;
+      bState.consumedSignalKeys[epic] = null;
+    } else if (
+      bState.consumedSignalKeys[epic] &&
+      ((finalTrend === 1 && sym.greenRun >= 1 && bState.consumedSignalKeys[epic]!.startsWith('SELL')) ||
+        (finalTrend === -1 && sym.redRun >= 1 && bState.consumedSignalKeys[epic]!.startsWith('BUY')))
+    ) {
+      bState.consumedSignalKeys[epic] = null;
+    }
   }
 
   const currentSignalKey = computeSignalKeyForSymbol(sym);
@@ -18395,8 +18480,8 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
     const waitIsSell = firstCrossoverWaitSignalKey[epic]!.startsWith('SELL');
     const waitIsBuy = firstCrossoverWaitSignalKey[epic]!.startsWith('BUY');
     const trendStillSameDir =
-      (waitIsSell && finalTrend === -1 && sym.redRun >= rSell) ||
-      (waitIsBuy && finalTrend === 1 && sym.greenRun >= gBuy);
+      (waitIsSell && ((finalTrend === -1 && sym.redRun >= rSell) || dualAlignedDirForEntry === -1)) ||
+      (waitIsBuy && ((finalTrend === 1 && sym.greenRun >= gBuy) || dualAlignedDirForEntry === 1));
     if (!trendStillSameDir) {
       firstCrossoverWaitSignalKey[epic] = null;
     } else if (currentSignalKey) {
@@ -18404,14 +18489,14 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
     }
   }
   if (modeSwitchAnchorSignalKey[epic] && !isSameRunSignalKey(modeSwitchAnchorSignalKey[epic], currentSignalKey)) {
-    // Only clear a mode-switch / cold-boot anchor once the Renko trend actually reverses out of the
+    // Only clear a mode-switch / cold-boot anchor once the Renko/ST+HM trend actually reverses out of the
     // anchored direction! Never drop the anchor simply because candle backfill shifted the brick index
     // (e.g., SELL-998@ts -> SELL-992@ts) inside the exact same continuous run.
     const anchorIsSell = modeSwitchAnchorSignalKey[epic]!.startsWith('SELL');
     const anchorIsBuy = modeSwitchAnchorSignalKey[epic]!.startsWith('BUY');
     const stillInAnchoredDirectionRun =
-      (anchorIsSell && finalTrend === -1 && sym.redRun >= rSell) ||
-      (anchorIsBuy && finalTrend === 1 && sym.greenRun >= gBuy);
+      (anchorIsSell && ((finalTrend === -1 && sym.redRun >= rSell) || dualAlignedDirForEntry === -1)) ||
+      (anchorIsBuy && ((finalTrend === 1 && sym.greenRun >= gBuy) || dualAlignedDirForEntry === 1));
     if (!stillInAnchoredDirectionRun) {
       modeSwitchAnchorSignalKey[epic] = null;
     } else if (currentSignalKey) {
@@ -18430,18 +18515,16 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
     ws.state === 'WAITING_FOR_SIGNAL' || ws.state === 'WAITING_FOR_NEXT_SIGNAL';
 
   let isQualifiedByBricks = false;
-  const stGateForEntry = evaluateSupertrendGate(sym);
-  const hmGateForEntry = evaluateHilegaMilegaGate(sym);
   let attemptedThisCycle = false;
   let execResultThisCycle: Awaited<ReturnType<typeof initiateUnifiedStrategyExecution>> | null = null;
-  let execDirectionThisCycle: 'BUY' | 'SELL' = finalTrend === 1 ? 'BUY' : 'SELL';
+  let execDirectionThisCycle: 'BUY' | 'SELL' = effectiveTrendForSignal === 1 ? 'BUY' : 'SELL';
 
   const isRunAlreadyConsumed = (sigKey: string | null): boolean => {
     if (!sigKey) return false;
     if (!bState.consumedSignalKeys[epic]) return false;
     return (
       isSameRunSignalKey(bState.consumedSignalKeys[epic], sigKey) ||
-      bState.completedWaveDir[epic] === finalTrend
+      bState.completedWaveDir[epic] === effectiveTrendForSignal
     );
   };
 
@@ -18464,7 +18547,7 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
     );
 
   const liveOwnerBroker = getSymbolOwnerBroker(epic);
-  const currentDirForGuard: 'BUY' | 'SELL' = finalTrend === 1 ? 'BUY' : 'SELL';
+  const currentDirForGuard: 'BUY' | 'SELL' = effectiveTrendForSignal === 1 ? 'BUY' : 'SELL';
   const sameDirectionLiveBrokerExposure = (!activeTestBrokerAdapter || liveOwnerBroker === 'EXNESS' || liveOwnerBroker === 'DHAN')
     ? getAllLiveBrokerPositionsForEpic(epic).filter(p => {
         if (p.epic !== epic || p.direction !== currentDirForGuard) return false;
@@ -18485,7 +18568,9 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
       if (liveSource && liveSource !== 'NONE' && liveSource !== 'CACHED_SEED' && coldBootAnchoredSourceByEpic[epic] !== liveSource) {
         coldBootAnchoredSourceByEpic[epic] = liveSource;
         const hasPreExistingQualifiedRun =
-          (finalTrend === 1 && sym.greenRun >= gBuy) || (finalTrend === -1 && sym.redRun >= rSell);
+          dualAlignedDirForEntry !== null ||
+          (finalTrend === 1 && sym.greenRun >= gBuy) ||
+          (finalTrend === -1 && sym.redRun >= rSell);
         if (hasPreExistingQualifiedRun && currentSignalKey && !isRunAlreadyConsumed(currentSignalKey) && !autoJustActivated) {
           modeSwitchAnchorSignalKey[epic] = currentSignalKey;
           addLog(
@@ -18529,8 +18614,8 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
       return true;
     };
 
-    if (finalTrend === 1) {
-      const remGreen = Math.max(0, gBuy - sym.greenRun);
+    if (effectiveTrendForSignal === 1) {
+      const remGreen = dualAlignedDirForEntry === 1 ? 0 : Math.max(0, gBuy - sym.greenRun);
       sym.buy1Stop = rnd(lc + remGreen * bs, sym.tick);
       sym.buy2Limit = rnd(sym.buy1Stop - bs * 0.5, sym.tick);
       sym.longTp = rnd(sym.buy1Stop + 5 * bs, sym.tick);
@@ -18539,7 +18624,7 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
       sym.sell2Limit = 0;
       sym.shortTp = 0;
       sym.shortRevExit = 0;
-      isQualifiedByBricks = sym.greenRun >= gBuy;
+      isQualifiedByBricks = dualAlignedDirForEntry === 1 || sym.greenRun >= gBuy;
       sym.isQualified =
         isQualifiedByBricks &&
         (!sym.config.autoMode || (stGateForEntry.buyEntryPassed && hmGateForEntry.buyEntryPassed));
@@ -18564,7 +18649,7 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
         });
       }
     } else {
-      const remRed = Math.max(0, rSell - sym.redRun);
+      const remRed = dualAlignedDirForEntry === -1 ? 0 : Math.max(0, rSell - sym.redRun);
       sym.sell1Stop = rnd(lc - remRed * bs, sym.tick);
       sym.sell2Limit = rnd(sym.sell1Stop + bs * 0.5, sym.tick);
       sym.shortTp = rnd(sym.sell1Stop - 5 * bs, sym.tick);
@@ -18573,7 +18658,7 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
       sym.buy2Limit = 0;
       sym.longTp = 0;
       sym.longRevExit = 0;
-      isQualifiedByBricks = sym.redRun >= rSell;
+      isQualifiedByBricks = dualAlignedDirForEntry === -1 || sym.redRun >= rSell;
       sym.isQualified =
         isQualifiedByBricks &&
         (!sym.config.autoMode || (stGateForEntry.sellEntryPassed && hmGateForEntry.sellEntryPassed));
@@ -18599,7 +18684,8 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
       }
     }
   } else {
-    isQualifiedByBricks = finalTrend === 1 ? sym.greenRun >= gBuy : sym.redRun >= rSell;
+    isQualifiedByBricks =
+      dualAlignedDirForEntry !== null || (finalTrend === 1 ? sym.greenRun >= gBuy : sym.redRun >= rSell);
   }
 
   // Re-evaluate post-submission wave status for accurate frozen state & diagnostics (strictly p.origin === 'AUTO')
@@ -18648,8 +18734,8 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
     }
   } else {
     const lastAttempt = bState.lastRejectedSignalAttempt[epic];
-    const stEntryPassedNow = finalTrend === 1 ? stGateForEntry.buyEntryPassed : stGateForEntry.sellEntryPassed;
-    const hmEntryPassedNow = finalTrend === 1 ? hmGateForEntry.buyEntryPassed : hmGateForEntry.sellEntryPassed;
+    const stEntryPassedNow = effectiveTrendForSignal === 1 ? stGateForEntry.buyEntryPassed : stGateForEntry.sellEntryPassed;
+    const hmEntryPassedNow = effectiveTrendForSignal === 1 ? hmGateForEntry.buyEntryPassed : hmGateForEntry.sellEntryPassed;
     if (!sym.config.autoMode) {
       decisionOutcome = 'SKIPPED';
       decisionReason = 'MANUAL_MODE';
@@ -20984,21 +21070,33 @@ function buildExnessBrokerSpecs(
 ): InstrumentBrokerSpecs {
   const nowIso = new Date().toISOString();
   const raw = cond.raw || {};
-  const rawLev = Number(raw.leverage ?? raw.max_leverage ?? acct.leverage ?? 200);
+  const cleanUpper = epic.toUpperCase();
+  const isCrypto = cleanUpper.includes('BTC') || cleanUpper.includes('ETH');
+  const defaultExLev = isCrypto ? 400 : 2000;
+  const tierLev = Array.isArray(raw.margin_tiers)
+    ? parseExnessLeverage(raw.margin_tiers[0]?.leverage ?? raw.margin_tiers[0]?.max_leverage, 0)
+    : Array.isArray(raw.leverage_tiers)
+    ? parseExnessLeverage(raw.leverage_tiers[0]?.leverage ?? raw.leverage_tiers[0]?.max_leverage, 0)
+    : 0;
+  const instLev = parseExnessLeverage(
+    raw.leverage ?? raw.max_leverage ?? raw.leverage_ratio ?? raw.account_leverage,
+    tierLev
+  );
+  const acctLev = parseExnessLeverage(acct.leverage, 0);
+  // Exness caps crypto instruments (BTC/ETH) at 1:400 even on 1:2000/Unlimited accounts
+  const resolvedLev = instLev > 0 ? instLev : acctLev > 0 ? (isCrypto ? Math.min(acctLev, 400) : acctLev) : defaultExLev;
   // Exness unlimited leverage (e.g. 2100000000) is capped at 2000 for conservative margin estimation
-  const effectiveLeverage =
-    Number.isFinite(rawLev) && rawLev > 0 ? Math.max(1, Math.min(2000, Math.round(rawLev))) : 200;
+  const effectiveLeverage = Math.max(1, Math.min(2000, Math.round(resolvedLev)));
   let marginFactorPct = Number((100 / effectiveLeverage).toFixed(6));
   const rawMarginRate = Number(raw.initial_margin_rate ?? raw.margin_rate ?? 0);
   if (Number.isFinite(rawMarginRate) && rawMarginRate > 0) {
     marginFactorPct = rawMarginRate < 1 ? Number((rawMarginRate * 100).toFixed(6)) : Number(rawMarginRate.toFixed(6));
   }
-  const cleanUpper = epic.toUpperCase();
-  const defaultContractSize = cleanUpper.startsWith('XAU')
+  const defaultContractSize = cleanUpper.includes('XAU')
     ? 100
-    : cleanUpper.startsWith('XAG')
+    : cleanUpper.includes('XAG')
       ? 5000
-      : cleanUpper.startsWith('BTC') || cleanUpper.startsWith('ETH')
+      : isCrypto
         ? 1
         : cleanUpper.includes('OIL')
           ? 1000
@@ -21308,8 +21406,19 @@ export async function syncPrimaryExnessBrokerState(
             return false;
           }
           exAcct.exnessAccessPoint = verified.accessPoint;
-          exAcct.leverage = verified.details.leverage || exAcct.leverage || 200;
+          const syncedPrimaryExLev = verified.details.leverage || verified.snapshot.leverage || 0;
+          if (syncedPrimaryExLev > 0) {
+            exAcct.leverage = syncedPrimaryExLev;
+          } else if (!exAcct.leverage || exAcct.leverage <= 0) {
+            exAcct.leverage = 2000;
+          }
           exAcct.currency = verified.snapshot.currency || verified.details.currency || 'USD';
+          addLog(
+            'INFO',
+            exAcct.name,
+            'EXNESS-API',
+            `[EXNESS ACCOUNT LEVERAGE SYNC] Account #${exAcct.accountId} leverage=1:${exAcct.leverage} (raw=${String(verified.details.raw?.leverage ?? verified.details.raw?.max_leverage ?? 'unspecified')}, currency=${exAcct.currency})`
+          );
           lastExnessAccountDetailsFetchTs.set(acctKey, nowMs);
           lastExnessSnapshotFetchTs.set(acctKey, nowMs);
           snapRes = { ok: true as const, snapshot: verified.snapshot, accessPoint: verified.accessPoint };
@@ -29449,7 +29558,8 @@ app.post('/api/bot/portfolios/:id/connection', async (req: Request, res: Respons
       });
     }
     acct.exnessAccessPoint = verified.accessPoint;
-    acct.leverage = verified.details.leverage || acct.leverage || 200;
+    const syncedReconnectExLev = verified.details.leverage || verified.snapshot.leverage || 0;
+    acct.leverage = syncedReconnectExLev > 0 ? syncedReconnectExLev : acct.leverage > 0 ? acct.leverage : 2000;
     acct.currency = verified.snapshot.currency || verified.details.currency || 'USD';
     acct.balance = verified.snapshot.balance;
     acct.equity = verified.snapshot.equity;
@@ -29942,7 +30052,7 @@ app.post('/api/brokers/exness/connect', async (req: Request, res: Response) => {
     existingEx.copyTradingEnabled = copyTradingEnabled;
     existingEx.lotMultiplier = lotMultiplier;
     existingEx.currency = verifyRes.snapshot.currency || verifyRes.details.currency || 'USD';
-    existingEx.leverage = verifyRes.details.leverage || 100;
+    existingEx.leverage = verifyRes.details.leverage || verifyRes.snapshot.leverage || existingEx.leverage || 2000;
     existingEx.balance = verifyRes.snapshot.balance;
     existingEx.equity = verifyRes.snapshot.equity;
     existingEx.availableMargin = verifyRes.snapshot.freeMargin;
@@ -29988,7 +30098,7 @@ app.post('/api/brokers/exness/connect', async (req: Request, res: Response) => {
       riskMode: 'percent_capital',
       riskPercent: 1.0,
       maxMarginAllocationUsd: getConfiguredMaxMarginAllocationUsd(),
-      leverage: verifyRes.details.leverage || 100,
+      leverage: verifyRes.details.leverage || verifyRes.snapshot.leverage || 2000,
       symbols: getActiveEpics(),
       circuitBreaker: false,
       connectedAt: nowIso,
