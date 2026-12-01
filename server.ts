@@ -24988,23 +24988,32 @@ app.post('/api/bot/symbol-config', async (req: Request, res: Response) => {
     lastRejectedSignalAttempt[epic] = null;
   }
 
-  // If Hilega-Milega was just turned ON mid-run while already in AUTO mode, anchor the current run
-  // so it never fires unexpectedly on an old brick — it waits cleanly for the next fresh signal.
-  if (toggledHmOn && sym.config.autoMode && !toggledToAuto) {
-    const curSigKey = computeSignalKeyForSymbol(sym);
-    if (curSigKey) {
-      modeSwitchAnchorSignalKey[epic] = curSigKey;
-      lastRejectedSignalAttempt[epic] = null;
-      addLog(
-        'INFO',
-        'Mode-Control',
-        epic,
-        `[HM_TOGGLE_ANCHOR] Hilega-Milega (AUTO) enabled mid-run on ${epic}; anchored current run ${curSigKey} — waiting for next fresh signal.`
-      );
+  // If Hilega-Milega was just turned ON mid-run while in AUTO mode, do NOT anchor/wait for a future reversal:
+  // clear any stale anchor/rejection guard on the current run so the bot immediately evaluates and places
+  // Buy 1 / Sell 1 on the existing brick close if HM (and ST when enabled) already qualify (with existing
+  // 5-brick Leg 1 TP, 3.5-brick Hard SL, and Leg 2 midpoint/trailing stop untouched).
+  if (toggledHmOn && sym.config.autoMode) {
+    modeSwitchAnchorSignalKey[epic] = null;
+    firstCrossoverWaitSignalKey[epic] = null;
+    lastRejectedSignalAttempt[epic] = null;
+    const curWsForHm = waveStates[epic];
+    const isWaveCurrentlyIdle =
+      !curWsForHm ||
+      curWsForHm.waveId === null ||
+      curWsForHm.state === 'WAITING_FOR_SIGNAL' ||
+      curWsForHm.state === 'WAITING_FOR_NEXT_SIGNAL';
+    if (isWaveCurrentlyIdle) {
+      consumedSignalKeys[epic] = null;
     }
+    addLog(
+      'INFO',
+      'Mode-Control',
+      epic,
+      `[HM_TOGGLE_IMMEDIATE_EVAL] Hilega-Milega (AUTO) enabled mid-run on ${epic}; evaluating existing brick close ($${sym.lastClose}) immediately for Buy 1 / Sell 1 entry.`
+    );
   }
 
-  const autoJustActivated = toggledToAuto || switchedToWhileHolds;
+  const autoJustActivated = toggledToAuto || switchedToWhileHolds || (toggledHmOn && sym.config.autoMode);
   if (candleCache[epic]?.length > 0) {
     if (atrChanged && sym.config.autoMode && !toggledToAuto) {
       // Recompute bricks read-only first, then anchor the recalculated run so changing ATR settings mid-run
