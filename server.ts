@@ -78,8 +78,6 @@ import {
   isCryptoInstrument,
   computeProtectionStatus,
   SpreadBaselineTracker,
-  computeHardCatastropheStopPrice,
-  computeLeg2TrailingStopCandidate,
 } from './server/protectionEngine';
 import type { ProtectionSettings, ProtectionStatusSnapshot } from './src/types/trading';
 import {
@@ -7734,9 +7732,9 @@ function resolveAndRecoverMultiBrokerPositionOwnership(params: {
     }
 
     // 2. Non-destructive recovery for an orphaned AUTO Leg 1 position on an AUTO-enabled symbol
-    // (when manual mode is deactivated and position carries exact YouTra 3.5-brick SL + 5-brick TP geometry).
+    // (when manual mode is deactivated and position carries exact YouTra 5-brick TP geometry).
     // Attached as TWO_LEG_ACTIVE with leg2Status='CANCELLED' so ZERO new broker orders are submitted while
-    // Leg 1 TP/SL/reversal exit management is cleanly restored.
+    // Leg 1 TP / reversal exit management is cleanly restored.
     if (
       !isAutoOwned &&
       !isManualStratOwned &&
@@ -7744,19 +7742,14 @@ function resolveAndRecoverMultiBrokerPositionOwnership(params: {
       autoWs &&
       (!autoWs.waveId || autoWs.state === 'WAITING_FOR_SIGNAL' || autoWs.state === 'WAITING_FOR_NEXT_SIGNAL') &&
       bs > 0 &&
-      brokerStop &&
-      brokerStop > 0 &&
       brokerTp &&
       brokerTp > 0
     ) {
-      const hardSlBricks = protectionSettings.hardSlBricks || 3.5;
-      const expSl = dir === 'BUY' ? openPrice - hardSlBricks * bs : openPrice + hardSlBricks * bs;
       const expTp = dir === 'BUY' ? openPrice + 5 * bs : openPrice - 5 * bs;
-      const slTol = Math.max(sym.tick * 15, bs * 0.35);
       const tpTol = Math.max(sym.tick * 15, bs * 0.35);
       const expLot1 = Number(sym.config.lot1Size || 0);
       const qtyMatches = expLot1 <= 0 || Math.abs(volume - expLot1) <= Math.max(expLot1 * 0.15, 1e-6);
-      if (qtyMatches && Math.abs(brokerStop - expSl) <= slTol && Math.abs(brokerTp - expTp) <= tpTol) {
+      if (qtyMatches && Math.abs(brokerTp - expTp) <= tpTol) {
         const recoveredWaveId = `wave-${appEpic}-recovered-${dealId}`;
         delete observedManualDealIds[dealId];
         registerAutonomousDeal({
@@ -7782,7 +7775,7 @@ function resolveAndRecoverMultiBrokerPositionOwnership(params: {
         autoWs.leg2PositionId = null;
         autoWs.leg2Status = 'CANCELLED';
         autoWs.leg2MidpointPrice = rnd(dir === 'BUY' ? openPrice - 0.5 * bs : openPrice + 0.5 * bs, sym.tick);
-        autoWs.brokerStopLevel = brokerStop;
+        autoWs.brokerStopLevel = brokerStop && brokerStop > 0 ? brokerStop : null;
         autoWs.brokerStopVerified = true;
         autoWs.reversalExitPrice = rnd(dir === 'BUY' ? openPrice - 2 * bs : openPrice + 2 * bs, sym.tick);
         autoWs.initiationMode = 'AUTO';
@@ -7795,7 +7788,7 @@ function resolveAndRecoverMultiBrokerPositionOwnership(params: {
           'SUCCESS',
           'Wave-State',
           appEpic,
-          `[AUTO_POSITION_RECOVERED] Re-attached orphaned AUTO ${dir} 1 position ${dealId} (@ $${openPrice}, SL $${brokerStop}, TP $${brokerTp}) -> TWO_LEG_ACTIVE (non-destructive, no new orders placed).`
+          `[AUTO_POSITION_RECOVERED] Re-attached orphaned AUTO ${dir} 1 position ${dealId} (@ $${openPrice}, TP $${brokerTp}) -> TWO_LEG_ACTIVE (non-destructive, no new orders placed).`
         );
         void persistDurableTradingStateForTransition(appEpic, 'AUTO_POSITION_RECOVERED').catch(() => {});
       }
@@ -10191,14 +10184,18 @@ function validateLimitOrderForBroker(
   maxQuoteAgeMs = 45000
 ): { valid: boolean; category: RejectionCategory; reason: string | null; quoteFresh: boolean } {
   const specs = instrumentBrokerSpecs[sym.epic];
+  const ownerBroker = getSymbolOwnerBroker(sym.epic);
+  // Exness polls every 25s (plus WAF cooldowns), Dhan via market feed; allow 120s window for non-Capital brokers
+  const effectiveMaxAgeMs = ownerBroker === 'CAPITAL_COM' ? maxQuoteAgeMs : Math.max(maxQuoteAgeMs, 120_000);
   const quoteTs = capitalQuoteTimestamps[sym.epic] || 0;
-  const quoteFresh = Boolean(activeTestBrokerAdapter) || (quoteTs > 0 && Date.now() - quoteTs <= maxQuoteAgeMs);
+  const quoteFresh = Boolean(activeTestBrokerAdapter) || (quoteTs > 0 && Date.now() - quoteTs <= effectiveMaxAgeMs);
 
   if (!quoteFresh) {
+    const brokerName = ownerBroker === 'EXNESS' ? 'Exness' : ownerBroker === 'DHAN' ? 'Dhan' : 'Capital.com';
     return {
       valid: false,
       category: 'INVALID_ORDER_PRICE',
-      reason: `Stale or missing Capital.com quote for ${sym.epic}`,
+      reason: `Stale or missing ${brokerName} quote for ${sym.epic}`,
       quoteFresh: false,
     };
   }
@@ -14890,31 +14887,11 @@ export async function submitAutonomousLeg1Order(
       }
     }
 
-    // 2b. Spread-Spike Guard (AUTO bucket only): block new entries when live spread exceeds configured multiple of calm baseline
-    if (bucket === 'AUTO' && !activeTestBrokerAdapter && protectionSettings.spreadGuardEnabled) {
-      const liveSpreadVal =
-        sym.bid > 0 && sym.ask > 0 ? Math.max(sym.tick, sym.ask - sym.bid) : sym.spread || sym.tick;
-      const spreadEval = spreadBaselineTracker.evaluate(sym.epic, liveSpreadVal, sym.tick, protectionSettings);
-      if (spreadEval.blocked) {
-        const reason = spreadEval.reason || `Spread spike exceeded ${protectionSettings.maxSpreadMultiplier}x baseline on ${sym.epic}`;
-        spreadGuardBlockedEpics[sym.epic] = {
-          spread: spreadEval.spread,
-          baseline: spreadEval.baseline,
-          multiplier: spreadEval.multiplier,
-          reason,
-        };
-        addLog('WARN', 'Spread-Guard', sym.epic, `[SPREAD_GUARD_BLOCKED] ${reason}`);
-        recordRejectedSignalAttempt(sym.epic, signalKey, sym.totalBricks, 'INVALID_ORDER_PRICE', reason, bucket);
-        resetWaveToIdleAfterRejection(sym.epic, sym, bucket);
-        savePersistentState();
-        return false;
-      } else {
-        delete spreadGuardBlockedEpics[sym.epic];
-      }
-    }
+    // Protection Guard (Spread-Spike Guard, Hard SL, Leg 2 Trailing) permanently removed across all brokers.
+    delete spreadGuardBlockedEpics[sym.epic];
 
     // 3. Protective Stop Loss validation:
-    // - AUTO bucket: Broker-side Hard Catastrophe Stop-Loss at configured brick multiple (default 3.5 B) when enabled.
+    // - AUTO bucket: No broker-side Hard SL (`targetStop = null`); managed via 5-brick Leg 1 TP + Renko/ST/HM reversal exits.
     // - MANUAL bucket: 1-brick reversal SL (`targetStop = rnd(ws.reversalExitPrice, sym.tick)`).
     let targetStop: number | null = null;
     const refEntryForStop = shouldFallbackToMarket
@@ -14944,24 +14921,8 @@ export async function submitAutonomousLeg1Order(
       }
       targetStop = candidateStop;
     } else {
-      if (protectionSettings.hardSlEnabled && leg1Bs > 0 && refEntryForStop > 0) {
-        const minStopDist = Math.max(
-          specs?.minStopOrProfitDistancePts || 0,
-          ((specs?.minStopOrProfitDistancePct || 0) / 100) * refEntryForStop
-        );
-        const hardStop = computeHardCatastropheStopPrice({
-          direction,
-          refEntryPrice: refEntryForStop,
-          brickSize: leg1Bs,
-          tick: sym.tick,
-          hardSlBricks: protectionSettings.hardSlBricks,
-          minStopDistance: minStopDist,
-        });
-        if (hardStop && hardStop > 0) {
-          targetStop = hardStop;
-          diag.proposedStopPrice = hardStop;
-        }
-      }
+      targetStop = null;
+      diag.proposedStopPrice = undefined;
       diag.brokerStopValid = true;
     }
 
@@ -15370,23 +15331,9 @@ export async function submitAutonomousLeg1Order(
             : rnd(mktRefPx - 5 * leg1Bs, sym.tick)
           : null;
       ws.leg1TargetTp = mktPlannedTp || 0;
-      if (bucket === 'AUTO' && protectionSettings.hardSlEnabled && leg1Bs > 0) {
-        const minStopDistMkt = Math.max(
-          specs?.minStopOrProfitDistancePts || 0,
-          ((specs?.minStopOrProfitDistancePct || 0) / 100) * mktRefPx
-        );
-        const mktHardStop = computeHardCatastropheStopPrice({
-          direction,
-          refEntryPrice: mktRefPx,
-          brickSize: leg1Bs,
-          tick: sym.tick,
-          hardSlBricks: protectionSettings.hardSlBricks,
-          minStopDistance: minStopDistMkt,
-        });
-        if (mktHardStop && mktHardStop > 0) {
-          targetStop = mktHardStop;
-          diag.proposedStopPrice = mktHardStop;
-        }
+      if (bucket === 'AUTO') {
+        targetStop = null;
+        diag.proposedStopPrice = undefined;
       }
 
       const mktIntentId =
@@ -15812,32 +15759,8 @@ export async function submitAutonomousLeg2Order(
       }
       targetStop = candidateStop;
     } else {
-      // AUTO Leg 2 shares the exact same broker-side Hard Catastrophe SL (3.5 B from Leg 1 entry)
-      if (protectionSettings.hardSlEnabled) {
-        const leg1Anchor = ws.leg1ActualEntryPrice > 0 ? ws.leg1ActualEntryPrice : ws.leg1SetupPrice;
-        const minStopDist2 = Math.max(
-          specs?.minStopOrProfitDistancePts || 0,
-          ((specs?.minStopOrProfitDistancePct || 0) / 100) * ws.leg2MidpointPrice
-        );
-        const sharedHardStop =
-          ws.brokerStopLevel && ws.brokerStopLevel > 0
-            ? rnd(ws.brokerStopLevel, sym.tick)
-            : computeHardCatastropheStopPrice({
-                direction: ws.direction,
-                refEntryPrice: leg1Anchor > 0 ? leg1Anchor : ws.leg2MidpointPrice,
-                brickSize: leg2Bs,
-                tick: sym.tick,
-                hardSlBricks: protectionSettings.hardSlBricks,
-                minStopDistance: minStopDist2,
-              });
-        if (sharedHardStop && sharedHardStop > 0) {
-          const isValidSide =
-            ws.direction === 'BUY' ? sharedHardStop < ws.leg2MidpointPrice : sharedHardStop > ws.leg2MidpointPrice;
-          if (isValidSide) {
-            targetStop = sharedHardStop;
-          }
-        }
-      }
+      // AUTO Leg 2 carries NO broker-side Hard SL (runner managed by Renko/ST/HM reversal exits)
+      targetStop = null;
       diag.brokerStopValid = true;
     }
 
@@ -18367,67 +18290,6 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
       }
     }
 
-    // 5b. Leg 2 Broker-Side Trailing Stop (AUTO runner only — locks profit once >= activationBricks in profit)
-    if (
-      bucket === 'AUTO' &&
-      protectionSettings.leg2TrailingEnabled &&
-      ws.waveId !== null &&
-      ws.direction !== null &&
-      ws.leg2Status === 'FILLED' &&
-      ws.leg2PositionId &&
-      ws.leg2ActualEntryPrice > 0 &&
-      newConfirmedBrickClosed &&
-      bs > 0
-    ) {
-      const leg2OpenPos = activeAutoOpen.find(
-        p => p.dealId === ws.leg2PositionId || p.id === ws.leg2PositionId
-      );
-      if (leg2OpenPos) {
-        const specsTrail = getAuthoritativeBrokerSpecs(epic);
-        const minStopDistTrail = Math.max(
-          specsTrail?.minStopOrProfitDistancePts || 0,
-          ((specsTrail?.minStopOrProfitDistancePct || 0) / 100) * (sym.cmp || lc)
-        );
-        const trailCandidate = computeLeg2TrailingStopCandidate({
-          direction: ws.direction,
-          entryPrice: ws.leg2ActualEntryPrice,
-          latestBrickClose: lc,
-          brickSize: bs,
-          tick: sym.tick,
-          currentSl: leg2OpenPos.brokerStopLevel || leg2OpenPos.sl || 0,
-          currentBid: sym.bid || sym.cmp,
-          currentAsk: sym.ask || sym.cmp,
-          activationBricks: protectionSettings.leg2TrailingActivationBricks,
-          distanceBricks: protectionSettings.leg2TrailingDistanceBricks,
-          useSupertrend: Boolean(sym.config.useSupertrend),
-          supertrendValue: stGate.value,
-          minStopDistance: minStopDistTrail,
-        });
-        if (trailCandidate && trailCandidate > 0) {
-          const trailUpd = await brokerUpdatePositionStopAndTp(
-            epic,
-            ws.leg2PositionId,
-            trailCandidate,
-            null,
-            undefined,
-            'AUTO'
-          );
-          if (trailUpd.ok) {
-            leg2OpenPos.sl = trailCandidate;
-            leg2OpenPos.brokerStopLevel = trailCandidate;
-            leg2OpenPos.brokerStopVerified = true;
-            ws.brokerStopLevel = trailCandidate;
-            ws.updatedAt = new Date().toISOString();
-            addLog(
-              'SUCCESS',
-              'Trailing-SL',
-              epic,
-              `[LEG2_TRAILING_SL] Trailed ${ws.direction} 2 broker SL -> $${trailCandidate} (Entry $${ws.leg2ActualEntryPrice}, Close $${lc}, Dist ${protectionSettings.leg2TrailingDistanceBricks}B).`
-            );
-          }
-        }
-      }
-    }
   }
 
   // For MANUAL bucket reconciliation, update sym.manualWaveState and return without altering AUTO signal generation
@@ -21275,7 +21137,12 @@ async function syncExnessCandlesAndQuoteForSymbol(
     }
 
     const liveBid = rnd(latestBidBar.close, sym.tick);
-    const estSpread = Math.max(sym.tick, latestAskPrice > liveBid ? latestAskPrice - liveBid : sym.spread || sym.tick * 2);
+    // Preserve last known real spread whenever ask candle is skipped or equal to bid
+    const prevRealSpread = Number.isFinite(sym.spread) && sym.spread > sym.tick ? sym.spread : 0;
+    const estSpread = Math.max(
+      sym.tick,
+      latestAskPrice > liveBid ? latestAskPrice - liveBid : prevRealSpread || sym.tick * 2
+    );
     const liveAsk = rnd(latestAskPrice > liveBid ? latestAskPrice : liveBid + estSpread, sym.tick);
     const liveCmp = rnd((liveBid + liveAsk) / 2, sym.tick);
 
@@ -21303,7 +21170,9 @@ async function syncExnessCandlesAndQuoteForSymbol(
 }
 
 function inferDefaultContractSize(epic: string): number {
-  const clean = String(epic || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const rawUpper = String(epic || '').trim().toUpperCase();
+  const withoutBrokerPrefix = rawUpper.replace(/^(EXN|DHAN)[_-]?/, '');
+  const clean = withoutBrokerPrefix.replace(/[^A-Z0-9]/g, '').replace(/M$/, '');
   if (clean.startsWith('XAU') || clean === 'GOLD') return 100;
   if (clean.startsWith('XAG') || clean === 'SILVER') return 5000;
   if (/^(BTC|ETH|SOL|XRP|LTC|ADA|DOGE|BNB|AVAX|DOT|LINK|BCH)/.test(clean)) return 1;

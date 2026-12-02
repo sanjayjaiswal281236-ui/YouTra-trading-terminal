@@ -23,14 +23,11 @@ import {
   SupportedBrokerType,
   SymbolStrategyConfig,
   ExternalManualPosition,
-  ProtectionSettings,
-  ProtectionStatusSnapshot,
 } from './types/trading';
 import { getSymbolBroker, resolvePortfolioBroker } from './utils/brokerScope';
 import { PublicAppUser, SubscriptionSettings } from './types/users';
 import { AlertOctagon } from 'lucide-react';
 import { NativeAppInstallerModal } from './components/NativeAppInstallerModal';
-import { ProtectionSettingsModal } from './components/ProtectionSettingsModal';
 import { AnimatedLogoIntro } from './components/AnimatedLogoIntro';
 import { SetupStatusPayload } from './components/SetupAndStatusWizard';
 import {
@@ -77,8 +74,6 @@ function TerminalWorkspace({
   const [manualExternalPositions, setManualExternalPositions] = useState<ExternalManualPosition[]>([]);
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [searchQuery, setSearchQuery] = useState<string>('');
-  const [protectionSettings, setProtectionSettings] = useState<ProtectionSettings | undefined>(undefined);
-  const [protectionStatus, setProtectionStatus] = useState<ProtectionStatusSnapshot | null>(null);
 
   const isAdmin = currentUser.role === 'admin';
   const validTabs: NavTabId[] = isAdmin
@@ -126,7 +121,6 @@ function TerminalWorkspace({
 
   const [showPanicModal, setShowPanicModal] = useState<boolean>(false);
   const [showNativeInstallerModal, setShowNativeInstallerModal] = useState<boolean>(false);
-  const [showProtectionModal, setShowProtectionModal] = useState<boolean>(false);
   const [lastSweepAt, setLastSweepAt] = useState<string | null>(null);
   const [snapshotAt, setSnapshotAt] = useState<string | null>(null);
   const initialSyncDone = useRef<boolean>(false);
@@ -164,8 +158,6 @@ function TerminalWorkspace({
         setLogs(data.logs || []);
         if (data.lastSweepAt !== undefined) setLastSweepAt(data.lastSweepAt || null);
         setSnapshotAt(data.snapshotAt || new Date().toISOString());
-        if (data.protectionSettings) setProtectionSettings(data.protectionSettings);
-        if (data.protectionStatus) setProtectionStatus(data.protectionStatus);
 
         let effectiveBroker = activeBrokerRef.current;
         if (!initialSyncDone.current) {
@@ -389,27 +381,6 @@ function TerminalWorkspace({
     }
   };
 
-  const handleSaveProtectionSettings = async (
-    next: Partial<ProtectionSettings>
-  ): Promise<boolean> => {
-    try {
-      const res = await apiFetch('/api/bot/protection-settings', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify(next),
-      });
-      if (!res.ok) return false;
-      const data = await res.json().catch(() => ({}));
-      if (data.protectionSettings) setProtectionSettings(data.protectionSettings);
-      if (data.protectionStatus) setProtectionStatus(data.protectionStatus);
-      await fetchBotStatus();
-      return true;
-    } catch (err) {
-      console.warn(err);
-      return false;
-    }
-  };
-
   const handleToggleUserTimer = async (enabled: boolean) => {
     onUserUpdated({ ...currentUser, weekendTimerEnabled: enabled });
     try {
@@ -423,9 +394,6 @@ function TerminalWorkspace({
         if (data.user) {
           onUserUpdated(data.user);
         }
-      }
-      if (isAdmin) {
-        await handleSaveProtectionSettings({ weekendShieldEnabled: enabled });
       }
     } catch (err) {
       console.warn(err);
@@ -689,9 +657,6 @@ function TerminalWorkspace({
           setSearchQuery('');
         }}
         onOpenBrokerTab={() => setActiveTab('broker')}
-        protectionSettings={protectionSettings}
-        protectionStatus={protectionStatus}
-        onOpenProtectionModal={() => setShowProtectionModal(true)}
         userTimerEnabled={currentUser.weekendTimerEnabled !== false}
         onToggleUserTimer={handleToggleUserTimer}
       />
@@ -725,7 +690,6 @@ function TerminalWorkspace({
             onClosePosition={handleClosePosition}
             onCloseAllPositions={handleCloseAllPositions}
             onRemoveInstrument={handleRemoveInstrument}
-            protectionSettings={protectionSettings}
             lastSweepAt={lastSweepAt}
             snapshotAt={snapshotAt}
           />
@@ -756,7 +720,6 @@ function TerminalWorkspace({
             onDeployPackage={handleDeployPackage}
             onClosePosition={handleClosePosition}
             onRemoveInstrument={handleRemoveInstrument}
-            protectionSettings={protectionSettings}
             embedded={false}
           />
         )}
@@ -837,16 +800,6 @@ function TerminalWorkspace({
         symbols={symbols}
         positions={positions}
         portfolios={portfolios}
-      />
-
-      <ProtectionSettingsModal
-        isOpen={showProtectionModal}
-        settings={protectionSettings}
-        isAdmin={isAdmin}
-        userTimerEnabled={currentUser.weekendTimerEnabled !== false}
-        onToggleUserTimer={handleToggleUserTimer}
-        onClose={() => setShowProtectionModal(false)}
-        onSave={handleSaveProtectionSettings}
       />
     </div>
   );

@@ -22,11 +22,9 @@ import {
   SymbolEpic,
   SupportedBrokerType,
   SymbolStrategyConfig,
-  ProtectionSettings,
 } from '../types/trading';
 import { PublicAppUser } from '../types/users';
 import { formatDubaiDateTime, formatDubaiAuditDateTime } from '../utils/dubaiTime';
-import { FALLBACK_PROTECTION_SETTINGS } from './ProtectionSettingsModal';
 import {
   ALL_BROKERS,
   getBrokerCurrencyCode,
@@ -39,12 +37,14 @@ import {
 } from '../utils/brokerScope';
 
 function inferClientContractSize(epic: string): number {
-  const clean = String(epic || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const rawUpper = String(epic || '').trim().toUpperCase();
+  const withoutBrokerPrefix = rawUpper.replace(/^(EXN|DHAN)[_-]?/, '');
+  const clean = withoutBrokerPrefix.replace(/[^A-Z0-9]/g, '').replace(/M$/, '');
   if (clean.startsWith('XAU') || clean === 'GOLD') return 100;
   if (clean.startsWith('XAG') || clean === 'SILVER') return 5000;
   if (/^(BTC|ETH|SOL|XRP|LTC|ADA|DOGE|BNB|AVAX|DOT|LINK|BCH)/.test(clean)) return 1;
   if (clean === 'USOIL' || clean === 'UKOIL' || clean === 'WTI' || clean === 'BRENT' || clean === 'OILCRUDE') return 1000;
-  if (/^(US100|US30|US500|USTEC|NAS100|SPX500|DE40|UK100|JP225|HK50|FR40)/.test(clean)) return 1;
+  if (/^(US100|US30|US50|USTEC|NAS100|SPX500|DE40|UK100|JP225|HK50|FR40)/.test(clean)) return 1;
   if (/^[A-Z]{6}$/.test(clean)) return 100000;
   return 1;
 }
@@ -134,7 +134,6 @@ interface TradeHubProps {
   onRemoveInstrument?: (
     epic: SymbolEpic
   ) => Promise<{ ok: boolean; error?: string; nextSelected?: SymbolEpic }>;
-  protectionSettings?: ProtectionSettings;
   lastSweepAt?: string | null;
   snapshotAt?: string | null;
 }
@@ -233,7 +232,6 @@ export const TradeHub: React.FC<TradeHubProps> = ({
   onClosePosition,
   onCloseAllPositions,
   onRemoveInstrument,
-  protectionSettings,
   lastSweepAt,
   snapshotAt,
 }) => {
@@ -262,9 +260,7 @@ export const TradeHub: React.FC<TradeHubProps> = ({
   const [copiedCronUrl, setCopiedCronUrl] = useState(false);
   const [auditScopeFilter, setAuditScopeFilter] = useState<'ALL' | 'AUTO' | 'MANUAL'>('ALL');
 
-  const activeProtection = protectionSettings || FALLBACK_PROTECTION_SETTINGS;
-  const hardSlBricks = activeProtection.hardSlBricks || 3.5;
-  const hardSlEnabled = activeProtection.hardSlEnabled !== false;
+  const riskRefBricks = 2;
 
   const effectiveBrokerScope: SupportedBrokerType = activeBroker;
 
@@ -1053,7 +1049,7 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                       </label>
                     </div>
 
-                    {/* Live Hard SL Risk Preview + Quick-Size (10%, 20%, 50%) */}
+                    {/* Live 2-Brick Reversal Risk Preview + Quick-Size (10%, 20%, 50%) */}
                     {(() => {
                       const lotMult =
                         sym.brokerSpecs?.lotSize && sym.brokerSpecs.lotSize > 0
@@ -1064,7 +1060,7 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                           ? sym.diagnostics.availableMargin
                           : availBalanceBroker;
                       const riskPerLotUnitUsd =
-                        sym.brickSize > 0 ? sym.brickSize * hardSlBricks * lotMult : 0;
+                        sym.brickSize > 0 ? sym.brickSize * riskRefBricks * lotMult : 0;
                       const activeTotalLots =
                         allocMode === 'lot'
                           ? lot1 + lot2
@@ -1090,7 +1086,7 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                         <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-slate-50/75 dark:bg-[#090d14] border border-slate-200/70 dark:border-[#1c2432] text-[11px] tabular-nums">
                           <div className="min-w-0 truncate text-slate-600 dark:text-slate-300">
                             <span className="text-slate-400 dark:text-slate-500">
-                              Risk @ {hardSlBricks}x SL:{' '}
+                              Risk @ {riskRefBricks}B Rev:{' '}
                             </span>
                             <strong
                               className={
@@ -1119,7 +1115,7 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                                 type="button"
                                 disabled={symAvail <= 0 || riskPerLotUnitUsd <= 0}
                                 onClick={() => applyRiskQuickSize(pct)}
-                                title={`Auto-size Lot 1 & Lot 2 so ${hardSlBricks}x Hard SL risks ~${pct}% of available balance`}
+                                title={`Auto-size Lot 1 & Lot 2 so ${riskRefBricks}-brick reversal risks ~${pct}% of available balance`}
                                 className="h-6 px-1.5 rounded-md bg-white hover:bg-emerald-50 dark:bg-[#131a26] dark:hover:bg-emerald-950/40 border border-slate-200 dark:border-[#243043] text-[10.5px] font-bold text-slate-700 dark:text-slate-200 hover:text-emerald-700 dark:hover:text-emerald-300 transition-colors cursor-pointer disabled:opacity-40"
                               >
                                 {pct}%
@@ -1286,7 +1282,7 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                         </div>
                         <div className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
                           {isAuto
-                            ? `AUTO: Autonomous execution · ${hardSlEnabled ? `Hard SL ${hardSlBricks}x` : 'No Hard SL'}${activeProtection.leg2TrailingEnabled ? ' · Trailing' : ''}`
+                            ? 'AUTO: Autonomous execution · 5B TP · Reversal Exit'
                             : 'MANUAL: Ready for manual signal or direct chart order'}
                         </div>
                       </div>

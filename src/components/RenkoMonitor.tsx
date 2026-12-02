@@ -8,7 +8,6 @@ import {
   SymbolEpic,
   SupportedBrokerType,
   SymbolStrategyConfig,
-  ProtectionSettings,
   RenkoBrick,
 } from '../types/trading';
 import { usePriceFlashes, useConfirmedBrickTracker } from '../hooks/usePriceFlash';
@@ -108,7 +107,6 @@ interface RenkoMonitorProps {
   ) => Promise<{ ok: boolean; error?: string; nextSelected?: SymbolEpic }>;
   embedded?: boolean;
   onExecutionConfirmed?: (epic: SymbolEpic, receipt: any[]) => void;
-  protectionSettings?: ProtectionSettings;
 }
 
 const INSTRUMENT_LABELS: Record<
@@ -311,7 +309,6 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
   onClosePosition,
   onRemoveInstrument,
   onExecutionConfirmed,
-  protectionSettings,
   activeSymbol,
   priceFlashes,
   confirmedBrickTracker,
@@ -5293,9 +5290,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
             const deltaApprox = Number(((activeSymbol.cmp * change24h) / 100).toFixed(2));
             const deltaSign = deltaApprox >= 0 ? '+' : '';
 
-            const hardSlBricks = protectionSettings?.hardSlBricks ?? 3.5;
-            const hardSlEnabled = protectionSettings?.hardSlEnabled ?? true;
-            const leg2TrailingEnabled = protectionSettings?.leg2TrailingEnabled ?? true;
+            const riskRefBricks = 2;
 
             const lotMult =
               activeSymbol.brokerSpecs?.lotSize && activeSymbol.brokerSpecs.lotSize > 0
@@ -5306,7 +5301,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                 ? activeSymbol.diagnostics.availableMargin
                 : primaryAccount?.availableMargin ?? 0;
             const riskPerLotUnitUsd =
-              activeSymbol.brickSize > 0 ? activeSymbol.brickSize * hardSlBricks * lotMult : 0;
+              activeSymbol.brickSize > 0 ? activeSymbol.brickSize * riskRefBricks * lotMult : 0;
             const activeTotalLots =
               allocMode === 'lot'
                 ? lot1 + lot2
@@ -5586,11 +5581,11 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                     </label>
                   </div>
 
-                  {/* Live Hard SL Risk Preview + Quick-Size (10%, 20%, 50%) */}
+                  {/* Live 2-Brick Reversal Risk Preview + Quick-Size (10%, 20%, 50%) */}
                   <div className="flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-50/75 dark:bg-[#090d14] border border-slate-200/70 dark:border-[#1c2432] text-[11px] tabular-nums">
                     <div className="min-w-0 truncate text-slate-600 dark:text-slate-300">
                       <span className="text-slate-400 dark:text-slate-500">
-                        Risk @ {hardSlBricks}x SL:{' '}
+                        Risk @ {riskRefBricks}B Rev:{' '}
                       </span>
                       <strong
                         className={
@@ -5618,7 +5613,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                           type="button"
                           disabled={symAvail <= 0 || riskPerLotUnitUsd <= 0}
                           onClick={() => applyRiskQuickSize(pct)}
-                          title={`Auto-size Lot 1 & Lot 2 so ${hardSlBricks}x Hard SL risks ~${pct}% of available balance`}
+                          title={`Auto-size Lot 1 & Lot 2 so ${riskRefBricks}-brick reversal risks ~${pct}% of available balance`}
                           className="h-6 px-1.5 rounded-md bg-white hover:bg-emerald-50 dark:bg-[#131a26] dark:hover:bg-emerald-950/40 border border-slate-200 dark:border-[#243043] text-[10.5px] font-bold text-slate-700 dark:text-slate-200 hover:text-emerald-700 dark:hover:text-emerald-300 transition-colors cursor-pointer disabled:opacity-40"
                         >
                           {pct}%
@@ -5787,9 +5782,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                       </div>
                       <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
                         {isAuto
-                          ? `AUTO: Autonomous execution · ${
-                              hardSlEnabled ? `Hard SL ${hardSlBricks}x` : 'No Hard SL'
-                            }${leg2TrailingEnabled ? ' · Trailing' : ''}`
+                          ? 'AUTO: Autonomous execution · 5B TP · Reversal Exit'
                           : 'MANUAL: Ready for manual signal or direct chart order'}
                       </div>
                     </div>

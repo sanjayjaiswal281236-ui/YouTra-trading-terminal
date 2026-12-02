@@ -12,15 +12,12 @@ import {
   AlertCircle,
   Building2,
   ChevronDown,
-  Shield,
 } from 'lucide-react';
 import {
   PortfolioAccount,
   SymbolMarket,
   SymbolEpic,
   SupportedBrokerType,
-  ProtectionSettings,
-  ProtectionStatusSnapshot,
 } from '../types/trading';
 import { useTheme, NavTabId } from '../context/ThemeContext';
 import { useAnimatedNumber } from '../hooks/usePriceFlash';
@@ -74,9 +71,6 @@ interface YouTraProHeaderProps {
   onOpenChartForEpic: (epic: SymbolEpic) => void;
   onOpenWatchlistForEpic: (epic: SymbolEpic) => void;
   onOpenBrokerTab: () => void;
-  protectionSettings?: ProtectionSettings;
-  protectionStatus?: ProtectionStatusSnapshot | null;
-  onOpenProtectionModal?: () => void;
   userTimerEnabled?: boolean;
   onToggleUserTimer?: (enabled: boolean) => Promise<void> | void;
 }
@@ -93,9 +87,6 @@ export const YouTraProHeader: React.FC<YouTraProHeaderProps> = ({
   onOpenChartForEpic,
   onOpenWatchlistForEpic,
   onOpenBrokerTab,
-  protectionSettings,
-  protectionStatus,
-  onOpenProtectionModal,
   userTimerEnabled = true,
   onToggleUserTimer,
 }) => {
@@ -746,25 +737,8 @@ export const YouTraProHeader: React.FC<YouTraProHeaderProps> = ({
           </div>
         </div>
 
-        {/* Right Controls: Mobile Search + Protection + Balance + Theme Toggle (Zero Overlap) */}
+        {/* Right Controls: Mobile Search + Balance + Theme Toggle (Zero Overlap) */}
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-          {/* Account Protection Settings Trigger (Hard SL / Spread Guard / Trailing Stop) */}
-          {onOpenProtectionModal && (
-            <button
-              type="button"
-              onClick={() => onOpenProtectionModal()}
-              title="Account Protection Settings (Hard SL, Spread Guard, Trailing Stop)"
-              aria-label="Account Protection Settings"
-              className={`w-8 h-8 rounded-lg border inline-flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
-                isLight
-                  ? 'bg-slate-100 border-slate-200 text-slate-700 hover:bg-slate-200'
-                  : 'bg-[#131924] border-[#263142] text-slate-200 hover:bg-[#1a2232]'
-              }`}
-            >
-              <Shield className="w-3.5 h-3.5 text-emerald-500" />
-            </button>
-          )}
-
           {/* Mobile-only Search Trigger Button (expands clean full-width broker search bar below header) */}
           <button
             type="button"

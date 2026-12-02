@@ -16,11 +16,11 @@ export const DEFAULT_PROTECTION_SETTINGS: ProtectionSettings = {
   dubaiStartDay: 1, // Monday 02:25 GST (includes 25-min Monday open cooldown)
   dubaiStartTime: '02:25',
   mondayCooldownMin: 25,
-  hardSlEnabled: true,
+  hardSlEnabled: false,
   hardSlBricks: 3.5,
-  spreadGuardEnabled: true,
+  spreadGuardEnabled: false,
   maxSpreadMultiplier: 3.0,
-  leg2TrailingEnabled: true,
+  leg2TrailingEnabled: false,
   leg2TrailingActivationBricks: 2.0,
   leg2TrailingDistanceBricks: 2.5,
 };
@@ -71,7 +71,7 @@ export function sanitizeProtectionSettings(
   };
 
   return {
-    // Weekend / Friday auto-close timer permanently removed per operator preference
+    // Protection Guard suite permanently removed across all brokers per operator preference
     weekendShieldEnabled: false,
     dubaiStopDay: clampInt(src.dubaiStopDay, base.dubaiStopDay, 0, 6),
     dubaiStopTime: stopParsed.normalized,
@@ -79,13 +79,11 @@ export function sanitizeProtectionSettings(
     dubaiStartDay: clampInt(src.dubaiStartDay, base.dubaiStartDay, 0, 6),
     dubaiStartTime: startParsed.normalized,
     mondayCooldownMin: clampInt(src.mondayCooldownMin, base.mondayCooldownMin, 0, 180),
-    hardSlEnabled: typeof src.hardSlEnabled === 'boolean' ? src.hardSlEnabled : base.hardSlEnabled,
+    hardSlEnabled: false,
     hardSlBricks: clampNum(src.hardSlBricks, base.hardSlBricks, 1.5, 10, 2),
-    spreadGuardEnabled:
-      typeof src.spreadGuardEnabled === 'boolean' ? src.spreadGuardEnabled : base.spreadGuardEnabled,
+    spreadGuardEnabled: false,
     maxSpreadMultiplier: clampNum(src.maxSpreadMultiplier, base.maxSpreadMultiplier, 1.5, 15, 2),
-    leg2TrailingEnabled:
-      typeof src.leg2TrailingEnabled === 'boolean' ? src.leg2TrailingEnabled : base.leg2TrailingEnabled,
+    leg2TrailingEnabled: false,
     leg2TrailingActivationBricks: clampNum(
       src.leg2TrailingActivationBricks,
       base.leg2TrailingActivationBricks,
