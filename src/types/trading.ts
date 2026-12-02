@@ -56,6 +56,10 @@ export interface InstrumentWaveState {
   plannedRiskUsd?: number;
   brokerStopLevel?: number | null;
   brokerStopVerified?: boolean;
+  peakFavorableClose?: number;
+  leg2BreakevenArmed?: boolean;
+  leg2Stage2TrailActive?: boolean;
+  earlyHalfCutDone?: boolean;
   initiationMode?: 'AUTO' | 'MANUAL' | 'CHART';
   executionCategory?: ExecutionCategory;
   updatedAt: string;

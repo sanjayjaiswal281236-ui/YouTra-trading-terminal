@@ -1282,7 +1282,7 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                         </div>
                         <div className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
                           {isAuto
-                            ? 'AUTO: Autonomous execution · 5B TP · Reversal Exit'
+                            ? 'AUTO: Autonomous execution · 3B TP · BE & 2-Stage Trail'
                             : 'MANUAL: Ready for manual signal or direct chart order'}
                         </div>
                       </div>
