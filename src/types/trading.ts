@@ -60,6 +60,10 @@ export interface InstrumentWaveState {
   leg2BreakevenArmed?: boolean;
   leg2Stage2TrailActive?: boolean;
   earlyHalfCutDone?: boolean;
+  rearmWaitNextBrick?: boolean;
+  rearmAnchorBrickTs?: number;
+  rearmAnchorBrickClose?: number;
+  rearmAnchorBrickIdx?: number;
   initiationMode?: 'AUTO' | 'MANUAL' | 'CHART';
   executionCategory?: ExecutionCategory;
   updatedAt: string;

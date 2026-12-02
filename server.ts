@@ -1817,6 +1817,10 @@ export interface InstrumentWaveState {
   leg2BreakevenArmed?: boolean;
   leg2Stage2TrailActive?: boolean;
   earlyHalfCutDone?: boolean;
+  rearmWaitNextBrick?: boolean;
+  rearmAnchorBrickTs?: number;
+  rearmAnchorBrickClose?: number;
+  rearmAnchorBrickIdx?: number;
   initiationMode?: 'AUTO' | 'MANUAL' | 'CHART';
   executionCategory?: ExecutionCategory;
   updatedAt: string;
@@ -3450,6 +3454,10 @@ function createInitialWaveState(executionCategory: ExecutionCategory = 'AUTO'): 
     leg2BreakevenArmed: false,
     leg2Stage2TrailActive: false,
     earlyHalfCutDone: false,
+    rearmWaitNextBrick: false,
+    rearmAnchorBrickTs: 0,
+    rearmAnchorBrickClose: 0,
+    rearmAnchorBrickIdx: 0,
     initiationMode: executionCategory,
     executionCategory,
     updatedAt: new Date().toISOString(),
@@ -14239,6 +14247,10 @@ export async function closeAutonomousWaveForSymbol(
   ws.leg2BreakevenArmed = false;
   ws.leg2Stage2TrailActive = false;
   ws.earlyHalfCutDone = false;
+  ws.rearmWaitNextBrick = false;
+  ws.rearmAnchorBrickTs = 0;
+  ws.rearmAnchorBrickClose = 0;
+  ws.rearmAnchorBrickIdx = 0;
   ws.initiationMode = undefined;
   ws.state = 'WAITING_FOR_NEXT_SIGNAL';
   ws.updatedAt = new Date().toISOString();
@@ -14394,6 +14406,10 @@ function resetWaveToIdleAfterRejection(epic: SymbolEpic, sym: SymbolMarket, buck
   ws.leg2BreakevenArmed = false;
   ws.leg2Stage2TrailActive = false;
   ws.earlyHalfCutDone = false;
+  ws.rearmWaitNextBrick = false;
+  ws.rearmAnchorBrickTs = 0;
+  ws.rearmAnchorBrickClose = 0;
+  ws.rearmAnchorBrickIdx = 0;
   ws.initiationMode = undefined;
   ws.executionCategory = bucket;
   ws.updatedAt = new Date().toISOString();
@@ -16860,6 +16876,10 @@ export async function initiateUnifiedStrategyExecution(params: {
   ws.leg2BreakevenArmed = false;
   ws.leg2Stage2TrailActive = false;
   ws.earlyHalfCutDone = false;
+  ws.rearmWaitNextBrick = false;
+  ws.rearmAnchorBrickTs = 0;
+  ws.rearmAnchorBrickClose = 0;
+  ws.rearmAnchorBrickIdx = 0;
   ws.updatedAt = new Date().toISOString();
 
   const submitted = await submitAutonomousLeg1Order(sym, direction, modeVersions[epic], resolvedSignalKey, {
@@ -17690,9 +17710,13 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
     }
   }
 
-  // 2. If BUY1_FILLED / SELL1_FILLED, submit BUY 2 / SELL 2
+  // 2. If BUY1_FILLED / SELL1_FILLED, submit BUY 2 / SELL 2 (only while Leg 1 is still open on broker)
   let leg2SubmittedThisCycle = false;
-  if ((ws.state === 'BUY1_FILLED' || ws.state === 'SELL1_FILLED') && ws.leg2Status === 'NONE') {
+  const leg1OpenForLeg2Submit =
+    !hasAuthoritativeBrokerPositions ||
+    !ws.leg1PositionId ||
+    activeAutoOpen.some(p => p.dealId === ws.leg1PositionId || p.id === ws.leg1PositionId);
+  if ((ws.state === 'BUY1_FILLED' || ws.state === 'SELL1_FILLED') && ws.leg2Status === 'NONE' && leg1OpenForLeg2Submit) {
     const canSubmitLeg2 =
       bucket === 'MANUAL'
         ? !sym.config.autoMode && !emergencyStop
@@ -17914,8 +17938,136 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
       }
 
       if (closureEvidence.reason === 'TAKE_PROFIT') {
-        delete bState.registry[ws.leg1PositionId];
+        const closedLeg1Id = ws.leg1PositionId;
+        const closedDir = ws.direction;
+        const closedTpLevel = ws.leg1TargetTp;
+        const closedWaveId = ws.waveId;
+        delete bState.registry[closedLeg1Id];
         ws.leg1Status = 'TARGET_CLOSED';
+
+        const leg2AlreadyFilled =
+          (ws.leg2Status === 'FILLED' && Boolean(ws.leg2PositionId)) ||
+          Boolean(
+            ws.leg2PositionId &&
+              activeAutoOpen.some(p => p.dealId === ws.leg2PositionId || p.id === ws.leg2PositionId)
+          ) ||
+          activeAutoOpen.some(p => p.leg === 'LEG2' && (p.dealId || p.id) !== closedLeg1Id);
+
+        if (bucket === 'AUTO' && !leg2AlreadyFilled) {
+          // Leg 1 closed at +3B TP while Leg 2 is still unfilled/pending:
+          // Cancel any unfilled Leg 2 working order immediately, clear wave state, and re-arm AUTO
+          // to wait strictly for the next new confirmed Renko brick close before placing a fresh 2-leg wave.
+          const pendingLeg2Working = activeAutoWorking.find(
+            w =>
+              (ws.leg2OrderId && (w.dealId === ws.leg2OrderId || w.id === ws.leg2OrderId)) ||
+              w.leg === 'LEG2'
+          );
+          const pendingLeg2Id =
+            ws.leg2OrderId && ws.leg2Status === 'PENDING'
+              ? ws.leg2OrderId
+              : pendingLeg2Working
+              ? pendingLeg2Working.dealId || pendingLeg2Working.id
+              : null;
+
+          if (pendingLeg2Id) {
+            const cancelledPendingLeg2 = await brokerCancelWorkingOrder(
+              epic,
+              pendingLeg2Id,
+              `intent-${epic}-${closedWaveId || 'nowave'}-L1TP-CANCEL-LEG2-${pendingLeg2Id}`,
+              {
+                origin: waveOrigin,
+                leg: 'LEG2',
+                direction: closedDir || 'BUY',
+                waveId: closedWaveId,
+              }
+            );
+            if (!cancelledPendingLeg2) {
+              ws.leg2Status = 'MANUAL_REVIEW_REQUIRED';
+              ws.state = 'MANUAL_REVIEW_REQUIRED';
+              ws.lastExitReason = `Leg 1 closed at +${AUTO_LEG1_TP_BRICKS}B TP, but failed to confirm cancellation of pending Leg 2 (${pendingLeg2Id}) — MANUAL_REVIEW_REQUIRED`;
+              ws.updatedAt = new Date().toISOString();
+              addLog('ERROR', 'Wave-State', epic, `[MANUAL_REVIEW_REQUIRED] ${ws.lastExitReason}`);
+              await persistDurableTradingStateForTransition(epic, 'LEG1_TP_L2_CANCEL_FAIL', {
+                enterManualReviewOnFailure: !isUserInitiatedWave,
+              });
+              return;
+            }
+            delete bState.registry[pendingLeg2Id];
+            positions = positions.filter(p => (p.dealId || p.id) !== pendingLeg2Id);
+          }
+
+          const confirmedBricksOnTp = Array.isArray(sym.bricksHistory)
+            ? sym.bricksHistory.filter(b => b.confirmed !== false)
+            : [];
+          const latestBrickOnTp =
+            confirmedBricksOnTp.length > 0 ? confirmedBricksOnTp[confirmedBricksOnTp.length - 1] : null;
+          const anchorBrickTsOnTp = Math.max(
+            Number(latestBrickOnTp?.timestamp || 0),
+            Number(sym.lastConfirmedCandleTs || 0)
+          );
+
+          recordCompletedWaveId(closedWaveId);
+          bState.frozenPackages[epic] = null;
+          bState.completedWaveDir[epic] = null;
+          bState.consumedSignalKeys[epic] = null;
+          bState.lastRejectedSignalAttempt[epic] = null;
+          modeSwitchAnchorSignalKey[epic] = null;
+          firstCrossoverWaitSignalKey[epic] = null;
+
+          ws.finalExitPrice = closureEvidence.closedPrice || closedTpLevel || sym.lastClose || sym.cmp;
+          ws.lastExitReason = `Leg 1 +${AUTO_LEG1_TP_BRICKS}B TP Hit ($${closedTpLevel}) while Leg 2 unfilled${pendingLeg2Id ? ` — Cancelled pending Leg 2 (${pendingLeg2Id})` : ''}; re-armed for next confirmed brick`;
+          ws.waveId = null;
+          ws.direction = null;
+          ws.setupBrickIndex = 0;
+          ws.frozenBrickSize = 0;
+          ws.leg1SetupPrice = 0;
+          ws.leg1OrderId = null;
+          ws.leg1PositionId = null;
+          ws.leg1ActualEntryPrice = 0;
+          ws.leg1TargetTp = 0;
+          ws.leg1Status = 'NONE';
+          ws.leg2MidpointPrice = 0;
+          ws.leg2OrderId = null;
+          ws.leg2PositionId = null;
+          ws.leg2ActualEntryPrice = 0;
+          ws.leg2TargetTp = 0;
+          ws.leg2Status = 'NONE';
+          ws.reversalExitPrice = 0;
+          ws.plannedRiskUsd = 0;
+          ws.leg2PlannedQty = 0;
+          ws.brokerStopLevel = null;
+          ws.brokerStopVerified = false;
+          ws.entryCandleTs = null;
+          ws.peakFavorableClose = 0;
+          ws.leg2BreakevenArmed = false;
+          ws.leg2Stage2TrailActive = false;
+          ws.earlyHalfCutDone = false;
+          ws.closedAtTs = Date.now();
+          ws.initiationMode = undefined;
+          ws.state = 'WAITING_FOR_NEXT_SIGNAL';
+          ws.rearmWaitNextBrick = true;
+          ws.rearmAnchorBrickTs = anchorBrickTsOnTp;
+          ws.rearmAnchorBrickClose = lc;
+          ws.rearmAnchorBrickIdx = sym.totalBricks;
+          ws.updatedAt = new Date().toISOString();
+
+          sym.isFrozenSignal = false;
+          sym.activeSide = null;
+          sym.activeLots = 0;
+          sym.waveState = { ...ws };
+
+          addLog(
+            'SUCCESS',
+            'Wave-State',
+            epic,
+            `[LEG1_TP_CANCEL_PENDING_LEG2_REARM] Broker confirmed ${closedDir} 1 closed at +${AUTO_LEG1_TP_BRICKS}B TP ($${closedTpLevel}) while Leg 2 was unfilled${pendingLeg2Id ? ` — Cancelled pending Leg 2 (${pendingLeg2Id})` : ''}. Cleared wave state & re-armed AUTO to wait strictly for next new confirmed Renko brick close.`
+          );
+          await persistDurableTradingStateForTransition(epic, 'LEG1_TP_REARM_WAIT_NEXT_BRICK', {
+            enterManualReviewOnFailure: !isUserInitiatedWave,
+          });
+          return;
+        }
+
         if (bucket === 'AUTO') {
           ws.leg2BreakevenArmed = true;
         }
@@ -17925,7 +18077,7 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
           'SUCCESS',
           'Wave-State',
           epic,
-          `[${ws.direction} 1 TARGET HIT (${bucket})] Broker confirmed ${ws.direction} 1 closed at ${tpLabel} Target ($${ws.leg1TargetTp}). ${bucket === 'AUTO' ? 'Leg 2 Breakeven lock armed; ' : ''}${ws.direction} 2 remains active.`
+          `[${closedDir} 1 TARGET HIT (${bucket})] Broker confirmed ${closedDir} 1 closed at ${tpLabel} Target ($${closedTpLevel}). ${bucket === 'AUTO' ? 'Leg 2 Breakeven lock armed; ' : ''}${closedDir} 2 remains active.`
         );
         await persistDurableTradingStateForTransition(epic, 'LEG1_TARGET_HIT', { enterManualReviewOnFailure: !isUserInitiatedWave });
       } else if (closureEvidence.reason === 'STOP_LOSS') {
@@ -18054,9 +18206,135 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
         await persistDurableTradingStateForTransition(epic, 'LEG1_TP_CLOSE_FAIL', { enterManualReviewOnFailure: !isUserInitiatedWave });
         return;
       }
-      markBotLeg1TpPartialClose(ws.leg1PositionId);
-      delete bState.registry[ws.leg1PositionId];
+      const closedLeg1Id = ws.leg1PositionId;
+      const closedDir = ws.direction;
+      const closedTpLevel = ws.leg1TargetTp;
+      const closedWaveId = ws.waveId;
+      markBotLeg1TpPartialClose(closedLeg1Id);
+      delete bState.registry[closedLeg1Id];
+      positions = positions.filter(p => (p.dealId || p.id) !== closedLeg1Id);
       ws.leg1Status = 'TARGET_CLOSED';
+
+      const leg2AlreadyFilled =
+        (ws.leg2Status === 'FILLED' && Boolean(ws.leg2PositionId)) ||
+        Boolean(
+          ws.leg2PositionId &&
+            activeAutoOpen.some(p => p.dealId === ws.leg2PositionId || p.id === ws.leg2PositionId)
+        ) ||
+        activeAutoOpen.some(p => p.leg === 'LEG2' && (p.dealId || p.id) !== closedLeg1Id);
+
+      if (bucket === 'AUTO' && !leg2AlreadyFilled) {
+        const pendingLeg2Working = activeAutoWorking.find(
+          w =>
+            (ws.leg2OrderId && (w.dealId === ws.leg2OrderId || w.id === ws.leg2OrderId)) ||
+            w.leg === 'LEG2'
+        );
+        const pendingLeg2Id =
+          ws.leg2OrderId && ws.leg2Status === 'PENDING'
+            ? ws.leg2OrderId
+            : pendingLeg2Working
+            ? pendingLeg2Working.dealId || pendingLeg2Working.id
+            : null;
+
+        if (pendingLeg2Id) {
+          const cancelledPendingLeg2 = await brokerCancelWorkingOrder(
+            epic,
+            pendingLeg2Id,
+            `intent-${epic}-${closedWaveId || 'nowave'}-L1TP-CANCEL-LEG2-${pendingLeg2Id}`,
+            {
+              origin: waveOrigin,
+              leg: 'LEG2',
+              direction: closedDir || 'BUY',
+              waveId: closedWaveId,
+            }
+          );
+          if (!cancelledPendingLeg2) {
+            ws.leg2Status = 'MANUAL_REVIEW_REQUIRED';
+            ws.state = 'MANUAL_REVIEW_REQUIRED';
+            ws.lastExitReason = `Leg 1 closed at +${AUTO_LEG1_TP_BRICKS}B TP, but failed to confirm cancellation of pending Leg 2 (${pendingLeg2Id}) — MANUAL_REVIEW_REQUIRED`;
+            ws.updatedAt = new Date().toISOString();
+            addLog('ERROR', 'Wave-State', epic, `[MANUAL_REVIEW_REQUIRED] ${ws.lastExitReason}`);
+            await persistDurableTradingStateForTransition(epic, 'LEG1_TP_L2_CANCEL_FAIL', {
+              enterManualReviewOnFailure: !isUserInitiatedWave,
+            });
+            return;
+          }
+          delete bState.registry[pendingLeg2Id];
+          positions = positions.filter(p => (p.dealId || p.id) !== pendingLeg2Id);
+        }
+
+        const confirmedBricksOnTp = Array.isArray(sym.bricksHistory)
+          ? sym.bricksHistory.filter(b => b.confirmed !== false)
+          : [];
+        const latestBrickOnTp =
+          confirmedBricksOnTp.length > 0 ? confirmedBricksOnTp[confirmedBricksOnTp.length - 1] : null;
+        const anchorBrickTsOnTp = Math.max(
+          Number(latestBrickOnTp?.timestamp || 0),
+          Number(sym.lastConfirmedCandleTs || 0)
+        );
+
+        recordCompletedWaveId(closedWaveId);
+        bState.frozenPackages[epic] = null;
+        bState.completedWaveDir[epic] = null;
+        bState.consumedSignalKeys[epic] = null;
+        bState.lastRejectedSignalAttempt[epic] = null;
+        modeSwitchAnchorSignalKey[epic] = null;
+        firstCrossoverWaitSignalKey[epic] = null;
+
+        ws.finalExitPrice = lc || closedTpLevel || sym.cmp;
+        ws.lastExitReason = `Leg 1 +${AUTO_LEG1_TP_BRICKS}B TP Hit ($${lc} vs $${closedTpLevel}) while Leg 2 unfilled${pendingLeg2Id ? ` — Cancelled pending Leg 2 (${pendingLeg2Id})` : ''}; re-armed for next confirmed brick`;
+        ws.waveId = null;
+        ws.direction = null;
+        ws.setupBrickIndex = 0;
+        ws.frozenBrickSize = 0;
+        ws.leg1SetupPrice = 0;
+        ws.leg1OrderId = null;
+        ws.leg1PositionId = null;
+        ws.leg1ActualEntryPrice = 0;
+        ws.leg1TargetTp = 0;
+        ws.leg1Status = 'NONE';
+        ws.leg2MidpointPrice = 0;
+        ws.leg2OrderId = null;
+        ws.leg2PositionId = null;
+        ws.leg2ActualEntryPrice = 0;
+        ws.leg2TargetTp = 0;
+        ws.leg2Status = 'NONE';
+        ws.reversalExitPrice = 0;
+        ws.plannedRiskUsd = 0;
+        ws.leg2PlannedQty = 0;
+        ws.brokerStopLevel = null;
+        ws.brokerStopVerified = false;
+        ws.entryCandleTs = null;
+        ws.peakFavorableClose = 0;
+        ws.leg2BreakevenArmed = false;
+        ws.leg2Stage2TrailActive = false;
+        ws.earlyHalfCutDone = false;
+        ws.closedAtTs = Date.now();
+        ws.initiationMode = undefined;
+        ws.state = 'WAITING_FOR_NEXT_SIGNAL';
+        ws.rearmWaitNextBrick = true;
+        ws.rearmAnchorBrickTs = anchorBrickTsOnTp;
+        ws.rearmAnchorBrickClose = lc;
+        ws.rearmAnchorBrickIdx = sym.totalBricks;
+        ws.updatedAt = new Date().toISOString();
+
+        sym.isFrozenSignal = false;
+        sym.activeSide = null;
+        sym.activeLots = 0;
+        sym.waveState = { ...ws };
+
+        addLog(
+          'SUCCESS',
+          'Wave-State',
+          epic,
+          `[LEG1_TP_CANCEL_PENDING_LEG2_REARM] ${AUTO_LEG1_TP_BRICKS} Favourable Confirmed Bricks reached ($${lc} vs Target $${closedTpLevel}). Closed ${closedDir} 1 while Leg 2 was unfilled${pendingLeg2Id ? ` — Cancelled pending Leg 2 (${pendingLeg2Id})` : ''}. Cleared wave state & re-armed AUTO to wait strictly for next new confirmed Renko brick close.`
+        );
+        await persistDurableTradingStateForTransition(epic, 'LEG1_TP_REARM_WAIT_NEXT_BRICK', {
+          enterManualReviewOnFailure: !isUserInitiatedWave,
+        });
+        return;
+      }
+
       if (bucket === 'AUTO') {
         ws.leg2BreakevenArmed = true;
       }
@@ -18066,7 +18344,7 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
         'SUCCESS',
         'Wave-State',
         epic,
-        `[${ws.direction} 1 TARGET HIT (${bucket})] ${tpBricksNum} Favourable Confirmed Bricks reached ($${lc} vs Target $${ws.leg1TargetTp}). Closed ${ws.direction} 1 ONLY; ${bucket === 'AUTO' ? 'Leg 2 Breakeven lock armed; ' : ''}${ws.direction} 2 remains open.`
+        `[${closedDir} 1 TARGET HIT (${bucket})] ${tpBricksNum} Favourable Confirmed Bricks reached ($${lc} vs Target $${closedTpLevel}). Closed ${closedDir} 1 ONLY; ${bucket === 'AUTO' ? 'Leg 2 Breakeven lock armed; ' : ''}${closedDir} 2 remains open.`
       );
       await persistDurableTradingStateForTransition(epic, 'LEG1_TP_CLOSED', { enterManualReviewOnFailure: !isUserInitiatedWave });
     }
@@ -18684,6 +18962,37 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
     : [];
 
   if (waveIdle) {
+    // Re-arm gate after Leg 1 +3B TP closed with unfilled Leg 2:
+    // Unlock AUTO strictly once a NEW confirmed Renko brick closes after the re-arm anchor.
+    let rearmUnlockedThisTick = false;
+    if (ws.rearmWaitNextBrick) {
+      const rearmAnchorTs = Number(ws.rearmAnchorBrickTs || 0);
+      const rearmAnchorClose = Number(ws.rearmAnchorBrickClose || 0);
+      const rearmAnchorIdx = Number(ws.rearmAnchorBrickIdx || 0);
+      const latestBrickMoved =
+        (rearmAnchorTs > 0 && latestConfirmedBrickTs > rearmAnchorTs) ||
+        (rearmAnchorClose > 0 && lc > 0 && Math.abs(lc - rearmAnchorClose) >= Math.max(sym.tick, bs * 0.5));
+      const hasNewConfirmedBrickAfterRearm =
+        latestBrickMoved ||
+        (newConfirmedBrickClosed &&
+          (rearmAnchorIdx <= 0 || sym.totalBricks > rearmAnchorIdx) &&
+          (rearmAnchorTs <= 0 || latestConfirmedBrickTs >= rearmAnchorTs));
+      if (hasNewConfirmedBrickAfterRearm) {
+        ws.rearmWaitNextBrick = false;
+        ws.rearmAnchorBrickTs = 0;
+        ws.rearmAnchorBrickClose = 0;
+        ws.rearmAnchorBrickIdx = 0;
+        ws.updatedAt = new Date().toISOString();
+        rearmUnlockedThisTick = true;
+        addLog(
+          'INFO',
+          'Wave-State',
+          epic,
+          `[AUTO_REARM_READY] New confirmed Renko brick closed (@ $${lc}, bricks=${sym.totalBricks}) — AUTO unlocked to evaluate fresh 2-leg entry.`
+        );
+      }
+    }
+
     // Cold-boot / initial broker candle load safety anchor:
     // If the server restarts or a broker reconnects while an AUTO symbol is ALREADY deep inside an existing
     // qualified run (e.g. 8 consecutive red bricks), anchor the pre-existing run so it never fires stale
@@ -18696,7 +19005,7 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
           dualAlignedDirForEntry !== null ||
           (finalTrend === 1 && sym.greenRun >= gBuy) ||
           (finalTrend === -1 && sym.redRun >= rSell);
-        if (hasPreExistingQualifiedRun && currentSignalKey && !isRunAlreadyConsumed(currentSignalKey) && !autoJustActivated) {
+        if (hasPreExistingQualifiedRun && currentSignalKey && !isRunAlreadyConsumed(currentSignalKey) && !autoJustActivated && !ws.rearmWaitNextBrick && !rearmUnlockedThisTick) {
           modeSwitchAnchorSignalKey[epic] = currentSignalKey;
           addLog(
             'INFO',
@@ -18716,6 +19025,7 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
 
     const canAttemptSignalKey = (sigKey: string | null): boolean => {
       if (!sigKey) return false;
+      if (ws.rearmWaitNextBrick) return false;
       if (isRunAlreadyConsumed(sigKey)) return false;
       if (autoOpenPositions.length > 0 || autoWorkingOrders.length > 0) return false;
       if (sameDirectionLiveBrokerExposure.length > 0) return false;
@@ -18892,6 +19202,9 @@ export async function reconcileWaveStateAndEvaluateConfirmedBricks(
     } else if (!stEntryPassedNow) {
       decisionOutcome = 'SKIPPED';
       decisionReason = `SUPERTREND_FILTER_BLOCKED(close=${lc},st=${stGateForEntry.value})`;
+    } else if (ws.rearmWaitNextBrick) {
+      decisionOutcome = 'SKIPPED';
+      decisionReason = `REARM_WAIT_NEXT_CONFIRMED_BRICK(anchorClose=${ws.rearmAnchorBrickClose || lc})`;
     } else if (isRunAlreadyConsumed(currentSignalKey)) {
       decisionOutcome = 'SKIPPED';
       decisionReason = `SIGNAL_ALREADY_CONSUMED(${bState.consumedSignalKeys[epic] || currentSignalKey})`;
