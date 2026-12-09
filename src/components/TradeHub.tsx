@@ -281,7 +281,7 @@ export const TradeHub: React.FC<TradeHubProps> = ({
     return counts;
   }, [symbols]);
 
-  // Available balance strictly for the selected broker workspace (prevents mixing USD and INR)
+  // Available balance & equity strictly for the selected broker workspace (prevents mixing USD and INR)
   const availBalanceBroker = useMemo(() => {
     const brokerPortfolios = portfolios.filter(
       p => resolvePortfolioBroker(p.brokerType) === effectiveBrokerScope
@@ -289,6 +289,15 @@ export const TradeHub: React.FC<TradeHubProps> = ({
     const connected = brokerPortfolios.filter(p => p.connected && !p.manuallyDisconnected);
     const list = connected.length > 0 ? connected : brokerPortfolios;
     return list.reduce((sum, p) => sum + Number(p.availableMargin || p.balance || p.equity || 0), 0);
+  }, [portfolios, effectiveBrokerScope]);
+
+  const equityBroker = useMemo(() => {
+    const brokerPortfolios = portfolios.filter(
+      p => resolvePortfolioBroker(p.brokerType) === effectiveBrokerScope
+    );
+    const connected = brokerPortfolios.filter(p => p.connected && !p.manuallyDisconnected);
+    const list = connected.length > 0 ? connected : brokerPortfolios;
+    return list.reduce((sum, p) => sum + Number(p.equity || p.balance || p.availableMargin || 0), 0);
   }, [portfolios, effectiveBrokerScope]);
 
   const query = searchQuery.trim().toLowerCase();
@@ -1010,8 +1019,9 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                         </span>
                         <input
                           type="number"
-                          step={allocMode === 'lot' ? stepLot : 1}
-                          min={allocMode === 'lot' ? minLot : 1}
+                          step={allocMode === 'lot' ? stepLot : 0.1}
+                          min={allocMode === 'lot' ? minLot : 0.1}
+                          max={allocMode === 'lot' ? undefined : 100}
                           value={allocMode === 'lot' ? lot1 : sym.config.lot1MarginPct}
                           onChange={e => {
                             const val = parseFloat(e.target.value);
@@ -1032,8 +1042,9 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                         </span>
                         <input
                           type="number"
-                          step={allocMode === 'lot' ? stepLot : 1}
-                          min={allocMode === 'lot' ? minLot : 1}
+                          step={allocMode === 'lot' ? stepLot : 0.1}
+                          min={allocMode === 'lot' ? minLot : 0.1}
+                          max={allocMode === 'lot' ? undefined : 100}
                           value={allocMode === 'lot' ? lot2 : sym.config.lot2MarginPct}
                           onChange={e => {
                             const val = parseFloat(e.target.value);
@@ -1049,7 +1060,56 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                       </label>
                     </div>
 
-                    {/* Live 2-Brick Reversal Risk Preview + Quick-Size (10%, 20%, 50%) */}
+                    {/* SL % (Risk) & Reward % (TP) Row when allocationMode === 'margin' */}
+                    {allocMode === 'margin' && (
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <label
+                          className="h-10 px-3 rounded-xl border border-slate-200 dark:border-[#243043] bg-slate-50/70 dark:bg-[#090d14] flex items-center justify-between gap-2"
+                          title="Stop Loss % risk of account equity"
+                        >
+                          <span className="text-[11.5px] font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                            SL % (Risk)
+                          </span>
+                          <input
+                            type="number"
+                            step={0.1}
+                            min={0.1}
+                            max={50}
+                            value={sym.config.marginSlPct ?? 1.0}
+                            onChange={e => {
+                              const val = parseFloat(e.target.value);
+                              if (!Number.isFinite(val) || val <= 0) return;
+                              onUpdateSymbolConfig(sym.epic, { marginSlPct: val });
+                            }}
+                            className="w-20 text-right bg-transparent text-[13px] font-bold tabular-nums text-slate-900 dark:text-white focus:outline-none"
+                          />
+                        </label>
+
+                        <label
+                          className="h-10 px-3 rounded-xl border border-slate-200 dark:border-[#243043] bg-slate-50/70 dark:bg-[#090d14] flex items-center justify-between gap-2"
+                          title="Take Profit reward % target of account equity"
+                        >
+                          <span className="text-[11.5px] font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                            Reward % (TP)
+                          </span>
+                          <input
+                            type="number"
+                            step={0.1}
+                            min={0.1}
+                            max={100}
+                            value={sym.config.marginRewardPct ?? 1.0}
+                            onChange={e => {
+                              const val = parseFloat(e.target.value);
+                              if (!Number.isFinite(val) || val <= 0) return;
+                              onUpdateSymbolConfig(sym.epic, { marginRewardPct: val });
+                            }}
+                            className="w-20 text-right bg-transparent text-[13px] font-bold tabular-nums text-slate-900 dark:text-white focus:outline-none"
+                          />
+                        </label>
+                      </div>
+                    )}
+
+                    {/* Live Risk / Reward Preview */}
                     {(() => {
                       const lotMult =
                         sym.brokerSpecs?.lotSize && sym.brokerSpecs.lotSize > 0
@@ -1059,13 +1119,39 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                         sym.diagnostics?.availableMargin && sym.diagnostics.availableMargin > 0
                           ? sym.diagnostics.availableMargin
                           : availBalanceBroker;
+                      const symEquity = equityBroker > 0 ? equityBroker : symAvail;
+
+                      if (allocMode === 'margin') {
+                        const slPct = sym.config?.marginSlPct ?? 1.0;
+                        const rewardPct = sym.config?.marginRewardPct ?? 1.0;
+                        const totalMarginPct =
+                          (sym.config?.lot1MarginPct ?? 0.5) + (sym.config?.lot2MarginPct ?? 0.5);
+                        const slUsd = symEquity > 0 ? (symEquity * slPct) / 100 : 0;
+                        const tpUsd = symEquity > 0 ? (symEquity * rewardPct) / 100 : 0;
+                        const useSt = Boolean(sym.config?.useSupertrend);
+                        return (
+                          <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-slate-50/75 dark:bg-[#090d14] border border-slate-200/70 dark:border-[#1c2432] text-[11px] tabular-nums">
+                            <div className="min-w-0 truncate text-slate-600 dark:text-slate-300">
+                              <span className="text-slate-400 dark:text-slate-500">SL: </span>
+                              <strong className="text-rose-600 dark:text-rose-400">
+                                {useSt ? 'Supertrend SL' : `${currencySym}${slUsd.toFixed(2)} (${slPct.toFixed(1)}%)`}
+                              </strong>
+                              <span className="text-slate-400 dark:text-slate-500"> · TP: </span>
+                              <strong className="text-emerald-600 dark:text-emerald-400">
+                                {currencySym}{tpUsd.toFixed(2)}
+                              </strong>
+                              <span className="text-slate-400 dark:text-slate-500"> ({rewardPct.toFixed(1)}%)</span>
+                            </div>
+                            <span className="shrink-0 font-semibold text-slate-500 dark:text-slate-400">
+                              Margin: {totalMarginPct.toFixed(1)}%
+                            </span>
+                          </div>
+                        );
+                      }
+
                       const riskPerLotUnitUsd =
                         sym.brickSize > 0 ? sym.brickSize * riskRefBricks * lotMult : 0;
-                      const activeTotalLots =
-                        allocMode === 'lot'
-                          ? lot1 + lot2
-                          : (sym.diagnostics?.proposedQtyLeg1 || lot1) +
-                            (sym.diagnostics?.proposedQtyLeg2 || lot2);
+                      const activeTotalLots = lot1 + lot2;
                       const estRiskUsd = riskPerLotUnitUsd > 0 ? activeTotalLots * riskPerLotUnitUsd : 0;
                       const estRiskPct = symAvail > 0 ? (estRiskUsd / symAvail) * 100 : 0;
 

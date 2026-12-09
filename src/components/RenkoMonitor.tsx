@@ -5525,8 +5525,8 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                       </span>
                       <input
                         type="number"
-                        step={allocMode === 'lot' ? stepLot : 1}
-                        min={allocMode === 'lot' ? minLot : 1}
+                        step={allocMode === 'lot' ? stepLot : 0.1}
+                        min={allocMode === 'lot' ? minLot : 0.1}
                         max={allocMode === 'lot' ? maxLot : 100}
                         value={allocMode === 'lot' ? lot1 : activeSymbol.config.lot1MarginPct}
                         onChange={e => {
@@ -5556,8 +5556,8 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                       </span>
                       <input
                         type="number"
-                        step={allocMode === 'lot' ? stepLot : 1}
-                        min={allocMode === 'lot' ? minLot : 1}
+                        step={allocMode === 'lot' ? stepLot : 0.1}
+                        min={allocMode === 'lot' ? minLot : 0.1}
                         max={allocMode === 'lot' ? maxLot : 100}
                         value={allocMode === 'lot' ? lot2 : activeSymbol.config.lot2MarginPct}
                         onChange={e => {
@@ -5581,46 +5581,127 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                     </label>
                   </div>
 
-                  {/* Live 2-Brick Reversal Risk Preview + Quick-Size (10%, 20%, 50%) */}
-                  <div className="flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-50/75 dark:bg-[#090d14] border border-slate-200/70 dark:border-[#1c2432] text-[11px] tabular-nums">
-                    <div className="min-w-0 truncate text-slate-600 dark:text-slate-300">
-                      <span className="text-slate-400 dark:text-slate-500">
-                        Risk @ {riskRefBricks}B Rev:{' '}
-                      </span>
-                      <strong
-                        className={
-                          estRiskPct > 50
-                            ? 'text-rose-600 dark:text-rose-400'
-                            : estRiskPct > 25
-                            ? 'text-amber-600 dark:text-amber-400'
-                            : 'text-slate-900 dark:text-white'
-                        }
-                      >
-                        ${estRiskUsd.toFixed(2)}
-                      </strong>
-                      {symAvail > 0 && (
-                        <span className="text-slate-500 dark:text-slate-400">
-                          {' '}
-                          ({estRiskPct.toFixed(1)}%)
+                  {/* SL % and Reward % Row when allocationMode === margin */}
+                  {allocMode === 'margin' && (
+                    <div className="grid grid-cols-2 gap-2">
+                      <label className="h-10 px-2.5 rounded-xl border border-slate-200 dark:border-[#243043] bg-slate-50/70 dark:bg-[#090d14] flex items-center justify-between gap-1.5" title="Stop Loss % risk of account equity">
+                        <span className="text-[11.5px] font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                          SL % (Risk)
                         </span>
-                      )}
-                    </div>
+                        <input
+                          type="number"
+                          step={0.1}
+                          min={0.1}
+                          max={50}
+                          value={activeSymbol.config.marginSlPct ?? 1.0}
+                          onChange={e => {
+                            const val = parseFloat(e.target.value);
+                            if (!Number.isFinite(val) || val <= 0) return;
+                            onUpdateSymbolConfig(activeSymbol.epic, {
+                              marginSlPct: val,
+                            });
+                          }}
+                          className="w-16 text-right bg-transparent text-[13px] font-bold tabular-nums text-slate-900 dark:text-white focus:outline-none"
+                        />
+                      </label>
 
-                    <div className="flex items-center gap-1 shrink-0">
-                      {[10, 20, 50].map(pct => (
-                        <button
-                          key={pct}
-                          type="button"
-                          disabled={symAvail <= 0 || riskPerLotUnitUsd <= 0}
-                          onClick={() => applyRiskQuickSize(pct)}
-                          title={`Auto-size Lot 1 & Lot 2 so ${riskRefBricks}-brick reversal risks ~${pct}% of available balance`}
-                          className="h-6 px-1.5 rounded-md bg-white hover:bg-emerald-50 dark:bg-[#131a26] dark:hover:bg-emerald-950/40 border border-slate-200 dark:border-[#243043] text-[10.5px] font-bold text-slate-700 dark:text-slate-200 hover:text-emerald-700 dark:hover:text-emerald-300 transition-colors cursor-pointer disabled:opacity-40"
-                        >
-                          {pct}%
-                        </button>
-                      ))}
+                      <label className="h-10 px-2.5 rounded-xl border border-slate-200 dark:border-[#243043] bg-slate-50/70 dark:bg-[#090d14] flex items-center justify-between gap-1.5" title="Take Profit reward % target of account equity">
+                        <span className="text-[11.5px] font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                          Reward % (TP)
+                        </span>
+                        <input
+                          type="number"
+                          step={0.1}
+                          min={0.1}
+                          max={100}
+                          value={activeSymbol.config.marginRewardPct ?? 1.0}
+                          onChange={e => {
+                            const val = parseFloat(e.target.value);
+                            if (!Number.isFinite(val) || val <= 0) return;
+                            onUpdateSymbolConfig(activeSymbol.epic, {
+                              marginRewardPct: val,
+                            });
+                          }}
+                          className="w-16 text-right bg-transparent text-[13px] font-bold tabular-nums text-slate-900 dark:text-white focus:outline-none"
+                        />
+                      </label>
                     </div>
-                  </div>
+                  )}
+
+                  {/* Live Risk / Reward Preview */}
+                  {allocMode === 'margin' ? (
+                    (() => {
+                      const slPct = activeSymbol.config.marginSlPct ?? 1.0;
+                      const rewardPct = activeSymbol.config.marginRewardPct ?? 1.0;
+                      const totalMarginPct =
+                        (activeSymbol.config.lot1MarginPct ?? 0.5) +
+                        (activeSymbol.config.lot2MarginPct ?? 0.5);
+                      const symEquity = primaryAccount?.equity && primaryAccount.equity > 0
+                        ? primaryAccount.equity
+                        : symAvail;
+                      const slUsd = symEquity > 0 ? (symEquity * slPct) / 100 : 0;
+                      const tpUsd = symEquity > 0 ? (symEquity * rewardPct) / 100 : 0;
+                      const useSt = Boolean(activeSymbol.config?.useSupertrend);
+                      return (
+                        <div className="flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-50/75 dark:bg-[#090d14] border border-slate-200/70 dark:border-[#1c2432] text-[11px] tabular-nums">
+                          <div className="min-w-0 truncate text-slate-600 dark:text-slate-300">
+                            <span className="text-slate-400 dark:text-slate-500">SL: </span>
+                            <strong className="text-rose-600 dark:text-rose-400">
+                              {useSt ? 'Supertrend SL' : `$${slUsd.toFixed(2)} (${slPct.toFixed(1)}%)`}
+                            </strong>
+                            <span className="text-slate-400 dark:text-slate-500"> · TP: </span>
+                            <strong className="text-emerald-600 dark:text-emerald-400">
+                              ${tpUsd.toFixed(2)}
+                            </strong>
+                            <span className="text-slate-400 dark:text-slate-500"> ({rewardPct.toFixed(1)}%)</span>
+                          </div>
+                          <span className="shrink-0 font-semibold text-slate-500 dark:text-slate-400">
+                            Margin: {totalMarginPct.toFixed(1)}%
+                          </span>
+                        </div>
+                      );
+                    })()
+                  ) : (
+                    <div className="flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-50/75 dark:bg-[#090d14] border border-slate-200/70 dark:border-[#1c2432] text-[11px] tabular-nums">
+                      <div className="min-w-0 truncate text-slate-600 dark:text-slate-300">
+                        <span className="text-slate-400 dark:text-slate-500">
+                          Risk @ {riskRefBricks}B Rev:{' '}
+                        </span>
+                        <strong
+                          className={
+                            estRiskPct > 50
+                              ? 'text-rose-600 dark:text-rose-400'
+                              : estRiskPct > 25
+                              ? 'text-amber-600 dark:text-amber-400'
+                              : 'text-slate-900 dark:text-white'
+                          }
+                        >
+                          ${estRiskUsd.toFixed(2)}
+                        </strong>
+                        {symAvail > 0 && (
+                          <span className="text-slate-500 dark:text-slate-400">
+                            {' '}
+                            ({estRiskPct.toFixed(1)}%)
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-1 shrink-0">
+                        {[10, 20, 50].map(pct => (
+                          <button
+                            key={pct}
+                            type="button"
+                            disabled={symAvail <= 0 || riskPerLotUnitUsd <= 0}
+                            onClick={() => applyRiskQuickSize(pct)}
+                            title={`Auto-size Lot 1 & Lot 2 so ${riskRefBricks}-brick reversal risks ~${pct}% of available balance`}
+                            className="h-6 px-1.5 rounded-md bg-white hover:bg-emerald-50 dark:bg-[#131a26] dark:hover:bg-emerald-950/40 border border-slate-200 dark:border-[#243043] text-[10.5px] font-bold text-slate-700 dark:text-slate-200 hover:text-emerald-700 dark:hover:text-emerald-300 transition-colors cursor-pointer disabled:opacity-40"
+                          >
+                            {pct}%
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
 
                   {/* Supertrend (AUTO) Row */}
                   <div className="h-10 px-2.5 rounded-xl bg-slate-50 dark:bg-[#090d14] border border-slate-200/80 dark:border-[#1f2937] flex items-center justify-between gap-1.5">

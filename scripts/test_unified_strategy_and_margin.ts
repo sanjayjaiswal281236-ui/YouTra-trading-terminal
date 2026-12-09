@@ -163,6 +163,7 @@ async function runUnifiedStrategyAndMarginSuite() {
       symbolsState[ep].brokerSpecs = instrumentBrokerSpecs[ep];
       symbolsState[ep].dataSource = 'CAPITAL';
       symbolsState[ep].brickSize = defaultBricks[ep];
+      symbolsState[ep].config.allocationMode = 'margin';
       symbolsState[ep].config.lot1MarginPct = 0.5;
       symbolsState[ep].config.lot2MarginPct = 0.5;
       capitalQuoteTimestamps[ep] = now;
@@ -516,6 +517,9 @@ async function runUnifiedStrategyAndMarginSuite() {
   // -------------------------------------------------------------------------
   console.log('TEST 7: Qualification Gate Blocks Unqualified Strategy Execution Across MANUAL, CHART & AUTO');
   {
+    for (const ep of ['XAUUSD', 'US100', 'ETHUSD', 'BTCUSD', 'USOIL'] as const) {
+      symbolsState[ep].config.allocationMode = 'lot';
+    }
     const sym = symbolsState.XAUUSD;
     sym.trend = 1;
     sym.greenRun = 1; // Only 1G, requires 2G

@@ -205,6 +205,8 @@ export interface SymbolStrategyConfig {
   lot1Size: number;
   lot2Size: number;
   allocationMode?: 'margin' | 'lot';
+  marginSlPct?: number;
+  marginRewardPct?: number;
   autoSwitchedAt?: string | null;
   modeChangedBy?: string | null;
 }
