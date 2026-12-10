@@ -5642,6 +5642,57 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                       const slUsd = symEquity > 0 ? (symEquity * slPct) / 100 : 0;
                       const tpUsd = symEquity > 0 ? (symEquity * rewardPct) / 100 : 0;
                       const useSt = Boolean(activeSymbol.config?.useSupertrend);
+                      const diag = activeSymbol.diagnostics;
+                      if (isAuto && useSt) {
+                        const stValNum = diag?.stRiskSupertrendValue ?? diag?.supertrendValue ?? null;
+                        const stValStr =
+                          stValNum != null && Number.isFinite(stValNum) && stValNum > 0
+                            ? fmtPrice(stValNum, activeSymbol.tick)
+                            : '—';
+                        if (diag?.stRiskPreviewValid) {
+                          const marginUsedPreview = Number(diag.stRiskMarginUsd ?? 0);
+                          const l1QtyPreview = Number(diag.stRiskLeg1Qty ?? 0);
+                          const l2QtyPreview = Number(diag.stRiskLeg2Qty ?? 0);
+                          const slRiskUsdPreview = Number(diag.stRiskTargetSlUsd ?? slUsd);
+                          const tpRewardUsdPreview = Number(diag.stRiskTargetRewardUsd ?? tpUsd);
+                          return (
+                            <div className="flex flex-col gap-0.5 px-2.5 py-1.5 rounded-xl bg-slate-50/75 dark:bg-[#090d14] border border-slate-200/70 dark:border-[#1c2432] text-[11px] tabular-nums">
+                              <div className="min-w-0 truncate font-semibold text-slate-700 dark:text-slate-200">
+                                ST Risk · {activeBrokerCurrencySym}{marginUsedPreview.toFixed(2)} · L1 {l1QtyPreview} + L2 {l2QtyPreview}
+                              </div>
+                              <div className="min-w-0 truncate text-slate-600 dark:text-slate-300">
+                                <span className="text-slate-400 dark:text-slate-500">SL: </span>
+                                <strong className="text-rose-600 dark:text-rose-400">
+                                  {activeBrokerCurrencySym}{slRiskUsdPreview.toFixed(2)} (ST {stValStr})
+                                </strong>
+                                <span className="text-slate-400 dark:text-slate-500"> · TP: </span>
+                                <strong className="text-emerald-600 dark:text-emerald-400">
+                                  {activeBrokerCurrencySym}{tpRewardUsdPreview.toFixed(2)}
+                                </strong>
+                                <span className="text-slate-400 dark:text-slate-500"> ({rewardPct.toFixed(1)}%)</span>
+                              </div>
+                            </div>
+                          );
+                        }
+                        return (
+                          <div className="flex flex-col gap-0.5 px-2.5 py-1.5 rounded-xl bg-slate-50/75 dark:bg-[#090d14] border border-slate-200/70 dark:border-[#1c2432] text-[11px] tabular-nums">
+                            <div className="min-w-0 truncate text-amber-600 dark:text-amber-400 font-semibold">
+                              ST Risk · {diag?.stRiskReason || 'Awaiting ST / Cap budget'}
+                            </div>
+                            <div className="min-w-0 truncate text-slate-600 dark:text-slate-300">
+                              <span className="text-slate-400 dark:text-slate-500">SL: </span>
+                              <strong className="text-rose-600 dark:text-rose-400">
+                                {activeBrokerCurrencySym}{slUsd.toFixed(2)} ({slPct.toFixed(1)}%{stValStr !== '—' ? ` · ST ${stValStr}` : ''})
+                              </strong>
+                              <span className="text-slate-400 dark:text-slate-500"> · TP: </span>
+                              <strong className="text-emerald-600 dark:text-emerald-400">
+                                {activeBrokerCurrencySym}{tpUsd.toFixed(2)}
+                              </strong>
+                              <span className="text-slate-400 dark:text-slate-500"> ({rewardPct.toFixed(1)}%)</span>
+                            </div>
+                          </div>
+                        );
+                      }
                       return (
                         <div className="flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-50/75 dark:bg-[#090d14] border border-slate-200/70 dark:border-[#1c2432] text-[11px] tabular-nums">
                           <div className="min-w-0 truncate text-slate-600 dark:text-slate-300">

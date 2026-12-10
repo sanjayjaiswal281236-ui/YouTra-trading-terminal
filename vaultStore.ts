@@ -192,7 +192,11 @@ export interface ExecutionIntentRecord {
   leg2TargetTp?: number | null;
   leg2MidpointPrice?: number | null;
   plannedRiskUsd?: number | null;
+  leg1PlannedQty?: number | null;
   leg2PlannedQty?: number | null;
+  useStTrailingSl?: boolean | null;
+  leg1StopLoss?: number | null;
+  leg2StopLoss?: number | null;
   createdAtMs: number;
   updatedAtMs: number;
 }
@@ -215,7 +219,11 @@ export interface ClaimExecutionIntentParams {
   leg2TargetTp?: number | null;
   leg2MidpointPrice?: number | null;
   plannedRiskUsd?: number | null;
+  leg1PlannedQty?: number | null;
   leg2PlannedQty?: number | null;
+  useStTrailingSl?: boolean | null;
+  leg1StopLoss?: number | null;
+  leg2StopLoss?: number | null;
   fencingToken: number;
   workerId: string;
   revision: string;

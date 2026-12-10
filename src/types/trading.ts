@@ -54,6 +54,13 @@ export interface InstrumentWaveState {
   finalExitPrice: number;
   lastExitReason: string | null;
   plannedRiskUsd?: number;
+  leg1PlannedQty?: number;
+  leg2PlannedQty?: number;
+  useStTrailingSl?: boolean;
+  equitySlDistance?: number;
+  equityTpDistance?: number;
+  leg1StopLoss?: number | null;
+  leg2StopLoss?: number | null;
   brokerStopLevel?: number | null;
   brokerStopVerified?: boolean;
   peakFavorableClose?: number;
@@ -315,6 +322,15 @@ export interface ExecutionDiagnostics {
   supertrendEvalCloseTime?: string | null;
   lastOrderSentAt?: string | null;
   lastOrderTriggerBrickTime?: string | null;
+  stRiskPreviewValid?: boolean;
+  stRiskMarginUsd?: number;
+  stRiskLeg1Qty?: number;
+  stRiskLeg2Qty?: number;
+  stRiskTargetSlUsd?: number;
+  stRiskTargetRewardUsd?: number;
+  stRiskSupertrendValue?: number | null;
+  stRiskMarginBudgetUsd?: number;
+  stRiskReason?: string | null;
 }
 
 export type SupportedBrokerType = 'CAPITAL_COM' | 'EXNESS' | 'DHAN';
