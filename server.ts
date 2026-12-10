@@ -3070,8 +3070,28 @@ function computeMembersSummary(list: LivePortfolio[]) {
 }
 
 let positions: ActivePosition[] = [];
+export interface ClosedTradeRecord {
+  id: string;
+  dealId: string;
+  epic: SymbolEpic;
+  direction: 'BUY' | 'SELL';
+  source: 'AUTO' | 'MANUAL' | 'CHART' | 'BROKER';
+  legType?: 'EDGE_STOP' | 'PULLBACK_50' | 'LEG1' | 'LEG2' | 'MANUAL';
+  status: 'CLOSED' | 'TAKE_PROFIT' | 'STOP_LOSS' | 'MANUAL_CLOSED' | 'REVERSAL_CLOSED' | 'CANCELLED';
+  size: number;
+  entryPrice: number;
+  exitPrice: number;
+  realizedPnl: number;
+  marginUsd?: number;
+  leverage?: number;
+  openTime: string;
+  closeTime: string;
+  notes?: string;
+}
+let closedTradesHistory: ClosedTradeRecord[] = [];
 let logs: LogEntry[] = [];
 export let legacyUnverifiedLogsArchive: Array<LogEntry & { archivedAt: string; quarantineReason: string }> = [];
+
 
 const DUBAI_TIMEZONE = 'Asia/Dubai';
 
@@ -6478,6 +6498,7 @@ export function savePersistentStateLocalOnly() {
       lastWeekendAutoClosedCount,
       customInstruments: customInstrumentsRegistry,
       renkoCheckpoints,
+      closedTradesHistory,
       logs: logs.slice(0, 120),
       legacyUnverifiedLogsArchive,
     };
@@ -6874,6 +6895,9 @@ function loadPersistentState() {
     }
     if (Array.isArray(raw.manualExternalPositions)) {
       manualExternalPositions = raw.manualExternalPositions;
+    }
+    if (Array.isArray(raw.closedTradesHistory)) {
+      closedTradesHistory = raw.closedTradesHistory;
     }
     if (raw.dailyRiskTracker && typeof raw.dailyRiskTracker.utcDate === 'string') {
       dailyRiskTracker = {
@@ -26549,6 +26573,7 @@ app.get('/api/bot/status', (req: Request, res: Response) => {
       symbols: symbolsState,
       positions: visiblePositions,
       manualExternalPositions: visibleExternalPositions,
+      closedTradesHistory,
       stagedChartTickets,
       portfolioRiskSummary: computePortfolioRiskSummary(),
       protectionSettings,

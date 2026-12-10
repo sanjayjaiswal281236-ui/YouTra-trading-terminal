@@ -23,6 +23,7 @@ import {
   SupportedBrokerType,
   SymbolStrategyConfig,
   ExternalManualPosition,
+  ClosedTradeRecord,
 } from './types/trading';
 import { getSymbolBroker, resolvePortfolioBroker } from './utils/brokerScope';
 import { PublicAppUser, SubscriptionSettings } from './types/users';
@@ -73,6 +74,7 @@ function TerminalWorkspace({
   const [positions, setPositions] = useState<Position[]>([]);
   const [manualExternalPositions, setManualExternalPositions] = useState<ExternalManualPosition[]>([]);
   const [logs, setLogs] = useState<LogEntry[]>([]);
+  const [closedTradesHistory, setClosedTradesHistory] = useState<ClosedTradeRecord[]>([]);
   const [searchQuery, setSearchQuery] = useState<string>('');
 
   const isAdmin = currentUser.role === 'admin';
@@ -155,6 +157,7 @@ function TerminalWorkspace({
         setSymbols(nextSymbols);
         setPositions(data.positions || []);
         setManualExternalPositions(data.manualExternalPositions || []);
+        setClosedTradesHistory(data.closedTradesHistory || []);
         setLogs(data.logs || []);
         if (data.lastSweepAt !== undefined) setLastSweepAt(data.lastSweepAt || null);
         setSnapshotAt(data.snapshotAt || new Date().toISOString());
@@ -677,6 +680,7 @@ function TerminalWorkspace({
             portfolios={portfolios}
             positions={positions}
             manualExternalPositions={manualExternalPositions}
+            closedTradesHistory={closedTradesHistory}
             logs={logs}
             searchQuery={searchQuery}
             onRefresh={fetchBotStatus}

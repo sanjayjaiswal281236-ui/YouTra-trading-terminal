@@ -581,3 +581,23 @@ export interface RiskCalculationResult {
   maxMarginAllocationUsd?: number;
   reason?: string;
 }
+
+export interface ClosedTradeRecord {
+  id: string;
+  dealId: string;
+  epic: SymbolEpic;
+  direction: 'BUY' | 'SELL';
+  source: 'AUTO' | 'MANUAL' | 'CHART' | 'BROKER';
+  legType?: 'EDGE_STOP' | 'PULLBACK_50' | 'LEG1' | 'LEG2' | 'MANUAL';
+  status: 'CLOSED' | 'TAKE_PROFIT' | 'STOP_LOSS' | 'MANUAL_CLOSED' | 'REVERSAL_CLOSED' | 'CANCELLED';
+  size: number;
+  entryPrice: number;
+  exitPrice: number;
+  realizedPnl: number;
+  marginUsd?: number;
+  leverage?: number;
+  openTime: string;
+  closeTime: string;
+  notes?: string;
+}
+
