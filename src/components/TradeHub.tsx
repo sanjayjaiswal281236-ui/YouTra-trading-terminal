@@ -1,4 +1,5 @@
 import React, { useState, useMemo } from 'react';
+import { WatchlistPage } from './WatchlistPage';
 import {
   Check,
   RefreshCw,
@@ -333,16 +334,25 @@ export const TradeHub: React.FC<TradeHubProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-1 bg-slate-100 dark:bg-[#131924] p-1 rounded-xl border border-slate-200/60 dark:border-[#1f2937]">
-          {(['positions', 'orders', 'history', 'audit'] as TradeSubTab[]).map(tab => {
-            const label = tab === 'positions' ? 'Positions' : tab === 'orders' ? 'Working Orders' : tab === 'history' ? 'History' : 'Audit';
+        <div className="flex items-center gap-1 bg-slate-100 dark:bg-[#131924] p-1 rounded-xl border border-slate-200/60 dark:border-[#1f2937] overflow-x-auto no-scrollbar">
+          {(['watchlists', 'positions', 'orders', 'history', 'audit'] as TradeSubTab[]).map(tab => {
+            const label =
+              tab === 'watchlists'
+                ? 'Watchlist'
+                : tab === 'positions'
+                ? 'Positions'
+                : tab === 'orders'
+                ? 'Working Orders'
+                : tab === 'history'
+                ? 'History'
+                : 'Audit';
             const isActive = subTab === tab;
             return (
               <button
                 key={tab}
                 type="button"
                 onClick={() => setSubTab(tab)}
-                className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
                   isActive
                     ? 'bg-white dark:bg-[#1b2433] text-slate-950 dark:text-white shadow-xs'
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
@@ -354,6 +364,28 @@ export const TradeHub: React.FC<TradeHubProps> = ({
           })}
         </div>
       </div>
+
+      {/* ==================== WATCHLIST TAB ==================== */}
+      {subTab === 'watchlists' && (
+        <WatchlistPage
+          activeBroker={effectiveBrokerScope}
+          onChangeActiveBroker={onChangeActiveBroker}
+          symbols={symbols}
+          positions={positions}
+          portfolios={portfolios}
+          selectedEpic="XAUUSD"
+          onSelectEpic={onSelectInstrumentForChart}
+          onOpenChart={onSelectInstrumentForChart}
+          onSwitchExecutionMode={async (epic, nextAuto, brokerScope) => {
+            await onSwitchExecutionMode(epic, nextAuto ? 'AUTO' : 'MANUAL', brokerScope);
+          }}
+          onUpdateSymbolConfig={async (epic, config, brokerScope) => {
+            await onUpdateSymbolConfig(epic, config, brokerScope);
+          }}
+          onRemoveInstrument={onRemoveInstrument}
+          onRefresh={triggerRefresh}
+        />
+      )}
 
       {/* ==================== POSITIONS TAB (GROUPED 5-INSTRUMENT VIEW) ==================== */}
       {subTab === 'positions' && (() => {

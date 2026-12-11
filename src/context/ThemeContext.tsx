@@ -4,7 +4,7 @@ export type ThemeId = 'light' | 'dark';
 export type FontSizeId = 'small' | 'medium' | 'large';
 export type ViewMode = 'auto' | 'mobile' | 'desktop';
 
-export type NavTabId = 'trade' | 'chart' | 'broker' | 'profile' | 'admin';
+export type NavTabId = 'watchlist' | 'trade' | 'chart' | 'broker' | 'profile' | 'admin';
 
 export interface ThemePreferences {
   theme: ThemeId;

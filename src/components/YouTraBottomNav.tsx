@@ -1,5 +1,5 @@
 import React from 'react';
-import { ArrowLeftRight, CandlestickChart, Landmark, UserCircle, ShieldCheck } from 'lucide-react';
+import { ListFilter, ArrowLeftRight, CandlestickChart, Landmark, UserCircle, ShieldCheck } from 'lucide-react';
 import { NavTabId, useTheme } from '../context/ThemeContext';
 
 interface YouTraBottomNavProps {
@@ -16,7 +16,8 @@ export const YouTraBottomNav: React.FC<YouTraBottomNavProps> = ({
   const { isLight } = useTheme();
 
   const items: Array<{ id: NavTabId; label: string; icon: React.ReactNode }> = [
-    { id: 'trade', label: 'Trade', icon: <ArrowLeftRight className="w-[19px] h-[19px]" strokeWidth={1.9} /> },
+    { id: 'watchlist', label: 'Watchlist', icon: <ListFilter className="w-[19px] h-[19px]" strokeWidth={1.9} /> },
+    { id: 'trade', label: 'Positions', icon: <ArrowLeftRight className="w-[19px] h-[19px]" strokeWidth={1.9} /> },
     { id: 'chart', label: 'Chart', icon: <CandlestickChart className="w-[19px] h-[19px]" strokeWidth={1.9} /> },
     { id: 'broker', label: 'Broker', icon: <Landmark className="w-[19px] h-[19px]" strokeWidth={1.9} /> },
     { id: 'profile', label: 'Profile', icon: <UserCircle className="w-[19px] h-[19px]" strokeWidth={1.9} /> },
@@ -40,8 +41,8 @@ export const YouTraBottomNav: React.FC<YouTraBottomNavProps> = ({
       }`}
     >
       <div
-        className={`max-w-5xl w-full mx-auto px-3.5 sm:px-5 grid ${
-          isAdmin ? 'grid-cols-5' : 'grid-cols-4'
+        className={`max-w-5xl w-full mx-auto px-2 sm:px-5 grid ${
+          isAdmin ? 'grid-cols-6' : 'grid-cols-5'
         } h-[56px]`}
       >
         {items.map(item => {

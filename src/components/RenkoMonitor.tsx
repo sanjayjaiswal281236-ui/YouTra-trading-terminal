@@ -12,6 +12,7 @@ import {
 } from '../types/trading';
 import { usePriceFlashes, useConfirmedBrickTracker } from '../hooks/usePriceFlash';
 import { apiFetch } from '../utils/nativeBridge';
+import { formatDubaiAuditDateTime } from '../utils/dubaiTime';
 import {
   ALL_BROKERS,
   getBrokerCurrencySymbol,
@@ -358,6 +359,8 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
   });
 
   // Overlay & utility toggles (clean unobstructed canvas by default)
+  const [chartTimeframe, setChartTimeframe] = useState<'5m' | '15m'>('5m');
+  const [useHighLow, setUseHighLow] = useState<boolean>(false);
   const [showLevels, setShowLevels] = useState<boolean>(false);
   const [levelScope, setLevelScope] = useState<'active' | 'all'>('active');
   const [showSignalLabels, setShowSignalLabels] = useState<boolean>(false);
@@ -483,6 +486,10 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
   const [renkoModalOpen, setRenkoModalOpen] = useState<boolean>(false);
   const [renkoAtrLenDraft, setRenkoAtrLenDraft] = useState<string>('5');
   const [renkoAtrDivDraft, setRenkoAtrDivDraft] = useState<string>('5');
+  const [renkoCardExpanded, setRenkoCardExpanded] = useState<boolean>(true);
+  const [autoAtrModalOpen, setAutoAtrModalOpen] = useState<boolean>(false);
+  const [autoAtrLenDraft, setAutoAtrLenDraft] = useState<string>('5');
+  const [autoAtrDivDraft, setAutoAtrDivDraft] = useState<string>('15');
 
   const activeRenkoPreviewCfg = renkoPreviewByEpic[activeSymbol.epic] || {
     enabled: false,
@@ -523,6 +530,45 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
     }));
     setRenkoModalOpen(false);
   };
+
+  const resetChartRenkoPreviewSettings = () => {
+    const defLen = activeSymbol.config?.atrLen ?? 5;
+    const defDiv = activeSymbol.config?.atrDiv ?? 15;
+    setRenkoAtrLenDraft(String(defLen));
+    setRenkoAtrDivDraft(String(defDiv));
+    setRenkoPreviewByEpic(prev => ({
+      ...prev,
+      [activeSymbol.epic]: {
+        enabled: false,
+        atrLen: defLen,
+        atrDiv: defDiv,
+      },
+    }));
+  };
+
+  const openAutoAtrSettings = () => {
+    setAutoAtrLenDraft(String(activeSymbol.config?.customAtrLen ?? activeSymbol.config?.atrLen ?? 5));
+    setAutoAtrDivDraft(String(activeSymbol.config?.customAtrDiv ?? activeSymbol.config?.atrDiv ?? 15));
+    setAutoAtrModalOpen(true);
+  };
+
+  const saveAutoAtrSettings = async () => {
+    const len = Math.max(1, Math.min(50, Math.round(Number(autoAtrLenDraft) || 5)));
+    const div = Math.max(0.5, Math.min(50, Number(Number(autoAtrDivDraft || 15).toFixed(2))));
+    await onUpdateSymbolConfig(activeSymbol.epic, {
+      useCustomAtr: true,
+      customAtrLen: len,
+      customAtrDiv: div,
+      atrLen: len,
+      atrDiv: div,
+    });
+    setAutoAtrModalOpen(false);
+  };
+
+  useEffect(() => {
+    setRenkoAtrLenDraft(String(activeRenkoPreviewCfg.atrLen));
+    setRenkoAtrDivDraft(String(activeRenkoPreviewCfg.atrDiv));
+  }, [activeSymbol.epic, activeRenkoPreviewCfg.atrLen, activeRenkoPreviewCfg.atrDiv]);
 
   useEffect(() => {
     if (!activeRenkoPreviewCfg.enabled) {
@@ -1146,7 +1192,11 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
       ? 'BUY'
       : 'SELL';
 
-  const isAuto = activeSymbol.config.autoMode;
+  const isAuto =
+    activeSymbol.config.brokerAutoMode &&
+    typeof activeSymbol.config.brokerAutoMode[activeBroker] === 'boolean'
+      ? Boolean(activeSymbol.config.brokerAutoMode[activeBroker])
+      : Boolean(activeSymbol.config.autoMode);
   const m1 = activeSymbol.config.lot1MarginPct ?? 0.5;
   const m2 = activeSymbol.config.lot2MarginPct ?? 0.5;
   const totalMarginPct = Number((m1 + m2).toFixed(2));
@@ -3349,8 +3399,109 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
       ? 'Crosshair Mode: Drag or touch anywhere to inspect price levels'
       : null;
 
+  const chartNames = displayChartShortName(activeSymbol);
+
+  const CORE_PILLS = [
+    { epic: 'XAUUSD', label: 'GOLD' },
+    { epic: 'US100', label: 'US100' },
+    { epic: 'USOIL', label: 'OIL_CRUDE' },
+    { epic: 'BTCUSD', label: 'BTCUSD' },
+    { epic: 'ETHUSD', label: 'ETHUSD' },
+  ];
+
   return (
-    <div className="flex-1 min-h-0 w-full flex flex-col overflow-hidden">
+    <div className="flex-1 min-h-0 w-full flex flex-col overflow-hidden space-y-2">
+      {/* =====================================================================
+          TOP 5-INSTRUMENT PILLS BANNER (Matches Screenshot image_5d0bb999.png)
+         ===================================================================== */}
+      {!chartFullscreen && (
+        <div className="flex items-center justify-between gap-2 shrink-0 overflow-x-auto no-scrollbar pt-0.5">
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+            {CORE_PILLS.map(item => {
+              const isSelected =
+                selectedEpic === item.epic ||
+                (item.epic === 'XAUUSD' && selectedEpic === 'GOLD') ||
+                (item.epic === 'USOIL' && selectedEpic === 'OIL_CRUDE');
+              return (
+                <button
+                  key={item.epic}
+                  type="button"
+                  onClick={() => onSelectEpic(item.epic)}
+                  className={`px-4 py-1.5 rounded-xl text-xs font-extrabold transition cursor-pointer whitespace-nowrap ${
+                    isSelected
+                      ? 'bg-slate-950 text-white dark:bg-white dark:text-slate-950 shadow-xs'
+                      : 'bg-white dark:bg-[#0e131b] text-slate-700 dark:text-slate-300 border border-slate-200/90 dark:border-[#243043] hover:bg-slate-50 dark:hover:bg-[#151c27]'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              );
+            })}
+
+            {orderedEpics
+              .filter(ep => !CORE_PILLS.some(cp => cp.epic === ep))
+              .map(epic => {
+                const s = symbols[epic];
+                if (!s) return null;
+                const isSelected = selectedEpic === epic;
+                return (
+                  <div
+                    key={epic}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1 whitespace-nowrap ${
+                      isSelected
+                        ? 'bg-slate-950 text-white dark:bg-white dark:text-slate-950 shadow-xs'
+                        : 'bg-white dark:bg-[#0e131b] text-slate-700 dark:text-slate-300 border border-slate-200/90 dark:border-[#243043]'
+                    }`}
+                  >
+                    <button type="button" onClick={() => onSelectEpic(epic)} className="cursor-pointer">
+                      {getCleanTicker(s)}
+                    </button>
+                    {onRemoveInstrument && s.isCustom && (
+                      <button
+                        type="button"
+                        onClick={e => {
+                          e.stopPropagation();
+                          setRemoveChipError(null);
+                          setRemoveChipTarget(s);
+                        }}
+                        className="opacity-60 hover:opacity-100 hover:text-rose-500 cursor-pointer"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+
+            <button
+              type="button"
+              onClick={() => setShowAddInstrumentModal(true)}
+              className="h-8 px-2.5 rounded-xl border border-dashed border-slate-300 dark:border-[#243043] bg-white dark:bg-[#0e131b] text-emerald-600 dark:text-emerald-400 text-xs font-bold hover:border-emerald-500 flex items-center gap-1 whitespace-nowrap cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Add</span>
+            </button>
+          </div>
+
+          <div className="inline-flex p-0.5 rounded-xl bg-slate-100 dark:bg-[#121824] border border-slate-200/80 dark:border-[#1f2937] shrink-0">
+            {ALL_BROKERS.map(b => (
+              <button
+                key={b}
+                type="button"
+                onClick={() => onChangeActiveBroker(b)}
+                className={`h-7 px-2.5 rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap ${
+                  activeBroker === b
+                    ? 'bg-white dark:bg-[#1f2937] text-slate-950 dark:text-white shadow-xs'
+                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                {getBrokerShortLabel(b)}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* =====================================================================
           TRADINGVIEW-STYLE MAXIMIZED FULL-SCREEN RENKO CHART WORKSPACE
          ===================================================================== */}
@@ -3358,228 +3509,138 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
         className={`${
           chartFullscreen
             ? 'fixed inset-0 z-50 bg-white dark:bg-[#000000] chart-fullscreen-safe flex flex-col overflow-hidden'
-            : 'bg-white dark:bg-[#0b0d11] border border-gray-200 dark:border-[#1f242d] rounded-lg shadow-sm dark:shadow-2xl flex-1 min-h-0 flex flex-col overflow-hidden'
+            : 'bg-white dark:bg-[#0b0d11] border border-gray-200 dark:border-[#1f242d] rounded-2xl shadow-sm dark:shadow-2xl flex-1 min-h-0 flex flex-col overflow-hidden'
         } transition-all duration-150`}
       >
-        {/* CHART TOOLBAR: Instrument Selector · Data-Source · CMP · Renko Direction · Brick Size · ATR Config · Wave/Signal Status · Chart & Panel Controls */}
-        <div className="relative bg-gray-50 dark:bg-[#050608] border-b border-gray-200 dark:border-[#1f242d] px-2 py-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 shrink-0">
-          {/* Left: Per-Broker Switcher + Isolated Broker Instrument Tabs */}
-          <div className="flex items-center gap-1 overflow-x-auto no-scrollbar max-w-full">
-            <div className="inline-flex p-0.5 rounded-md bg-gray-200/80 dark:bg-[#111622] border border-gray-300/80 dark:border-[#1f2937] shrink-0 mr-0.5">
-              {ALL_BROKERS.map(b => (
-                <button
-                  key={b}
-                  type="button"
-                  onClick={() => onChangeActiveBroker(b)}
-                  title={`Switch Chart workspace to ${getBrokerDisplayLabel(b)}`}
-                  className={`h-6 px-2 rounded text-[10.5px] font-bold transition cursor-pointer whitespace-nowrap ${
-                    activeBroker === b
-                      ? 'bg-white dark:bg-[#1e293b] text-gray-900 dark:text-white shadow-2xs'
-                      : 'text-gray-500 dark:text-slate-400 hover:text-gray-900 dark:hover:text-white'
-                  }`}
-                >
-                  {getBrokerShortLabel(b)}
-                </button>
-              ))}
+        {/* CHART TOP BAR (Matches image_5d0bb999.png) */}
+        <div className="bg-white dark:bg-[#0e131b] border-b border-slate-200 dark:border-[#1f242d] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3 shrink-0">
+          {/* Left: Symbol & Display Alias, Live Price, Status Badge & Strategy Spec Subtitle */}
+          <div className="min-w-0 space-y-0.5">
+            <div className="flex items-center gap-2.5 flex-wrap">
+              <span className="text-base sm:text-lg font-black tracking-tight text-slate-900 dark:text-white">
+                {chartNames.primary} {chartNames.secondary}
+              </span>
+              <span className="text-base sm:text-lg font-black tabular-nums text-slate-900 dark:text-white">
+                ${fmtPrice(activeSymbol.cmp, activeSymbol.tick)}
+              </span>
+              <span className="px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-emerald-50 text-emerald-700 border border-emerald-300 dark:bg-emerald-950/60 dark:text-emerald-400 dark:border-emerald-500/40">
+                {isAuto ? 'AUTO · 3B TP · BE & 2-Stage Trail' : 'MANUAL'}
+              </span>
             </div>
-            {orderedEpics.map(epic => {
-              const s = symbols[epic];
-              if (!s) return null;
-              const isSelected = selectedEpic === epic;
-              const isGreen = s.trend === 1;
-              const hasSymDeal = positions.some(
-                p => p.epic === epic && resolvePortfolioBroker(p.brokerType) === activeBroker
-              );
-              return (
-                <div
-                  key={epic}
-                  className={`h-7 rounded-md font-sans text-[11px] transition flex items-center shrink-0 border whitespace-nowrap ${
-                    isSelected
-                      ? 'bg-emerald-50 dark:bg-emerald-500/15 text-gray-900 dark:text-white border-emerald-500 dark:border-emerald-400/70 font-extrabold shadow-sm'
-                      : 'bg-white dark:bg-[#0b0d11] text-gray-600 dark:text-slate-400 border-gray-200 dark:border-[#1f242d] hover:text-gray-900 dark:hover:text-slate-200 hover:border-gray-300 dark:hover:border-slate-700'
-                  }`}
-                >
-                  <button
-                    type="button"
-                    onClick={() => onSelectEpic(epic)}
-                    className={`h-full flex items-center gap-1 cursor-pointer ${
-                      onRemoveInstrument && s.isCustom ? 'pl-2 pr-1' : 'px-2'
-                    }`}
-                  >
-                    <span className="font-bold tracking-tight">{getCleanTicker(s)}</span>
-                    <span className={`text-[10px] font-extrabold ${isGreen ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
-                      {isGreen ? `▲${s.greenRun}G` : `▼${s.redRun}R`}
-                    </span>
-                    {hasSymDeal && <span className="text-[9px] text-amber-600 dark:text-amber-300 font-bold">*</span>}
-                  </button>
-                  {onRemoveInstrument && s.isCustom && (
-                    <button
-                      type="button"
-                      onClick={e => {
-                        e.stopPropagation();
-                        setRemoveChipError(null);
-                        setRemoveChipTarget(s);
-                      }}
-                      title={`Remove ${getCleanTicker(s)} from Chart & Watchlist`}
-                      aria-label={`Remove ${getCleanTicker(s)}`}
-                      className="h-full px-1 flex items-center justify-center text-gray-400 hover:text-rose-600 dark:hover:text-rose-400 transition-colors cursor-pointer"
-                    >
-                      <X className="w-3 h-3" />
-                    </button>
-                  )}
-                </div>
-              );
-            })}
-            <button
-              type="button"
-              onClick={() => setShowAddInstrumentModal(true)}
-              title={`Search and add ${activeBrokerLabel} instruments`}
-              className="h-7 px-2 rounded-md font-sans text-[11px] font-bold transition flex items-center gap-1 shrink-0 border border-dashed border-gray-300 dark:border-slate-700 bg-white dark:bg-[#0b0d11] text-emerald-700 dark:text-emerald-400 hover:text-emerald-800 dark:hover:text-emerald-300 hover:border-emerald-500 hover:bg-emerald-50 dark:hover:bg-emerald-500/10 whitespace-nowrap"
-            >
-              <Plus className="w-3 h-3" />
-              <span>Add</span>
-            </button>
+            <div className="text-[11.5px] font-medium text-slate-500 dark:text-slate-400 truncate">
+              Renko ({chartTimeframe} · {useHighLow ? 'High/Low' : 'Close'} · 23h ATR({activeSymbol.config.atrLen ?? 5})÷{activeSymbol.config.atrDiv ?? 15}) · Brick: ${fmtPrice(activeSymbol.brickSize, activeSymbol.tick)} · {activeSymbol.trend === 1 ? 'BUY' : 'SELL'} · 3B TP · BE &amp; 2-Stage Trail · ST({activeSymbol.config.stAtrLen ?? 1}, {activeSymbol.config.stFactor ?? 2.1}) · HM({activeSymbol.config.hmRsiLen ?? 9}, {activeSymbol.config.hmWmaLen ?? 21}, {activeSymbol.config.hmEmaLen ?? 3}) 1B
+            </div>
           </div>
 
-          {/* Right: Direct SELL/BUY Market Order Controls, Indicators, Go to Latest, Scripts, Panel Toggle & Fullscreen */}
-          <div className="w-full md:w-auto flex flex-wrap items-center justify-between md:justify-end gap-1 md:ml-auto">
-            {/* Always-Visible Direct SELL MARKET / BUY MARKET Buttons on Chart */}
-            {(() => {
-              const quickQty =
-                activeSymbol.config.lot1Size > 0
-                  ? activeSymbol.config.lot1Size
-                  : activeSymbol.brokerSpecs?.minDealSize || activeSymbol.minDealSize || 0.01;
-              return (
-                <div className="flex items-center gap-1 shrink-0">
-                  <button
-                    type="button"
-                    disabled={submittingManualOrder || emergencyStop}
-                    onClick={() => void submitChartLimitOrderDirect('SELL', undefined, 'MARKET', quickQty)}
-                    title={`Instant SELL MARKET ${quickQty} Lots @ ${activeBrokerCurrencySym}${fmtPrice(activeSymbol.bid || activeSymbol.cmp, activeSymbol.tick)} on ${activeBrokerLabel}`}
-                    className="h-7 px-2 rounded-md font-sans text-[10.5px] font-extrabold flex items-center gap-1 bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white shadow-xs transition whitespace-nowrap shrink-0 cursor-pointer tabular-nums"
-                  >
-                    <span>SELL MKT</span>
-                    <span className="opacity-90 hidden sm:inline">
-                      {fmtPrice(activeSymbol.bid || activeSymbol.cmp, activeSymbol.tick)}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={submittingManualOrder || emergencyStop}
-                    onClick={() => void submitChartLimitOrderDirect('BUY', undefined, 'MARKET', quickQty)}
-                    title={`Instant BUY MARKET ${quickQty} Lots @ ${activeBrokerCurrencySym}${fmtPrice(activeSymbol.ask || activeSymbol.cmp, activeSymbol.tick)} on ${activeBrokerLabel}`}
-                    className="h-7 px-2 rounded-md font-sans text-[10.5px] font-extrabold flex items-center gap-1 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white shadow-xs transition whitespace-nowrap shrink-0 cursor-pointer tabular-nums"
-                  >
-                    <span>BUY MKT</span>
-                    <span className="opacity-90 hidden sm:inline">
-                      {fmtPrice(activeSymbol.ask || activeSymbol.cmp, activeSymbol.tick)}
-                    </span>
-                  </button>
-                </div>
-              );
-            })()}
+          {/* Right Toolbar Controls */}
+          <div className="flex items-center gap-1.5 flex-wrap">
+            {/* 5m / 15m Timeframe Selector */}
+            <div className="inline-flex p-0.5 rounded-lg bg-slate-100 dark:bg-[#121824] border border-slate-200/80 dark:border-[#1f2937] text-xs font-bold">
+              <button
+                type="button"
+                onClick={() => setChartTimeframe('5m')}
+                className={`px-2.5 py-1 rounded-md transition cursor-pointer ${
+                  chartTimeframe === '5m'
+                    ? 'bg-white dark:bg-[#1f2937] text-slate-950 dark:text-white shadow-2xs'
+                    : 'text-slate-500 hover:text-slate-900 dark:text-slate-400'
+                }`}
+              >
+                5m
+              </button>
+              <button
+                type="button"
+                onClick={() => setChartTimeframe('15m')}
+                className={`px-2.5 py-1 rounded-md transition cursor-pointer ${
+                  chartTimeframe === '15m'
+                    ? 'bg-white dark:bg-[#1f2937] text-slate-950 dark:text-white shadow-2xs'
+                    : 'text-slate-500 hover:text-slate-900 dark:text-slate-400'
+                }`}
+              >
+                15m
+              </button>
+            </div>
 
+            {/* H/L: NO (Close) Toggle Button */}
+            <button
+              type="button"
+              onClick={() => setUseHighLow(prev => !prev)}
+              className="h-8 px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-[#121824] dark:hover:bg-[#1a2333] border border-slate-200/80 dark:border-[#1f2937] text-xs font-bold text-slate-700 dark:text-slate-300 transition cursor-pointer whitespace-nowrap"
+            >
+              H/L: {useHighLow ? 'YES (H/L)' : 'NO (Close)'}
+            </button>
+
+            {/* Levels Hidden / Levels Visible Button */}
+            <button
+              type="button"
+              onClick={() => setShowLevels(prev => !prev)}
+              className="h-8 px-3 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-xs font-extrabold transition cursor-pointer shadow-xs whitespace-nowrap"
+            >
+              {showLevels ? 'Levels Visible' : 'Levels Hidden'}
+            </button>
+
+            {/* Crosshair Button */}
+            <button
+              type="button"
+              onClick={() => {
+                const next = !crosshairEnabled;
+                setCrosshairEnabled(next);
+                if (!next) {
+                  setCrosshairPos(null);
+                  if (activeTool === 'crosshair') setActiveTool('pointer');
+                } else {
+                  setActiveTool('crosshair');
+                }
+              }}
+              className={`h-8 px-2.5 rounded-lg border text-xs font-bold transition cursor-pointer whitespace-nowrap ${
+                crosshairEnabled
+                  ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-500/50'
+                  : 'bg-slate-100 dark:bg-[#121824] text-slate-700 dark:text-slate-300 border-slate-200/80 dark:border-[#1f2937]'
+              }`}
+            >
+              Crosshair
+            </button>
+
+            {/* Zoom Controls Dock (+ / −) */}
+            <div className="inline-flex rounded-lg border border-slate-200/80 dark:border-[#1f2937] bg-slate-100 dark:bg-[#121824] p-0.5">
+              <button
+                type="button"
+                onClick={handleZoomOut}
+                disabled={clampedVisible >= totalBricksCount}
+                className="h-7 w-7 rounded-md flex items-center justify-center font-bold text-slate-700 dark:text-slate-300 hover:bg-white dark:hover:bg-[#1f2937] transition cursor-pointer disabled:opacity-40"
+                title="Zoom Out"
+              >
+                −
+              </button>
+              <button
+                type="button"
+                onClick={handleZoomIn}
+                disabled={clampedVisible <= 10}
+                className="h-7 w-7 rounded-md flex items-center justify-center font-bold text-slate-700 dark:text-slate-300 hover:bg-white dark:hover:bg-[#1f2937] transition cursor-pointer disabled:opacity-40"
+                title="Zoom In"
+              >
+                +
+              </button>
+            </div>
+
+            {/* Indicators Dropdown */}
             <button
               type="button"
               onClick={() => setShowIndicatorsMenu(prev => !prev)}
-              title="Toggle chart indicators (Hilega-Milega, Supertrend)"
-              className={`h-7 px-2 rounded-md font-sans text-[10.5px] font-bold flex items-center gap-1 border transition whitespace-nowrap shrink-0 ${
-                showIndicatorsMenu || activeIndicatorsCount > 0
-                  ? 'bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-500/50'
-                  : 'bg-white dark:bg-[#0b0d11] hover:bg-gray-100 dark:hover:bg-slate-800 text-gray-700 dark:text-slate-300 border-gray-200 dark:border-[#1f242d]'
-              }`}
+              className="h-8 px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-[#121824] dark:hover:bg-[#1a2333] border border-slate-200/80 dark:border-[#1f2937] text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1 transition cursor-pointer whitespace-nowrap"
             >
               <Activity className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-              <span>Indicators{activeIndicatorsCount > 0 ? ` (${activeIndicatorsCount})` : ''}</span>
+              <span>Indicators ({activeIndicatorsCount})</span>
+              <ChevronDown className="w-3 h-3 opacity-60" />
             </button>
 
-            <button
-              type="button"
-              onClick={() => updateActiveViewport(cur => ({ ...cur, panOffsetFromRight: 0, followLatest: true }))}
-              title="Recenter Chart to Latest Confirmed Brick & Follow Latest"
-              className={`h-7 px-2 rounded-md font-sans text-[10px] font-extrabold flex items-center gap-1 border transition whitespace-nowrap shrink-0 ${
-                activePan > 0
-                  ? 'bg-amber-50 hover:bg-amber-100 dark:bg-amber-500/20 dark:hover:bg-amber-500/30 text-amber-800 dark:text-amber-300 border-amber-300 dark:border-amber-400/70'
-                  : 'bg-white dark:bg-[#0b0d11] hover:bg-gray-100 dark:hover:bg-slate-800 text-gray-700 dark:text-slate-300 border-gray-200 dark:border-[#1f242d]'
-              }`}
-            >
-              <RotateCcw className="w-3 h-3 text-amber-600 dark:text-amber-400" />
-              <span className="hidden sm:inline">Go to Latest</span>
-            </button>
-
-            {!chartFullscreen && (
-              <button
-                type="button"
-                onClick={() => setShowScriptsDrawer(prev => !prev)}
-                className={`h-7 px-2 rounded-md text-[11px] font-sans font-bold hidden md:flex items-center gap-1 border transition whitespace-nowrap shrink-0 ${
-                  showScriptsDrawer
-                    ? 'bg-emerald-50 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-500/50'
-                    : 'bg-white dark:bg-[#0b0d11] text-gray-700 dark:text-slate-300 border-gray-200 dark:border-[#1f242d] hover:bg-gray-100 dark:hover:bg-slate-800'
-                }`}
-                title="Show or collapse Strategy Scripts & Exporter"
-              >
-                <FileCode className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                <span className="hidden xl:inline">Scripts</span>
-              </button>
-            )}
-
-            {/* Desktop Right Panel Collapse/Expand Button */}
-            <button
-              type="button"
-              onClick={() => setShowRightPanelDesktop(prev => !prev)}
-              className={`h-7 px-2 rounded-md font-sans text-[11px] font-bold hidden lg:flex items-center gap-1 border transition whitespace-nowrap shrink-0 ${
-                showRightPanelDesktop
-                  ? 'bg-blue-50 dark:bg-cyan-500/15 text-blue-700 dark:text-cyan-300 border-blue-300 dark:border-cyan-500/40'
-                  : 'bg-white dark:bg-[#0b0d11] text-gray-700 dark:text-slate-300 border-gray-200 dark:border-[#1f242d] hover:bg-gray-100 dark:hover:bg-slate-800'
-              }`}
-              title={showRightPanelDesktop ? 'Collapse Right Panel for Maximum Chart Width' : 'Expand Right Strategy Panel'}
-            >
-              {showRightPanelDesktop ? (
-                <PanelRightClose className="w-3.5 h-3.5 text-blue-600 dark:text-cyan-400" />
-              ) : (
-                <PanelRightOpen className="w-3.5 h-3.5 text-blue-600 dark:text-cyan-400" />
-              )}
-              <span className="hidden xl:inline">{showRightPanelDesktop ? 'Panel' : 'Show Panel'}</span>
-            </button>
-
-            {/* iPad / iPhone Slide-Over Right Panel Button */}
-            <button
-              type="button"
-              onClick={() => setShowMobileRightDrawer(prev => !prev)}
-              className={`h-7 px-2 rounded-md font-sans text-[11px] font-bold flex lg:hidden items-center gap-1 border transition whitespace-nowrap shrink-0 ${
-                showMobileRightDrawer
-                  ? 'bg-blue-50 dark:bg-cyan-500/20 text-blue-700 dark:text-cyan-300 border-blue-300 dark:border-cyan-400/60'
-                  : 'bg-white dark:bg-[#0b0d11] text-blue-700 dark:text-cyan-300 border-gray-200 dark:border-[#1f242d] hover:bg-gray-100 dark:hover:bg-slate-800'
-              }`}
-              title="Open Instrument & Strategy Panel"
-            >
-              <Sliders className="w-3.5 h-3.5 text-blue-600 dark:text-cyan-400" />
-              <span>Panel</span>
-            </button>
-
-            {/* TOP-RIGHT INSIDE-CHART FULLSCREEN / EXIT FULLSCREEN CONTROL */}
+            {/* Full Screen Button */}
             <button
               type="button"
               onClick={() => setChartFullscreen(prev => !prev)}
-              aria-label={chartFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen'}
-              title={chartFullscreen ? 'Exit Fullscreen (Esc)' : 'Expand Chart to Fullscreen'}
-              className={`h-7 px-2 rounded-md font-sans text-[11px] font-extrabold flex items-center gap-1 border transition whitespace-nowrap shrink-0 touch-manipulation ${
-                chartFullscreen
-                  ? 'bg-amber-50 hover:bg-amber-100 dark:bg-amber-500/20 dark:hover:bg-amber-500/30 text-amber-800 dark:text-amber-200 border-amber-300 dark:border-amber-400/70'
-                  : 'bg-gray-100 hover:bg-gray-200 dark:bg-slate-800/90 dark:hover:bg-slate-700 text-gray-900 dark:text-slate-100 border-gray-300 dark:border-slate-700'
-              }`}
+              className="h-8 px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-[#121824] dark:hover:bg-[#1a2333] border border-slate-200/80 dark:border-[#1f2937] text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1 transition cursor-pointer whitespace-nowrap"
             >
-              {chartFullscreen ? (
-                <>
-                  <Minimize2 className="w-3.5 h-3.5 text-amber-700 dark:text-amber-300" />
-                  <span>Exit</span>
-                </>
-              ) : (
-                <>
-                  <Maximize2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                  <span className="hidden sm:inline">Fullscreen</span>
-                </>
-              )}
+              <Maximize2 className="w-3.5 h-3.5" />
+              <span>Full Screen</span>
             </button>
           </div>
 
@@ -4632,6 +4693,49 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                   </div>
                 )}
 
+                {/* Floating Top-Left Chart Legend Overlay (Matches image_5d0bb999.png) */}
+                {!showHud && (() => {
+                  const legendBrick = hoveredBrick || visibleBricks[visibleBricks.length - 1] || null;
+                  const hmPt = legendBrick ? hilegaMilegaMap.get(legendBrick.index) : undefined;
+                  const rsiVal = hmPt?.rsi ?? activeSymbol.diagnostics?.hilegaMilegaRsi ?? null;
+                  const emaVal = hmPt?.priceEma ?? activeSymbol.diagnostics?.hilegaMilegaEma ?? null;
+                  const wmaVal = hmPt?.strengthWma ?? activeSymbol.diagnostics?.hilegaMilegaWma ?? null;
+                  const legendPrice = crosshairPos ? crosshairPos.price : activeSymbol.cmp;
+                  const isUpBrick = (legendBrick?.direction ?? activeSymbol.trend) === 1;
+                  const entrySide = activeSymbol.trend === 1 ? 'BUY' : 'SELL';
+                  const entryPx = entrySide === 'BUY' ? displayBuy1 : displaySell1;
+                  const deltaPx = entryPx - (activeSymbol.cmp || legendPrice);
+                  const tsText = legendBrick?.timestamp
+                    ? formatDubaiAuditDateTime(legendBrick.timestamp)
+                    : legendBrick?.time || '—';
+
+                  return (
+                    <div className="absolute top-2.5 left-3 z-20 pointer-events-none select-none space-y-0.5 text-[11px] leading-tight font-sans tabular-nums bg-white/80 dark:bg-[#0b0d11]/80 backdrop-blur-[2px] px-2 py-1 rounded-lg">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                        <span className="font-bold text-blue-600 dark:text-sky-400">
+                          Price: {fmtPrice(legendPrice, activeSymbol.tick)}
+                        </span>
+                        {legendBrick && (
+                          <span className="text-slate-600 dark:text-slate-300 font-medium">
+                            #{legendBrick.index} ({isUpBrick ? 'UP' : 'DOWN'}) O:{fmtPrice(legendBrick.open, activeSymbol.tick)} C:{fmtPrice(legendBrick.close, activeSymbol.tick)}
+                          </span>
+                        )}
+                        <span className="text-slate-400 dark:text-slate-500">
+                          {tsText}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                        <span className="text-slate-500 dark:text-slate-400 font-medium">
+                          HM RSI {rsiVal != null ? rsiVal.toFixed(1) : '—'} · EMA {emaVal != null ? emaVal.toFixed(1) : '—'} · WMA {wmaVal != null ? wmaVal.toFixed(1) : '—'}
+                        </span>
+                        <span className={`font-bold ${entrySide === 'BUY' ? 'text-emerald-600 dark:text-emerald-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
+                          {entrySide} Entry {fmtPrice(entryPx, activeSymbol.tick)} (Δ {deltaPx >= 0 ? '+' : ''}{fmtPrice(deltaPx, activeSymbol.tick)})
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })()}
+
                 {/* PLOT AREA + GRID + OVERLAP-FREE RENKO BRICKS (Shares exact left-0 right-20 sm:right-24 with Drawings & Crosshair) */}
                 <div
                   ref={plotAreaRef}
@@ -5208,6 +5312,46 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
               onJumpToLatest={() => updateActiveViewport(cur => ({ ...cur, panOffsetFromRight: 0, followLatest: true }))}
             />
 
+            {/* BOTTOM STATUS FOOTER STRIP (Matches image_5d0bb999.png) */}
+            {(() => {
+              const footBrick = hoveredBrick || visibleBricks[visibleBricks.length - 1] || null;
+              const footHm = footBrick ? hilegaMilegaMap.get(footBrick.index) : undefined;
+              const fRsi = footHm?.rsi ?? activeSymbol.diagnostics?.hilegaMilegaRsi ?? null;
+              const fEma = footHm?.priceEma ?? activeSymbol.diagnostics?.hilegaMilegaEma ?? null;
+              const fWma = footHm?.strengthWma ?? activeSymbol.diagnostics?.hilegaMilegaWma ?? null;
+              const hmDirVal = activeSymbol.diagnostics?.hilegaMilegaDirection ?? null;
+              const hmDirStr = hmDirVal === 1 ? 'BULLISH' : hmDirVal === -1 ? 'BEARISH' : 'NEUTRAL';
+              const fTs = footBrick?.timestamp
+                ? formatDubaiAuditDateTime(footBrick.timestamp)
+                : footBrick?.time || '—';
+              const lev = Math.round(activeSymbol.brokerSpecs?.effectiveLeverage || 100);
+              return (
+                <div className="hidden sm:flex items-center justify-between gap-3 px-3.5 py-1.5 bg-white dark:bg-[#050608] border-t border-slate-200 dark:border-[#1f242d] text-[11px] font-sans text-slate-600 dark:text-slate-300 tabular-nums shrink-0">
+                  <div className="flex items-center gap-2.5 truncate">
+                    {footBrick && (
+                      <>
+                        <span className="font-extrabold text-slate-900 dark:text-white">
+                          Brick #{footBrick.index} ({footBrick.direction === 1 ? 'UP' : 'DOWN'})
+                        </span>
+                        <span>
+                          O: {fmtPrice(footBrick.open, activeSymbol.tick)} &nbsp; C: {fmtPrice(footBrick.close, activeSymbol.tick)}
+                        </span>
+                      </>
+                    )}
+                    <span className="text-slate-500 dark:text-slate-400">
+                      HM RSI {fRsi != null ? fRsi.toFixed(1) : '—'} / EMA {fEma != null ? fEma.toFixed(1) : '—'} / WMA {fWma != null ? fWma.toFixed(1) : '—'} ({hmDirStr})
+                    </span>
+                    <span className="text-slate-400 dark:text-slate-500">
+                      {fTs}
+                    </span>
+                  </div>
+                  <div className="shrink-0 font-semibold text-slate-500 dark:text-slate-400">
+                    Margin {totalMarginPct}% ({lev}x Real)
+                  </div>
+                </div>
+              );
+            })()}
+
             {/* COMPACT MOBILE / IPAD QUICK STATUS BAR (< lg) */}
             <div className="flex lg:hidden items-center justify-between gap-2 px-2.5 py-1.5 bg-gray-50 dark:bg-[#050608] border-t border-gray-200 dark:border-[#1f242d] font-sans text-[11px] shrink-0 overflow-x-auto no-scrollbar">
               <div className="flex items-center gap-2 whitespace-nowrap tabular-nums">
@@ -5324,143 +5468,107 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
               });
             };
 
-            const renderCompactRightPanelContent = (isMobileSheet: boolean) => (
-              <div className="space-y-3 font-sans">
-                {/* Mobile Sheet Header */}
-                {isMobileSheet && (
-                  <div className="flex items-center justify-between pb-2 border-b border-slate-200 dark:border-[#1f2937]">
-                    <span className="text-[13px] font-bold text-slate-900 dark:text-white tracking-tight">
-                      {names.primary} · Trade Panel
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setShowMobileRightDrawer(false)}
-                      className="h-7 px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer"
-                    >
-                      Close
-                    </button>
-                  </div>
-                )}
+            const renderCompactRightPanelContent = (isMobileSheet: boolean) => {
+              const useCustomAtr = Boolean(activeSymbol.config?.useCustomAtr);
+              const autoAtrLen = activeSymbol.config?.customAtrLen ?? activeSymbol.config?.atrLen ?? 5;
+              const autoAtrDiv = activeSymbol.config?.customAtrDiv ?? activeSymbol.config?.atrDiv ?? 15;
+              const useHlCfg = Boolean(activeSymbol.config?.useHighLow);
+              const previewAtrLen = activeRenkoPreviewCfg.atrLen;
+              const previewAtrDiv = activeRenkoPreviewCfg.atrDiv;
+              const previewAtr23h = isRenkoPreviewActive
+                ? renkoPreviewData!.atr23h
+                : activeSymbol.atr23h;
+              const previewBrickSize = isRenkoPreviewActive
+                ? renkoPreviewData!.brickSize
+                : activeSymbol.brickSize;
 
-                {/* Unified Instrument Panel Card (Matches Watchlists Card — No Mini Sparkline) */}
-                <div
-                  className={`rounded-2xl bg-white dark:bg-[#0e131b] border border-slate-200/90 dark:border-[#1f2937] p-3.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] space-y-3.5 transition-colors ${
-                    flashDir === 'up'
-                      ? 'animate-flash-up'
-                      : flashDir === 'down'
-                      ? 'animate-flash-down'
-                      : ''
-                  }`}
-                >
-                  {/* Top Header: Symbol Name & H / S / L */}
-                  <div className="space-y-2.5">
-                    <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
-                      <div className="flex items-baseline gap-1.5 min-w-0">
-                        <Check
-                          className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0 self-center"
-                          strokeWidth={2.6}
-                        />
-                        <span className="text-[15px] font-extrabold tracking-tight text-slate-950 dark:text-white truncate">
-                          {names.primary}
-                        </span>
-                        <span className="text-[11.5px] font-medium text-slate-400 dark:text-slate-500 truncate">
-                          {names.secondary}
-                        </span>
-                      </div>
+              const sigDir: 'BUY' | 'SELL' = qualifiedDir || activeDirection;
+              const sigL1 = sigDir === 'BUY' ? displayBuy1 : displaySell1;
+              const sigL2 = sigDir === 'BUY' ? displayBuy2 : displaySell2;
+              const sigTp3B =
+                sigDir === 'BUY'
+                  ? sigL1 + 3 * bs
+                  : sigL1 - 3 * bs;
+              const stVal = activeSymbol.diagnostics?.supertrendValue ?? null;
+              const stValTxt = stVal != null && stVal > 0 ? fmtPrice(stVal, activeSymbol.tick) : '—';
 
-                      <div className="text-[10.5px] font-medium text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
-                        H: {fmtPrice(activeSymbol.high23h, activeSymbol.tick)} &nbsp;S:{' '}
-                        {fmtPrice(spread, activeSymbol.tick)} &nbsp;L:{' '}
-                        {fmtPrice(activeSymbol.low23h, activeSymbol.tick)}
-                      </div>
+              return (
+                <div className="space-y-3 font-sans">
+                  {/* Mobile Sheet Header */}
+                  {isMobileSheet && (
+                    <div className="flex items-center justify-between pb-2 border-b border-slate-200 dark:border-[#1f2937]">
+                      <span className="text-[13px] font-bold text-slate-900 dark:text-white tracking-tight">
+                        {names.primary} · Strategy Panel
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setShowMobileRightDrawer(false)}
+                        className="h-7 px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer"
+                      >
+                        Close
+                      </button>
                     </div>
+                  )}
 
-                    {/* Delta + Unit on Left, Direct SELL / BUY Execution Boxes + Leverage on Right */}
-                    <div className="flex items-start justify-between gap-2.5">
-                      <div className="min-w-0 flex-1 space-y-1 pt-0.5">
-                        <div
-                          className={`text-[12.5px] font-semibold tabular-nums ${
-                            change24h >= 0
-                              ? 'text-emerald-600 dark:text-emerald-400'
-                              : 'text-rose-600 dark:text-rose-400'
-                          }`}
-                        >
-                          {deltaSign}
-                          {deltaApprox.toFixed(2)} ({pctSign}
-                          {change24h.toFixed(2)}%)
+                  {/* CARD 1: INSTRUMENT CONTROL & AUTO SIGNAL PANEL (Matches image_5d0bb999.png) */}
+                  <div
+                    className={`rounded-2xl bg-white dark:bg-[#0e131b] border border-slate-200/90 dark:border-[#1f2937] p-3.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] space-y-3 transition-colors ${
+                      flashDir === 'up'
+                        ? 'animate-flash-up'
+                        : flashDir === 'down'
+                        ? 'animate-flash-down'
+                        : ''
+                    }`}
+                  >
+                    {/* Top Row: Symbol + Alias & S/B on Left, MANUAL / AUTO Switch on Right */}
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-baseline gap-1.5 min-w-0">
+                          <span className="text-[15px] font-black tracking-tight text-slate-950 dark:text-white truncate">
+                            {names.primary}
+                          </span>
+                          <span className="text-[11px] font-medium text-slate-400 dark:text-slate-500 truncate">
+                            {names.secondary}
+                          </span>
                         </div>
-                        <div className="text-[11.5px] font-medium text-slate-500 dark:text-slate-400 tabular-nums">
-                          Unit: {fmtPrice(activeSymbol.brickSize, activeSymbol.tick)}
-                        </div>
-                      </div>
-
-                      <div className="shrink-0 flex flex-col items-end gap-1.5">
-                        <div className="grid grid-cols-2 gap-1.5 w-[166px]">
+                        <div className="flex items-center gap-1.5 mt-1 text-[11px] font-bold tabular-nums">
                           <button
                             type="button"
                             disabled={submittingManualOrder || emergencyStop}
                             onClick={() =>
                               void submitChartLimitOrderDirect('SELL', undefined, 'MARKET', lot1)
                             }
-                            title={`Instant SELL MARKET (${lot1} Lots) @ ${fmtPrice(
-                              activeSymbol.bid || activeSymbol.cmp,
-                              activeSymbol.tick
-                            )}`}
-                            className="rounded-xl border border-emerald-500/50 dark:border-emerald-500/40 bg-white dark:bg-[#090d14] hover:bg-emerald-50/70 dark:hover:bg-emerald-950/30 disabled:opacity-50 px-2 py-1.5 text-center transition-colors cursor-pointer"
+                            title={`Instant SELL MARKET (${lot1} Lots)`}
+                            className="text-rose-600 dark:text-rose-400 hover:underline cursor-pointer disabled:opacity-50"
                           >
-                            <div className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400 leading-none">
-                              {submittingManualOrder && manualOrderDir === 'SELL' ? 'SELLING…' : 'SELL'}
-                            </div>
-                            <div className="text-[13px] font-bold tabular-nums text-emerald-700 dark:text-emerald-300 mt-1 leading-none">
-                              {fmtPrice(activeSymbol.bid || activeSymbol.cmp, activeSymbol.tick)}
-                            </div>
+                            S {fmtPrice(activeSymbol.bid || activeSymbol.cmp, activeSymbol.tick)}
                           </button>
-
+                          <span className="text-slate-300 dark:text-slate-700">|</span>
                           <button
                             type="button"
                             disabled={submittingManualOrder || emergencyStop}
                             onClick={() =>
                               void submitChartLimitOrderDirect('BUY', undefined, 'MARKET', lot1)
                             }
-                            title={`Instant BUY MARKET (${lot1} Lots) @ ${fmtPrice(
-                              activeSymbol.ask || activeSymbol.cmp,
-                              activeSymbol.tick
-                            )}`}
-                            className="rounded-xl border border-emerald-500/50 dark:border-emerald-500/40 bg-white dark:bg-[#090d14] hover:bg-emerald-50/70 dark:hover:bg-emerald-950/30 disabled:opacity-50 px-2 py-1.5 text-center transition-colors cursor-pointer"
+                            title={`Instant BUY MARKET (${lot1} Lots)`}
+                            className="text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer disabled:opacity-50"
                           >
-                            <div className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400 leading-none">
-                              {submittingManualOrder && manualOrderDir === 'BUY' ? 'BUYING…' : 'BUY'}
-                            </div>
-                            <div className="text-[13px] font-bold tabular-nums text-emerald-700 dark:text-emerald-300 mt-1 leading-none">
-                              {fmtPrice(activeSymbol.ask || activeSymbol.cmp, activeSymbol.tick)}
-                            </div>
+                            B {fmtPrice(activeSymbol.ask || activeSymbol.cmp, activeSymbol.tick)}
                           </button>
                         </div>
-
-                        <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 tabular-nums">
-                          {leverage}x Real
-                        </div>
                       </div>
-                    </div>
-                  </div>
 
-                  {/* Mode & Sizing Controls */}
-                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-slate-100 dark:border-[#1c2432]">
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-[11.5px] font-medium text-slate-500 dark:text-slate-400">
-                        Mode
-                      </span>
-                      <div className="inline-flex p-0.5 rounded-lg bg-slate-100 dark:bg-[#090d14] border border-slate-200/80 dark:border-[#1f2937]">
+                      <div className="inline-flex p-0.5 rounded-lg bg-slate-100 dark:bg-[#090d14] border border-slate-200/80 dark:border-[#1f2937] shrink-0">
                         <button
                           type="button"
                           disabled={switchingMode}
                           onClick={() => {
                             if (isAuto) void handleSlideExecutionMode(false);
                           }}
-                          className={`px-2 h-7 rounded-md text-[11px] font-bold transition-colors cursor-pointer disabled:opacity-60 ${
+                          className={`px-2.5 h-7 rounded-md text-[11px] font-bold transition-colors cursor-pointer disabled:opacity-60 ${
                             !isAuto
-                              ? 'bg-white dark:bg-[#1a2232] text-slate-900 dark:text-white shadow-2xs'
-                              : 'text-slate-500 dark:text-slate-400'
+                              ? 'bg-slate-950 dark:bg-[#1a2232] text-white shadow-2xs'
+                              : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                           }`}
                         >
                           MANUAL
@@ -5471,10 +5579,10 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                           onClick={() => {
                             if (!isAuto) void handleSlideExecutionMode(true);
                           }}
-                          className={`px-2 h-7 rounded-md text-[11px] font-bold transition-colors cursor-pointer disabled:opacity-60 ${
+                          className={`px-2.5 h-7 rounded-md text-[11px] font-bold transition-colors cursor-pointer disabled:opacity-60 ${
                             isAuto
                               ? 'bg-emerald-600 text-white shadow-2xs'
-                              : 'text-slate-500 dark:text-slate-400'
+                              : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                           }`}
                         >
                           AUTO
@@ -5482,440 +5590,378 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-[11.5px] font-medium text-slate-500 dark:text-slate-400">
-                        Sizing
-                      </span>
-                      <div className="inline-flex p-0.5 rounded-lg bg-slate-100 dark:bg-[#090d14] border border-slate-200/80 dark:border-[#1f2937]">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onUpdateSymbolConfig(activeSymbol.epic, { allocationMode: 'margin' })
-                          }
-                          className={`px-2 h-7 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
-                            allocMode === 'margin'
-                              ? 'bg-white dark:bg-[#1a2232] text-slate-900 dark:text-white shadow-2xs'
-                              : 'text-slate-500 dark:text-slate-400'
-                          }`}
-                        >
-                          Margin
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onUpdateSymbolConfig(activeSymbol.epic, { allocationMode: 'lot' })
-                          }
-                          className={`px-2 h-7 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
-                            allocMode === 'lot'
-                              ? 'bg-white dark:bg-[#1a2232] text-slate-900 dark:text-white shadow-2xs'
-                              : 'text-slate-500 dark:text-slate-400'
-                          }`}
-                        >
-                          Lot Size
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Order Lot 1 & Order Lot 2 (or Margin 1 % & Margin 2 %) Row */}
-                  <div className="grid grid-cols-2 gap-2">
-                    <label className="h-10 px-2.5 rounded-xl border border-slate-200 dark:border-[#243043] bg-slate-50/70 dark:bg-[#090d14] flex items-center justify-between gap-1.5">
-                      <span className="text-[11.5px] font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                        {allocMode === 'lot' ? 'Order Lot 1' : 'Margin 1 %'}
-                      </span>
-                      <input
-                        type="number"
-                        step={allocMode === 'lot' ? stepLot : 0.1}
-                        min={allocMode === 'lot' ? minLot : 0.1}
-                        max={allocMode === 'lot' ? maxLot : 100}
-                        value={allocMode === 'lot' ? lot1 : activeSymbol.config.lot1MarginPct}
-                        onChange={e => {
-                          const val = parseFloat(e.target.value);
-                          if (!Number.isFinite(val) || val <= 0) return;
-                          if (allocMode === 'lot') {
-                            const snapped = snapLot(val);
-                            setManualQuantity(String(snapped));
-                            onUpdateSymbolConfig(activeSymbol.epic, {
-                              allocationMode: 'lot',
-                              lot1Size: snapped,
-                            });
-                          } else {
-                            onUpdateSymbolConfig(activeSymbol.epic, {
-                              allocationMode: 'margin',
-                              lot1MarginPct: val,
-                            });
-                          }
-                        }}
-                        className="w-16 text-right bg-transparent text-[13px] font-bold tabular-nums text-slate-900 dark:text-white focus:outline-none"
-                      />
-                    </label>
-
-                    <label className="h-10 px-2.5 rounded-xl border border-slate-200 dark:border-[#243043] bg-slate-50/70 dark:bg-[#090d14] flex items-center justify-between gap-1.5">
-                      <span className="text-[11.5px] font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                        {allocMode === 'lot' ? 'Order Lot 2' : 'Margin 2 %'}
-                      </span>
-                      <input
-                        type="number"
-                        step={allocMode === 'lot' ? stepLot : 0.1}
-                        min={allocMode === 'lot' ? minLot : 0.1}
-                        max={allocMode === 'lot' ? maxLot : 100}
-                        value={allocMode === 'lot' ? lot2 : activeSymbol.config.lot2MarginPct}
-                        onChange={e => {
-                          const val = parseFloat(e.target.value);
-                          if (!Number.isFinite(val) || val <= 0) return;
-                          if (allocMode === 'lot') {
-                            const snapped = snapLot(val);
-                            onUpdateSymbolConfig(activeSymbol.epic, {
-                              allocationMode: 'lot',
-                              lot2Size: snapped,
-                            });
-                          } else {
-                            onUpdateSymbolConfig(activeSymbol.epic, {
-                              allocationMode: 'margin',
-                              lot2MarginPct: val,
-                            });
-                          }
-                        }}
-                        className="w-16 text-right bg-transparent text-[13px] font-bold tabular-nums text-slate-900 dark:text-white focus:outline-none"
-                      />
-                    </label>
-                  </div>
-
-                  {/* SL % and Reward % Row when allocationMode === margin */}
-                  {allocMode === 'margin' && (
-                    <div className="grid grid-cols-2 gap-2">
-                      <label className="h-10 px-2.5 rounded-xl border border-slate-200 dark:border-[#243043] bg-slate-50/70 dark:bg-[#090d14] flex items-center justify-between gap-1.5" title="Stop Loss % risk of account equity">
-                        <span className="text-[11.5px] font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                          SL % (Risk)
-                        </span>
-                        <input
-                          type="number"
-                          step={0.1}
-                          min={0.1}
-                          max={50}
-                          value={activeSymbol.config.marginSlPct ?? 1.0}
-                          onChange={e => {
-                            const val = parseFloat(e.target.value);
-                            if (!Number.isFinite(val) || val <= 0) return;
-                            onUpdateSymbolConfig(activeSymbol.epic, {
-                              marginSlPct: val,
-                            });
-                          }}
-                          className="w-16 text-right bg-transparent text-[13px] font-bold tabular-nums text-slate-900 dark:text-white focus:outline-none"
-                        />
-                      </label>
-
-                      <label className="h-10 px-2.5 rounded-xl border border-slate-200 dark:border-[#243043] bg-slate-50/70 dark:bg-[#090d14] flex items-center justify-between gap-1.5" title="Take Profit reward % target of account equity">
-                        <span className="text-[11.5px] font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                          Reward % (TP)
-                        </span>
-                        <input
-                          type="number"
-                          step={0.1}
-                          min={0.1}
-                          max={100}
-                          value={activeSymbol.config.marginRewardPct ?? 1.0}
-                          onChange={e => {
-                            const val = parseFloat(e.target.value);
-                            if (!Number.isFinite(val) || val <= 0) return;
-                            onUpdateSymbolConfig(activeSymbol.epic, {
-                              marginRewardPct: val,
-                            });
-                          }}
-                          className="w-16 text-right bg-transparent text-[13px] font-bold tabular-nums text-slate-900 dark:text-white focus:outline-none"
-                        />
-                      </label>
-                    </div>
-                  )}
-
-                  {/* Live Risk / Reward Preview */}
-                  {allocMode === 'margin' ? (
-                    (() => {
-                      const slPct = activeSymbol.config.marginSlPct ?? 1.0;
-                      const rewardPct = activeSymbol.config.marginRewardPct ?? 1.0;
-                      const totalMarginPct =
-                        (activeSymbol.config.lot1MarginPct ?? 0.5) +
-                        (activeSymbol.config.lot2MarginPct ?? 0.5);
-                      const symEquity = primaryAccount?.equity && primaryAccount.equity > 0
-                        ? primaryAccount.equity
-                        : symAvail;
-                      const slUsd = symEquity > 0 ? (symEquity * slPct) / 100 : 0;
-                      const tpUsd = symEquity > 0 ? (symEquity * rewardPct) / 100 : 0;
-                      const useSt = Boolean(activeSymbol.config?.useSupertrend);
-                      const diag = activeSymbol.diagnostics;
-                      if (isAuto && useSt) {
-                        const stValNum = diag?.stRiskSupertrendValue ?? diag?.supertrendValue ?? null;
-                        const stValStr =
-                          stValNum != null && Number.isFinite(stValNum) && stValNum > 0
-                            ? fmtPrice(stValNum, activeSymbol.tick)
-                            : '—';
-                        if (diag?.stRiskPreviewValid) {
-                          const marginUsedPreview = Number(diag.stRiskMarginUsd ?? 0);
-                          const l1QtyPreview = Number(diag.stRiskLeg1Qty ?? 0);
-                          const l2QtyPreview = Number(diag.stRiskLeg2Qty ?? 0);
-                          const slRiskUsdPreview = Number(diag.stRiskTargetSlUsd ?? slUsd);
-                          const tpRewardUsdPreview = Number(diag.stRiskTargetRewardUsd ?? tpUsd);
-                          return (
-                            <div className="flex flex-col gap-0.5 px-2.5 py-1.5 rounded-xl bg-slate-50/75 dark:bg-[#090d14] border border-slate-200/70 dark:border-[#1c2432] text-[11px] tabular-nums">
-                              <div className="min-w-0 truncate font-semibold text-slate-700 dark:text-slate-200">
-                                ST Risk · {activeBrokerCurrencySym}{marginUsedPreview.toFixed(2)} · L1 {l1QtyPreview} + L2 {l2QtyPreview}
-                              </div>
-                              <div className="min-w-0 truncate text-slate-600 dark:text-slate-300">
-                                <span className="text-slate-400 dark:text-slate-500">SL: </span>
-                                <strong className="text-rose-600 dark:text-rose-400">
-                                  {activeBrokerCurrencySym}{slRiskUsdPreview.toFixed(2)} (ST {stValStr})
-                                </strong>
-                                <span className="text-slate-400 dark:text-slate-500"> · TP: </span>
-                                <strong className="text-emerald-600 dark:text-emerald-400">
-                                  {activeBrokerCurrencySym}{tpRewardUsdPreview.toFixed(2)}
-                                </strong>
-                                <span className="text-slate-400 dark:text-slate-500"> ({rewardPct.toFixed(1)}%)</span>
-                              </div>
-                            </div>
-                          );
-                        }
-                        return (
-                          <div className="flex flex-col gap-0.5 px-2.5 py-1.5 rounded-xl bg-slate-50/75 dark:bg-[#090d14] border border-slate-200/70 dark:border-[#1c2432] text-[11px] tabular-nums">
-                            <div className="min-w-0 truncate text-amber-600 dark:text-amber-400 font-semibold">
-                              ST Risk · {diag?.stRiskReason || 'Awaiting ST / Cap budget'}
-                            </div>
-                            <div className="min-w-0 truncate text-slate-600 dark:text-slate-300">
-                              <span className="text-slate-400 dark:text-slate-500">SL: </span>
-                              <strong className="text-rose-600 dark:text-rose-400">
-                                {activeBrokerCurrencySym}{slUsd.toFixed(2)} ({slPct.toFixed(1)}%{stValStr !== '—' ? ` · ST ${stValStr}` : ''})
-                              </strong>
-                              <span className="text-slate-400 dark:text-slate-500"> · TP: </span>
-                              <strong className="text-emerald-600 dark:text-emerald-400">
-                                {activeBrokerCurrencySym}{tpUsd.toFixed(2)}
-                              </strong>
-                              <span className="text-slate-400 dark:text-slate-500"> ({rewardPct.toFixed(1)}%)</span>
-                            </div>
-                          </div>
-                        );
-                      }
-                      return (
-                        <div className="flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-50/75 dark:bg-[#090d14] border border-slate-200/70 dark:border-[#1c2432] text-[11px] tabular-nums">
-                          <div className="min-w-0 truncate text-slate-600 dark:text-slate-300">
-                            <span className="text-slate-400 dark:text-slate-500">SL: </span>
-                            <strong className="text-rose-600 dark:text-rose-400">
-                              {useSt ? 'Supertrend SL' : `$${slUsd.toFixed(2)} (${slPct.toFixed(1)}%)`}
-                            </strong>
-                            <span className="text-slate-400 dark:text-slate-500"> · TP: </span>
-                            <strong className="text-emerald-600 dark:text-emerald-400">
-                              ${tpUsd.toFixed(2)}
-                            </strong>
-                            <span className="text-slate-400 dark:text-slate-500"> ({rewardPct.toFixed(1)}%)</span>
-                          </div>
-                          <span className="shrink-0 font-semibold text-slate-500 dark:text-slate-400">
-                            Margin: {totalMarginPct.toFixed(1)}%
+                    {/* 3 Strategy Filter Rows */}
+                    <div className="space-y-2 pt-2.5 border-t border-slate-100 dark:border-[#1c2432]">
+                      {/* Row 1: Supertrend (AUTO) */}
+                      <div className="h-9 px-2.5 rounded-xl bg-slate-50/80 dark:bg-[#090d14] border border-slate-200/80 dark:border-[#1f2937] flex items-center justify-between gap-1.5">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap">
+                            Supertrend (AUTO)
+                          </span>
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={stEnabled}
+                            onClick={() =>
+                              onUpdateSymbolConfig(activeSymbol.epic, { useSupertrend: !stEnabled })
+                            }
+                            className={`relative inline-flex h-5 w-9 shrink-0 rounded-full transition-colors cursor-pointer ${
+                              stEnabled ? 'bg-emerald-600' : 'bg-slate-300 dark:bg-slate-700'
+                            }`}
+                          >
+                            <span
+                              className={`inline-block h-4 w-4 mt-0.5 rounded-full bg-white shadow transition-transform ${
+                                stEnabled ? 'translate-x-[18px]' : 'translate-x-0.5'
+                              }`}
+                            />
+                          </button>
+                          <span
+                            className={`text-[10px] font-extrabold tracking-wide truncate ${
+                              stBull
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-rose-600 dark:text-rose-400'
+                            }`}
+                          >
+                            {stBull ? 'BULLISH' : 'BEARISH'}
                           </span>
                         </div>
-                      );
-                    })()
-                  ) : (
-                    <div className="flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-50/75 dark:bg-[#090d14] border border-slate-200/70 dark:border-[#1c2432] text-[11px] tabular-nums">
-                      <div className="min-w-0 truncate text-slate-600 dark:text-slate-300">
-                        <span className="text-slate-400 dark:text-slate-500">
-                          Risk @ {riskRefBricks}B Rev:{' '}
-                        </span>
-                        <strong
-                          className={
-                            estRiskPct > 50
-                              ? 'text-rose-600 dark:text-rose-400'
-                              : estRiskPct > 25
-                              ? 'text-amber-600 dark:text-amber-400'
-                              : 'text-slate-900 dark:text-white'
-                          }
+
+                        <button
+                          type="button"
+                          onClick={openChartSupertrendSettings}
+                          className="h-6 px-2 rounded-md border border-slate-200 dark:border-[#243043] bg-white dark:bg-[#111722] text-[10.5px] font-semibold text-slate-600 dark:text-slate-300 inline-flex items-center gap-1 tabular-nums cursor-pointer shrink-0 hover:border-emerald-400 transition-colors"
                         >
-                          ${estRiskUsd.toFixed(2)}
-                        </strong>
-                        {symAvail > 0 && (
-                          <span className="text-slate-500 dark:text-slate-400">
-                            {' '}
-                            ({estRiskPct.toFixed(1)}%)
+                          <SlidersHorizontal className="w-2.5 h-2.5" />
+                          ({activeSymbol.config.stAtrLen ?? 1}, {activeSymbol.config.stFactor ?? 2.1})
+                        </button>
+                      </div>
+
+                      {/* Row 2: Hilega-Milega (AUTO) */}
+                      <div className="h-9 px-2.5 rounded-xl bg-slate-50/80 dark:bg-[#090d14] border border-slate-200/80 dark:border-[#1f2937] flex items-center justify-between gap-1.5">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap">
+                            Hilega-Milega (AUTO)
                           </span>
-                        )}
-                      </div>
-
-                      <div className="flex items-center gap-1 shrink-0">
-                        {[10, 20, 50].map(pct => (
                           <button
-                            key={pct}
                             type="button"
-                            disabled={symAvail <= 0 || riskPerLotUnitUsd <= 0}
-                            onClick={() => applyRiskQuickSize(pct)}
-                            title={`Auto-size Lot 1 & Lot 2 so ${riskRefBricks}-brick reversal risks ~${pct}% of available balance`}
-                            className="h-6 px-1.5 rounded-md bg-white hover:bg-emerald-50 dark:bg-[#131a26] dark:hover:bg-emerald-950/40 border border-slate-200 dark:border-[#243043] text-[10.5px] font-bold text-slate-700 dark:text-slate-200 hover:text-emerald-700 dark:hover:text-emerald-300 transition-colors cursor-pointer disabled:opacity-40"
+                            role="switch"
+                            aria-checked={hmEnabled}
+                            onClick={() =>
+                              onUpdateSymbolConfig(activeSymbol.epic, { useHilegaMilega: !hmEnabled })
+                            }
+                            className={`relative inline-flex h-5 w-9 shrink-0 rounded-full transition-colors cursor-pointer ${
+                              hmEnabled ? 'bg-emerald-600' : 'bg-slate-300 dark:bg-slate-700'
+                            }`}
                           >
-                            {pct}%
+                            <span
+                              className={`inline-block h-4 w-4 mt-0.5 rounded-full bg-white shadow transition-transform ${
+                                hmEnabled ? 'translate-x-[18px]' : 'translate-x-0.5'
+                              }`}
+                            />
                           </button>
-                        ))}
+                          <span className={`text-[10px] font-extrabold tracking-wide truncate ${hmBadgeTone}`}>
+                            {hmBadgeLabel}
+                          </span>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={openChartHmSettings}
+                          className="h-6 px-2 rounded-md border border-slate-200 dark:border-[#243043] bg-white dark:bg-[#111722] text-[10.5px] font-semibold text-slate-600 dark:text-slate-300 inline-flex items-center gap-1 tabular-nums cursor-pointer shrink-0 hover:border-emerald-400 transition-colors"
+                        >
+                          <SlidersHorizontal className="w-2.5 h-2.5" />
+                          ({activeSymbol.config.hmRsiLen ?? 9}, {activeSymbol.config.hmWmaLen ?? 21}, {activeSymbol.config.hmEmaLen ?? 3})
+                        </button>
+                      </div>
+
+                      {/* Row 3: Renko ATR (AUTO) */}
+                      <div className="h-9 px-2.5 rounded-xl bg-slate-50/80 dark:bg-[#090d14] border border-slate-200/80 dark:border-[#1f2937] flex items-center justify-between gap-1.5">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap">
+                            Renko ATR (AUTO)
+                          </span>
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={useCustomAtr}
+                            onClick={() =>
+                              onUpdateSymbolConfig(activeSymbol.epic, { useCustomAtr: !useCustomAtr })
+                            }
+                            className={`relative inline-flex h-5 w-9 shrink-0 rounded-full transition-colors cursor-pointer ${
+                              useCustomAtr ? 'bg-emerald-600' : 'bg-slate-300 dark:bg-slate-700'
+                            }`}
+                          >
+                            <span
+                              className={`inline-block h-4 w-4 mt-0.5 rounded-full bg-white shadow transition-transform ${
+                                useCustomAtr ? 'translate-x-[18px]' : 'translate-x-0.5'
+                              }`}
+                            />
+                          </button>
+                          <span className="text-[10.5px] font-bold text-emerald-700 dark:text-emerald-400 tabular-nums truncate">
+                            {autoAtrLen}÷{autoAtrDiv}
+                          </span>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={openAutoAtrSettings}
+                          className="h-6 px-2 rounded-md border border-slate-200 dark:border-[#243043] bg-white dark:bg-[#111722] text-[10.5px] font-semibold text-slate-600 dark:text-slate-300 inline-flex items-center gap-1 tabular-nums cursor-pointer shrink-0 hover:border-emerald-400 transition-colors"
+                        >
+                          <SlidersHorizontal className="w-2.5 h-2.5" />
+                          ({autoAtrLen}, {autoAtrDiv})
+                        </button>
                       </div>
                     </div>
-                  )}
 
-                  {/* Supertrend (AUTO) Row */}
-                  <div className="h-10 px-2.5 rounded-xl bg-slate-50 dark:bg-[#090d14] border border-slate-200/80 dark:border-[#1f2937] flex items-center justify-between gap-1.5">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span className="text-[11.5px] font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap">
-                        Supertrend (AUTO)
-                      </span>
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-checked={stEnabled}
-                        onClick={() =>
-                          onUpdateSymbolConfig(activeSymbol.epic, { useSupertrend: !stEnabled })
-                        }
-                        className={`relative inline-flex h-5 w-9 shrink-0 rounded-full transition-colors cursor-pointer ${
-                          stEnabled ? 'bg-emerald-600' : 'bg-slate-300 dark:bg-slate-700'
-                        }`}
-                      >
-                        <span
-                          className={`inline-block h-4 w-4 mt-0.5 rounded-full bg-white shadow transition-transform ${
-                            stEnabled ? 'translate-x-[18px]' : 'translate-x-0.5'
-                          }`}
-                        />
-                      </button>
-                      <span
-                        className={`text-[10.5px] font-bold tracking-wide truncate ${
-                          stBull
-                            ? 'text-emerald-600 dark:text-emerald-400'
-                            : 'text-rose-600 dark:text-rose-400'
-                        }`}
-                      >
-                        {stBull ? 'BULLISH' : 'BEARISH'}
-                      </span>
+                    {/* Confirmation Toggles: Close Confirm (5m / 15m) & Use H/L (False = Close) */}
+                    <div className="space-y-2 pt-2.5 border-t border-slate-100 dark:border-[#1c2432]">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11.5px] font-medium text-slate-700 dark:text-slate-300">
+                          Close Confirm
+                        </span>
+                        <div className="inline-flex p-0.5 rounded-lg bg-slate-100 dark:bg-[#090d14] border border-slate-200/80 dark:border-[#1f2937]">
+                          <button
+                            type="button"
+                            onClick={() => setChartTimeframe('5m')}
+                            className={`px-2.5 h-6 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
+                              chartTimeframe === '5m'
+                                ? 'bg-slate-950 dark:bg-white text-white dark:text-slate-950 shadow-2xs'
+                                : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                            }`}
+                          >
+                            5m
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setChartTimeframe('15m')}
+                            className={`px-2.5 h-6 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
+                              chartTimeframe === '15m'
+                                ? 'bg-slate-950 dark:bg-white text-white dark:text-slate-950 shadow-2xs'
+                                : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                            }`}
+                          >
+                            15m
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11.5px] font-medium text-slate-700 dark:text-slate-300">
+                          Use H/L (False = Close)
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={useHlCfg}
+                            onClick={() => {
+                              const next = !useHlCfg;
+                              setUseHighLow(next);
+                              void onUpdateSymbolConfig(activeSymbol.epic, { useHighLow: next });
+                            }}
+                            className={`relative inline-flex h-5 w-9 shrink-0 rounded-full transition-colors cursor-pointer ${
+                              useHlCfg ? 'bg-emerald-600' : 'bg-slate-300 dark:bg-slate-700'
+                            }`}
+                          >
+                            <span
+                              className={`inline-block h-4 w-4 mt-0.5 rounded-full bg-white shadow transition-transform ${
+                                useHlCfg ? 'translate-x-[18px]' : 'translate-x-0.5'
+                              }`}
+                            />
+                          </button>
+                          <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                            {useHlCfg ? 'YES (H/L)' : 'NO (Close)'}
+                          </span>
+                        </div>
+                      </div>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={openChartSupertrendSettings}
-                      className="h-7 px-2 rounded-lg border border-slate-200 dark:border-[#243043] bg-white dark:bg-[#111722] text-[11px] font-semibold text-slate-600 dark:text-slate-300 inline-flex items-center gap-1 tabular-nums cursor-pointer shrink-0 hover:border-emerald-400 dark:hover:border-emerald-500/50 transition-colors"
-                    >
-                      <SlidersHorizontal className="w-3 h-3" />
-                      ({activeSymbol.config.stAtrLen ?? 1}, {activeSymbol.config.stFactor ?? 2.1})
-                    </button>
-                  </div>
+                    {/* Sizing Toggle & Lot 1 / Lot 2 Inputs */}
+                    <div className="space-y-2 pt-2.5 border-t border-slate-100 dark:border-[#1c2432]">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11.5px] font-medium text-slate-500 dark:text-slate-400">
+                          Sizing
+                        </span>
+                        <div className="inline-flex p-0.5 rounded-lg bg-slate-100 dark:bg-[#090d14] border border-slate-200/80 dark:border-[#1f2937]">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onUpdateSymbolConfig(activeSymbol.epic, { allocationMode: 'margin' })
+                            }
+                            className={`px-2.5 h-6 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
+                              allocMode === 'margin'
+                                ? 'bg-white dark:bg-[#1a2232] text-slate-900 dark:text-white shadow-2xs'
+                                : 'text-slate-500 dark:text-slate-400'
+                            }`}
+                          >
+                            Margin
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onUpdateSymbolConfig(activeSymbol.epic, { allocationMode: 'lot' })
+                            }
+                            className={`px-2.5 h-6 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
+                              allocMode === 'lot'
+                                ? 'bg-white dark:bg-[#1a2232] text-slate-900 dark:text-white shadow-2xs'
+                                : 'text-slate-500 dark:text-slate-400'
+                            }`}
+                          >
+                            Lot Size
+                          </button>
+                        </div>
+                      </div>
 
-                  {/* Hilega-Milega (AUTO) Row */}
-                  <div className="h-10 px-2.5 rounded-xl bg-slate-50 dark:bg-[#090d14] border border-slate-200/80 dark:border-[#1f2937] flex items-center justify-between gap-1.5">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span
-                        className="text-[11.5px] font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap"
-                        title="Hilega-Milega (AUTO): 1-brick entry when RSI & EMA cross above/below WMA; 1-brick reversal exit when HM flips. Combines with Supertrend when both are ON."
-                      >
-                        Hilega-Milega (AUTO)
-                      </span>
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-checked={hmEnabled}
-                        onClick={() =>
-                          onUpdateSymbolConfig(activeSymbol.epic, { useHilegaMilega: !hmEnabled })
-                        }
-                        className={`relative inline-flex h-5 w-9 shrink-0 rounded-full transition-colors cursor-pointer ${
-                          hmEnabled ? 'bg-emerald-600' : 'bg-slate-300 dark:bg-slate-700'
-                        }`}
-                      >
-                        <span
-                          className={`inline-block h-4 w-4 mt-0.5 rounded-full bg-white shadow transition-transform ${
-                            hmEnabled ? 'translate-x-[18px]' : 'translate-x-0.5'
-                          }`}
-                        />
-                      </button>
-                      <span className={`text-[10.5px] font-bold tracking-wide truncate ${hmBadgeTone}`}>
-                        {hmBadgeLabel}
-                      </span>
+                      <div className="grid grid-cols-2 gap-2">
+                        <label className="h-9 px-2.5 rounded-xl border border-slate-200 dark:border-[#243043] bg-slate-50/70 dark:bg-[#090d14] flex items-center justify-between gap-1.5">
+                          <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                            {allocMode === 'lot' ? 'Lot 1' : 'Margin 1 %'}
+                          </span>
+                          <input
+                            type="number"
+                            step={allocMode === 'lot' ? stepLot : 0.1}
+                            min={allocMode === 'lot' ? minLot : 0.1}
+                            max={allocMode === 'lot' ? maxLot : 100}
+                            value={allocMode === 'lot' ? lot1 : activeSymbol.config.lot1MarginPct}
+                            onChange={e => {
+                              const val = parseFloat(e.target.value);
+                              if (!Number.isFinite(val) || val <= 0) return;
+                              if (allocMode === 'lot') {
+                                const snapped = snapLot(val);
+                                setManualQuantity(String(snapped));
+                                onUpdateSymbolConfig(activeSymbol.epic, {
+                                  allocationMode: 'lot',
+                                  lot1Size: snapped,
+                                });
+                              } else {
+                                onUpdateSymbolConfig(activeSymbol.epic, {
+                                  allocationMode: 'margin',
+                                  lot1MarginPct: val,
+                                });
+                              }
+                            }}
+                            className="w-16 text-right bg-transparent text-[13px] font-bold tabular-nums text-slate-900 dark:text-white focus:outline-none"
+                          />
+                        </label>
+
+                        <label className="h-9 px-2.5 rounded-xl border border-slate-200 dark:border-[#243043] bg-slate-50/70 dark:bg-[#090d14] flex items-center justify-between gap-1.5">
+                          <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                            {allocMode === 'lot' ? 'Lot 2' : 'Margin 2 %'}
+                          </span>
+                          <input
+                            type="number"
+                            step={allocMode === 'lot' ? stepLot : 0.1}
+                            min={allocMode === 'lot' ? minLot : 0.1}
+                            max={allocMode === 'lot' ? maxLot : 100}
+                            value={allocMode === 'lot' ? lot2 : activeSymbol.config.lot2MarginPct}
+                            onChange={e => {
+                              const val = parseFloat(e.target.value);
+                              if (!Number.isFinite(val) || val <= 0) return;
+                              if (allocMode === 'lot') {
+                                const snapped = snapLot(val);
+                                onUpdateSymbolConfig(activeSymbol.epic, {
+                                  allocationMode: 'lot',
+                                  lot2Size: snapped,
+                                });
+                              } else {
+                                onUpdateSymbolConfig(activeSymbol.epic, {
+                                  allocationMode: 'margin',
+                                  lot2MarginPct: val,
+                                });
+                              }
+                            }}
+                            className="w-16 text-right bg-transparent text-[13px] font-bold tabular-nums text-slate-900 dark:text-white focus:outline-none"
+                          />
+                        </label>
+                      </div>
+
+                      {allocMode === 'margin' && (
+                        <div className="grid grid-cols-2 gap-2">
+                          <label className="h-9 px-2.5 rounded-xl border border-slate-200 dark:border-[#243043] bg-slate-50/70 dark:bg-[#090d14] flex items-center justify-between gap-1.5">
+                            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                              SL %
+                            </span>
+                            <input
+                              type="number"
+                              step={0.1}
+                              min={0.1}
+                              max={50}
+                              value={activeSymbol.config.marginSlPct ?? 1.0}
+                              onChange={e => {
+                                const val = parseFloat(e.target.value);
+                                if (!Number.isFinite(val) || val <= 0) return;
+                                onUpdateSymbolConfig(activeSymbol.epic, { marginSlPct: val });
+                              }}
+                              className="w-16 text-right bg-transparent text-[13px] font-bold tabular-nums text-slate-900 dark:text-white focus:outline-none"
+                            />
+                          </label>
+                          <label className="h-9 px-2.5 rounded-xl border border-slate-200 dark:border-[#243043] bg-slate-50/70 dark:bg-[#090d14] flex items-center justify-between gap-1.5">
+                            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                              Reward %
+                            </span>
+                            <input
+                              type="number"
+                              step={0.1}
+                              min={0.1}
+                              max={100}
+                              value={activeSymbol.config.marginRewardPct ?? 1.0}
+                              onChange={e => {
+                                const val = parseFloat(e.target.value);
+                                if (!Number.isFinite(val) || val <= 0) return;
+                                onUpdateSymbolConfig(activeSymbol.epic, { marginRewardPct: val });
+                              }}
+                              className="w-16 text-right bg-transparent text-[13px] font-bold tabular-nums text-slate-900 dark:text-white focus:outline-none"
+                            />
+                          </label>
+                        </div>
+                      )}
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={openChartHmSettings}
-                      className="h-7 px-2 rounded-lg border border-slate-200 dark:border-[#243043] bg-white dark:bg-[#111722] text-[11px] font-semibold text-slate-600 dark:text-slate-300 inline-flex items-center gap-1 tabular-nums cursor-pointer shrink-0 hover:border-emerald-400 dark:hover:border-emerald-500/50 transition-colors"
-                    >
-                      <SlidersHorizontal className="w-3 h-3" />
-                      ({activeSymbol.config.hmRsiLen ?? 9}, {activeSymbol.config.hmWmaLen ?? 21}, {activeSymbol.config.hmEmaLen ?? 3})
-                    </button>
-                  </div>
-
-                  {/* Renko ATR (Chart Preview Only) Row */}
-                  <div className="h-10 px-2.5 rounded-xl bg-slate-50 dark:bg-[#090d14] border border-slate-200/80 dark:border-[#1f2937] flex items-center justify-between gap-1.5">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span
-                        className="text-[11.5px] font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap"
-                        title="Chart display preview only: test custom 23h ATR Length & Divisor visually without affecting live AUTO/MANUAL trading"
-                      >
-                        Renko ATR (Chart)
-                      </span>
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-checked={activeRenkoPreviewCfg.enabled}
-                        onClick={toggleChartRenkoPreview}
-                        className={`relative inline-flex h-5 w-9 shrink-0 rounded-full transition-colors cursor-pointer ${
-                          activeRenkoPreviewCfg.enabled ? 'bg-amber-500' : 'bg-slate-300 dark:bg-slate-700'
-                        }`}
-                      >
+                    {/* AUTO Signal Summary Card */}
+                    <div className="rounded-xl bg-slate-50/90 dark:bg-[#090d14] border border-slate-200/80 dark:border-[#1f2937] p-3 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11.5px] font-bold text-slate-700 dark:text-slate-200">
+                          {isAuto ? 'AUTO Signal' : 'MANUAL Signal'}
+                        </span>
                         <span
-                          className={`inline-block h-4 w-4 mt-0.5 rounded-full bg-white shadow transition-transform ${
-                            activeRenkoPreviewCfg.enabled ? 'translate-x-[18px]' : 'translate-x-0.5'
+                          className={`text-[11.5px] font-extrabold tracking-wide ${
+                            sigDir === 'BUY'
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : 'text-amber-600 dark:text-amber-400'
                           }`}
-                        />
-                      </button>
-                      <span
-                        className={`text-[10.5px] font-bold tracking-wide truncate tabular-nums ${
-                          activeRenkoPreviewCfg.enabled
-                            ? 'text-amber-600 dark:text-amber-400'
-                            : 'text-slate-500 dark:text-slate-400'
-                        }`}
-                      >
-                        {activeRenkoPreviewCfg.enabled
-                          ? renkoPreviewLoading
-                            ? 'SYNC…'
-                            : isRenkoPreviewActive
-                            ? `PREVIEW · ${activeBrokerCurrencySym}${fmtPrice(renkoPreviewData!.brickSize, activeSymbol.tick)}`
-                            : 'PREVIEW'
-                          : 'LIVE'}
-                      </span>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={openChartRenkoModal}
-                      title="Configure display-only 23h ATR Length & Divisor"
-                      className="h-7 px-2 rounded-lg border border-slate-200 dark:border-[#243043] bg-white dark:bg-[#111722] text-[11px] font-semibold text-slate-600 dark:text-slate-300 inline-flex items-center gap-1 tabular-nums cursor-pointer shrink-0 hover:border-amber-400 dark:hover:border-amber-500/50 transition-colors"
-                    >
-                      <SlidersHorizontal className="w-3 h-3" />
-                      ({activeRenkoPreviewCfg.atrLen}, {activeRenkoPreviewCfg.atrDiv})
-                    </button>
-                  </div>
-
-                  {/* Bottom Signal Summary + Deploy / Locked / Emergency CTA */}
-                  <div className="space-y-2.5 pt-0.5">
-                    <div className="min-w-0">
-                      <div
-                        className={`text-[12px] font-semibold flex items-center gap-1.5 ${
-                          activeSymbol.trend === 1
-                            ? 'text-emerald-700 dark:text-emerald-400'
-                            : 'text-rose-600 dark:text-rose-400'
-                        }`}
-                      >
-                        {activeSymbol.trend === 1 ? (
-                          <TrendingUp className="w-3.5 h-3.5 shrink-0" />
-                        ) : (
-                          <TrendingDown className="w-3.5 h-3.5 shrink-0" />
-                        )}
-                        <span className="truncate">
-                          {activeSymbol.trend === 1
-                            ? `Bullish bias · ${qualifiedBuy ? 'BUY qualified' : 'Watching'}`
-                            : `Bearish bias · ${qualifiedSell ? 'SELL qualified' : 'Watching'}`}
+                        >
+                          {qualifiedDir || (isAuto ? sigDir : 'WAIT')}
                         </span>
                       </div>
-                      <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
-                        {isAuto
-                          ? 'AUTO: Autonomous execution · 3B TP · BE & 2-Stage Trail'
-                          : 'MANUAL: Ready for manual signal or direct chart order'}
+
+                      <div className="space-y-0.5 text-[11px] leading-snug">
+                        <div className="text-slate-700 dark:text-slate-300 font-medium truncate">
+                          HM {hmBadgeLabel} + Close {stBull ? '>' : '<'} ST {stValTxt} · {isAuto ? 'AUTO' : 'MANUAL'} {sigDir}
+                        </div>
+                        <div className="text-slate-400 dark:text-slate-500">
+                          3B TP · BE &amp; 2-Stage Trail
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-2 pt-1.5 border-t border-slate-200/70 dark:border-[#1c2432] tabular-nums">
+                        <div>
+                          <div className="text-[10px] text-slate-400 dark:text-slate-500">L1 Close</div>
+                          <div className="text-[11.5px] font-bold text-slate-900 dark:text-white mt-0.5">
+                            {fmtPrice(sigL1, activeSymbol.tick)}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] text-slate-400 dark:text-slate-500">L2 0.5B</div>
+                          <div className="text-[11.5px] font-bold text-slate-900 dark:text-white mt-0.5">
+                            {fmtPrice(sigL2, activeSymbol.tick)}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] text-slate-400 dark:text-slate-500">L1 TP (3B)</div>
+                          <div className="text-[11.5px] font-bold text-emerald-600 dark:text-emerald-400 mt-0.5">
+                            {fmtPrice(sigTp3B, activeSymbol.tick)}
+                          </div>
+                        </div>
                       </div>
                     </div>
 
@@ -5923,17 +5969,12 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                       <button
                         type="button"
                         onClick={onResumeEmergency}
-                        className="w-full h-10 px-3.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-[12px] font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                        className="w-full h-9 px-3.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-[12px] font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
                       >
                         <ShieldAlert className="w-4 h-4 shrink-0" />
                         <span>Emergency Stop Active · Click to Resume</span>
                       </button>
-                    ) : isAuto ? (
-                      <div className="w-full h-10 px-3 rounded-xl bg-slate-100 dark:bg-[#131924] border border-slate-200 dark:border-[#243043] text-slate-500 dark:text-slate-400 text-[12px] font-semibold inline-flex items-center justify-center gap-1.5">
-                        <Lock className="w-3.5 h-3.5 shrink-0" />
-                        <span>AUTO Active · Manual Locked</span>
-                      </div>
-                    ) : (
+                    ) : !isAuto ? (
                       <button
                         type="button"
                         disabled={
@@ -5944,7 +5985,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                           isFrozen
                         }
                         onClick={() => qualifiedDir && handleDeploy(activeSymbol, qualifiedDir)}
-                        className={`w-full h-10 px-3.5 rounded-xl text-[12px] font-bold transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                        className={`w-full h-9 px-3.5 rounded-xl text-[12px] font-bold transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
                           qualifiedDir === 'SELL'
                             ? 'bg-rose-600 hover:bg-rose-700 text-white'
                             : 'bg-emerald-600 hover:bg-emerald-700 text-white'
@@ -5958,11 +5999,167 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                           ? `Deploy Qualified Signal (${qualifiedDir})`
                           : 'Waiting Signal'}
                       </button>
+                    ) : null}
+                  </div>
+
+                  {/* CARD 2: RENKO CHART DISPLAY (DISPLAY ONLY) */}
+                  <div className="rounded-2xl bg-white dark:bg-[#0e131b] border border-slate-200/90 dark:border-[#1f2937] p-3.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] space-y-3">
+                    <button
+                      type="button"
+                      onClick={() => setRenkoCardExpanded(prev => !prev)}
+                      className="w-full flex items-center justify-between gap-2 text-left cursor-pointer"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="text-[12.5px] font-extrabold text-slate-900 dark:text-white">
+                            Renko Chart Display
+                          </span>
+                          <span className="text-[9.5px] font-extrabold px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 dark:bg-amber-950/50 dark:text-amber-400 dark:border-amber-500/40">
+                            DISPLAY ONLY
+                          </span>
+                        </div>
+                        <div className="text-[11px] font-medium text-slate-400 dark:text-slate-500 tabular-nums mt-0.5">
+                          {chartTimeframe} · {useHighLow ? 'H/L' : 'Close'} · ATR({previewAtrLen}) ÷ {previewAtrDiv} · {fmtPrice(previewBrickSize, activeSymbol.tick)}
+                        </div>
+                      </div>
+                      {renkoCardExpanded ? (
+                        <ChevronUp className="w-4 h-4 text-slate-400 shrink-0" />
+                      ) : (
+                        <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+                      )}
+                    </button>
+
+                    {renkoCardExpanded && (
+                      <div className="space-y-2.5 pt-2.5 border-t border-slate-100 dark:border-[#1c2432]">
+                        <p className="text-[11px] leading-snug text-slate-500 dark:text-slate-400">
+                          Chart display only — stays applied on this chart until you change or reset it. Never affects AUTO/MANUAL mode or open positions.
+                        </p>
+
+                        <div className="grid grid-cols-2 gap-2">
+                          <div className="h-9 px-2.5 rounded-xl border border-slate-200 dark:border-[#243043] bg-slate-50/70 dark:bg-[#090d14] flex items-center justify-between gap-1">
+                            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                              Close
+                            </span>
+                            <div className="inline-flex p-0.5 rounded-md bg-slate-200/70 dark:bg-[#141b26]">
+                              <button
+                                type="button"
+                                onClick={() => setChartTimeframe('5m')}
+                                className={`px-1.5 py-0.5 rounded text-[10px] font-bold cursor-pointer ${
+                                  chartTimeframe === '5m'
+                                    ? 'bg-slate-950 dark:bg-white text-white dark:text-slate-950'
+                                    : 'text-slate-500 dark:text-slate-400'
+                                }`}
+                              >
+                                5m
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setChartTimeframe('15m')}
+                                className={`px-1.5 py-0.5 rounded text-[10px] font-bold cursor-pointer ${
+                                  chartTimeframe === '15m'
+                                    ? 'bg-slate-950 dark:bg-white text-white dark:text-slate-950'
+                                    : 'text-slate-500 dark:text-slate-400'
+                                }`}
+                              >
+                                15m
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="h-9 px-2.5 rounded-xl border border-slate-200 dark:border-[#243043] bg-slate-50/70 dark:bg-[#090d14] flex items-center justify-between gap-1">
+                            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                              Use H/L
+                            </span>
+                            <div className="inline-flex p-0.5 rounded-md bg-slate-200/70 dark:bg-[#141b26]">
+                              <button
+                                type="button"
+                                onClick={() => setUseHighLow(false)}
+                                className={`px-1.5 py-0.5 rounded text-[10px] font-bold cursor-pointer ${
+                                  !useHighLow
+                                    ? 'bg-slate-950 dark:bg-white text-white dark:text-slate-950'
+                                    : 'text-slate-500 dark:text-slate-400'
+                                }`}
+                              >
+                                No
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setUseHighLow(true)}
+                                className={`px-1.5 py-0.5 rounded text-[10px] font-bold cursor-pointer ${
+                                  useHighLow
+                                    ? 'bg-slate-950 dark:bg-white text-white dark:text-slate-950'
+                                    : 'text-slate-500 dark:text-slate-400'
+                                }`}
+                              >
+                                Yes
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2">
+                          <label className="px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-[#243043] bg-slate-50/70 dark:bg-[#090d14] block">
+                            <span className="block text-[10px] font-medium text-slate-400 dark:text-slate-500">
+                              ATR (23h)
+                            </span>
+                            <input
+                              type="number"
+                              min={1}
+                              max={50}
+                              step={1}
+                              value={renkoAtrLenDraft}
+                              onChange={e => setRenkoAtrLenDraft(e.target.value)}
+                              className="w-full bg-transparent text-[13px] font-bold tabular-nums text-slate-900 dark:text-white focus:outline-none mt-0.5"
+                            />
+                          </label>
+                          <label className="px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-[#243043] bg-slate-50/70 dark:bg-[#090d14] block">
+                            <span className="block text-[10px] font-medium text-slate-400 dark:text-slate-500">
+                              ATR Divisor
+                            </span>
+                            <input
+                              type="number"
+                              min={0.5}
+                              max={50}
+                              step={0.5}
+                              value={renkoAtrDivDraft}
+                              onChange={e => setRenkoAtrDivDraft(e.target.value)}
+                              className="w-full bg-transparent text-[13px] font-bold tabular-nums text-slate-900 dark:text-white focus:outline-none mt-0.5"
+                            />
+                          </label>
+                        </div>
+
+                        <div className="h-8 px-2.5 rounded-xl bg-slate-50 dark:bg-[#090d14] border border-slate-200/70 dark:border-[#1c2432] flex items-center justify-between text-[11px] tabular-nums">
+                          <span className="text-slate-500 dark:text-slate-400">
+                            23h ATR: <strong className="text-slate-900 dark:text-white">{fmtPrice(previewAtr23h, activeSymbol.tick)}</strong>
+                          </span>
+                          <span className="text-emerald-600 dark:text-emerald-400 font-bold">
+                            Brick: {fmtPrice(previewBrickSize, activeSymbol.tick)}
+                          </span>
+                        </div>
+
+                        <div className="flex items-center gap-2 pt-0.5">
+                          <button
+                            type="button"
+                            onClick={saveChartRenkoPreviewSettings}
+                            disabled={renkoPreviewLoading}
+                            className="flex-1 h-9 rounded-xl bg-slate-500 hover:bg-slate-600 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-bold transition cursor-pointer disabled:opacity-50"
+                          >
+                            {renkoPreviewLoading ? 'Applying…' : 'Apply'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={resetChartRenkoPreviewSettings}
+                            className="h-9 px-4 rounded-xl border border-slate-200 dark:border-[#243043] bg-white hover:bg-slate-50 dark:bg-[#111722] dark:hover:bg-[#1a2333] text-slate-700 dark:text-slate-200 text-xs font-bold transition cursor-pointer"
+                          >
+                            Reset
+                          </button>
+                        </div>
+                      </div>
                     )}
                   </div>
                 </div>
-              </div>
-            );
+              );
+            };
 
             return (
               <>
@@ -6336,6 +6533,72 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                 className="h-9 px-4 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold cursor-pointer"
               >
                 Preview
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* AUTO Mode Renko ATR Settings Modal */}
+      {autoAtrModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 font-sans">
+          <div className="w-full max-w-xs rounded-2xl bg-white dark:bg-[#0e131b] border border-slate-200 dark:border-[#1f2937] p-5 space-y-4 shadow-xl">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                Renko ATR (AUTO · {activeSymbol.epic})
+              </h3>
+              <button
+                type="button"
+                onClick={() => setAutoAtrModalOpen(false)}
+                className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs text-slate-500 dark:text-slate-400 mb-1">
+                  ATR Length (23h)
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={50}
+                  step={1}
+                  value={autoAtrLenDraft}
+                  onChange={e => setAutoAtrLenDraft(e.target.value)}
+                  className="w-full h-10 px-3 rounded-xl bg-slate-50 dark:bg-[#090d14] border border-slate-200 dark:border-[#243043] text-sm font-bold tabular-nums text-slate-900 dark:text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-500 dark:text-slate-400 mb-1">
+                  ATR Divisor
+                </label>
+                <input
+                  type="number"
+                  min={0.5}
+                  max={50}
+                  step={0.5}
+                  value={autoAtrDivDraft}
+                  onChange={e => setAutoAtrDivDraft(e.target.value)}
+                  className="w-full h-10 px-3 rounded-xl bg-slate-50 dark:bg-[#090d14] border border-slate-200 dark:border-[#243043] text-sm font-bold tabular-nums text-slate-900 dark:text-white"
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setAutoAtrModalOpen(false)}
+                className="h-9 px-3.5 rounded-xl bg-slate-100 dark:bg-[#141b26] text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void saveAutoAtrSettings()}
+                className="h-9 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+              >
+                Save
               </button>
             </div>
           </div>

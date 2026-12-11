@@ -9,6 +9,7 @@ import { YouTraProHeader } from './components/YouTraProHeader';
 import { YouTraBottomNav } from './components/YouTraBottomNav';
 import { OfflineIndicator } from './components/PWAInstallButton';
 import { TradeHub } from './components/TradeHub';
+import { WatchlistPage } from './components/WatchlistPage';
 import { RenkoMonitor } from './components/RenkoMonitor';
 import { PortfolioManager } from './components/PortfolioManager';
 import { UserProfilePage } from './components/UserProfilePage';
@@ -79,8 +80,8 @@ function TerminalWorkspace({
 
   const isAdmin = currentUser.role === 'admin';
   const validTabs: NavTabId[] = isAdmin
-    ? ['trade', 'chart', 'broker', 'profile', 'admin']
-    : ['trade', 'chart', 'broker', 'profile'];
+    ? ['watchlist', 'trade', 'chart', 'broker', 'profile', 'admin']
+    : ['watchlist', 'trade', 'chart', 'broker', 'profile'];
 
   const [activeTab, setActiveTabState] = useState<NavTabId>(() => {
     try {
@@ -656,7 +657,7 @@ function TerminalWorkspace({
         }}
         onOpenWatchlistForEpic={epic => {
           handleSelectEpic(epic);
-          setActiveTab('trade');
+          setActiveTab('watchlist');
           setSearchQuery('');
         }}
         onOpenBrokerTab={() => setActiveTab('broker')}
@@ -671,6 +672,28 @@ function TerminalWorkspace({
             : 'flex-1 min-w-0 min-h-0 overflow-y-auto'
         }
       >
+        {activeTab === 'watchlist' && (
+          <WatchlistPage
+            activeBroker={activeBroker}
+            onChangeActiveBroker={handleChangeActiveBroker}
+            symbols={symbols}
+            positions={positions}
+            portfolios={portfolios}
+            selectedEpic={selectedEpic}
+            onSelectEpic={handleSelectEpic}
+            onOpenChart={epic => {
+              handleSelectEpic(epic);
+              setActiveTab('chart');
+            }}
+            onSwitchExecutionMode={async (epic, nextAuto, brokerScope) => {
+              await handleSwitchExecutionMode(epic, nextAuto, brokerScope);
+            }}
+            onUpdateSymbolConfig={handleUpdateSymbolConfig}
+            onRemoveInstrument={handleRemoveInstrument}
+            onRefresh={fetchBotStatus}
+          />
+        )}
+
         {activeTab === 'trade' && (
           <TradeHub
             currentUser={currentUser}
