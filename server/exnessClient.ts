@@ -1574,9 +1574,24 @@ export async function getExnessCandles(
     String(params.instrument || '').trim()
   );
 
+  const toCleanUtcIso = (msOrIso: number | string): string => {
+    if (typeof msOrIso === 'string') {
+      const parsed = Date.parse(msOrIso);
+      if (Number.isFinite(parsed)) {
+        return new Date(parsed).toISOString().replace(/\.\d{3}Z$/, 'Z');
+      }
+      return msOrIso.replace(/\.\d{3}Z$/, 'Z');
+    }
+    return new Date(msOrIso).toISOString().replace(/\.\d{3}Z$/, 'Z');
+  };
+
   const fetchBatch = async (fromCursorIso: string, batchCount: number) => {
-    const fetchWithTf = async (tf: string) => {
-      const query = `instrument=${encodeURIComponent(params.instrument)}&timeframe=${encodeURIComponent(tf)}&from=${encodeURIComponent(fromCursorIso)}&count=${batchCount}&price_type=${priceType}`;
+    const cleanFrom = toCleanUtcIso(fromCursorIso);
+    const cappedCount = Math.max(1, Math.min(200, Math.round(batchCount)));
+    const fetchWithTf = async (tf: string, includePriceType = true, overrideCount = cappedCount) => {
+      const query =
+        `instrument=${encodeURIComponent(params.instrument)}&timeframe=${encodeURIComponent(tf)}&from=${encodeURIComponent(cleanFrom)}&count=${overrideCount}` +
+        (includePriceType ? `&price_type=${priceType}` : '');
       return callExnessAccessPoint<any>({
         creds,
         method: 'GET',
@@ -1584,14 +1599,20 @@ export async function getExnessCandles(
       });
     };
 
-    let res = await fetchWithTf(primarySpec.tf);
+    let res = await fetchWithTf(primarySpec.tf, true, cappedCount);
     if (!res.ok && (res.status === 400 || res.status === 422)) {
       const altSpec = normalizeExnessTimeframe(params.timeframe || 'M15', altStyle);
       if (altSpec.tf !== primarySpec.tf) {
-        const retry = await fetchWithTf(altSpec.tf);
+        const retry = await fetchWithTf(altSpec.tf, true, cappedCount);
         if (retry.ok) {
           preferredExnessTimeframeStyle = altStyle;
           res = retry;
+        }
+      }
+      if (!res.ok && (res.status === 400 || res.status === 422)) {
+        const noPriceTypeRetry = await fetchWithTf(primarySpec.tf, false, Math.min(120, cappedCount));
+        if (noPriceTypeRetry.ok) {
+          res = noPriceTypeRetry;
         }
       }
     }
@@ -1599,16 +1620,31 @@ export async function getExnessCandles(
   };
 
   const parseRawList = (rawData: any): ExnessCandle[] => {
-    const list = Array.isArray(rawData?.candles) ? rawData.candles : Array.isArray(rawData) ? rawData : [];
+    const list = Array.isArray(rawData?.candles)
+      ? rawData.candles
+      : Array.isArray(rawData?.data)
+        ? rawData.data
+        : Array.isArray(rawData?.bars)
+          ? rawData.bars
+          : Array.isArray(rawData?.items)
+            ? rawData.items
+            : Array.isArray(rawData?.rates)
+              ? rawData.rates
+              : Array.isArray(rawData)
+                ? rawData
+                : [];
     return list
       .map((c: any) => {
+        if (!c || typeof c !== 'object') return { timestamp: 0, open: 0, high: 0, low: 0, close: 0, volume: 0 };
+        const rawTs = c.time ?? c.timestamp ?? c.open_time ?? c.start_time ?? c.datetime ?? c.t;
         let ts = 0;
-        if (typeof c.time === 'number') {
-          ts = c.time < 1e12 ? c.time * 1000 : c.time;
-        } else if (typeof c.timestamp === 'number') {
-          ts = c.timestamp < 1e12 ? c.timestamp * 1000 : c.timestamp;
+        if (typeof rawTs === 'number') {
+          ts = rawTs < 1e12 ? rawTs * 1000 : rawTs;
+        } else if (typeof rawTs === 'string' && /^\d+(\.\d+)?$/.test(rawTs.trim())) {
+          const parsedNum = Number(rawTs.trim());
+          ts = parsedNum < 1e12 ? parsedNum * 1000 : parsedNum;
         } else {
-          ts = Date.parse(String(c.open_time || c.time || c.timestamp || ''));
+          ts = Date.parse(String(rawTs || ''));
         }
         const o = num(c.open ?? c.o, 0);
         const h = num(c.high ?? c.h, o);
@@ -1620,7 +1656,7 @@ export async function getExnessCandles(
           high: h,
           low: l,
           close: cl,
-          volume: num(c.volume ?? c.v, 0),
+          volume: num(c.volume ?? c.v ?? c.tick_volume, 0),
         };
       })
       .filter((c: ExnessCandle) => c.timestamp > 0 && c.close > 0)
@@ -1652,11 +1688,11 @@ export async function getExnessCandles(
 
   if (params.fromIso) {
     // Explicit forward cursor requested by caller
-    let cursorIso = params.fromIso;
-    const maxBatches = requestedCount > 500 ? 6 : requestedCount > 60 ? 4 : 2;
+    let cursorIso = toCleanUtcIso(params.fromIso);
+    const maxBatches = requestedCount > 500 ? 5 : requestedCount > 60 ? 3 : 2;
     for (let batch = 0; batch < maxBatches; batch++) {
-      if (batch > 0) await sleepMs(150);
-      const batchCount = requestedCount <= 60 ? Math.min(250, Math.max(requestedCount, 60)) : 250;
+      if (batch > 0) await sleepMs(180);
+      const batchCount = requestedCount <= 60 ? Math.min(200, Math.max(requestedCount, 60)) : 200;
       const res = await fetchBatch(cursorIso, batchCount);
       if (!res.ok || !res.data) {
         if (batch === 0) {
@@ -1670,23 +1706,23 @@ export async function getExnessCandles(
       if (byTs.size >= requestedCount || maxTs >= targetLiveEdgeMs || added === 0 || maxTs <= 0) {
         break;
       }
-      cursorIso = new Date(maxTs + 1000).toISOString();
+      cursorIso = toCleanUtcIso(maxTs + 1000);
     }
   } else if (requestedCount <= 32) {
     // Incremental poll: single compact window anchored right up to `nowMs` (zero gap, 1 request)
     const pollBars = Math.max(requestedCount + 8, 24);
-    const pollFromMs = nowMs - Math.ceil(pollBars * barMs * (isCrypto247 ? 1.15 : 1.4));
-    const res = await fetchBatch(new Date(pollFromMs).toISOString(), Math.min(250, pollBars * 2));
+    const pollFromMs = nowMs - Math.ceil(pollBars * barMs * (isCrypto247 ? 1.15 : 1.5));
+    const res = await fetchBatch(toCleanUtcIso(pollFromMs), Math.min(200, pollBars * 2));
     if (!res.ok || !res.data) {
       return { ok: false, error: res.error || 'Could not load Exness candles.' };
     }
     const batchCandles = parseRawList(res.data);
     const { maxTs } = ingestCandles(batchCandles);
-    // If Exness capped the page short of the live edge, chase forward in 1–2 short hops
+    // If Exness capped the page short of the live edge, chase forward in 1-2 short hops
     let forwardMaxTs = maxTs;
     for (let hop = 0; hop < 2 && forwardMaxTs > 0 && forwardMaxTs < targetLiveEdgeMs; hop++) {
-      await sleepMs(120);
-      const hopRes = await fetchBatch(new Date(forwardMaxTs + 1000).toISOString(), 120);
+      await sleepMs(140);
+      const hopRes = await fetchBatch(toCleanUtcIso(forwardMaxTs + 1000), 120);
       if (!hopRes.ok || !hopRes.data) break;
       const hopCandles = parseRawList(hopRes.data);
       if (hopCandles.length === 0) break;
@@ -1695,19 +1731,17 @@ export async function getExnessCandles(
       forwardMaxTs = hopStats.maxTs;
     }
   } else {
-    // Full / backfill load: ALWAYS fetch the MOST RECENT window FIRST and walk BACKWARD in contiguous
-    // overlapping chunks. Even if an older historical chunk hits a rate-limit, the recent history up to
-    // `nowMs` is 100% contiguous with ZERO multi-day gaps!
-    const chunkBars = 200; // 200 x 15m = 50 hours (~2.08 days) — safely under Exness per-call cap
+    // Full / backfill load: fetch most recent window first and walk backward in bounded contiguous chunks
+    const chunkBars = 180; // 180 x 15m = 45 hours — safely under Exness 200-bar cap & rate-limit budget
     const overlapBars = 2;
     const chunkSpanMs = chunkBars * barMs;
-    const maxBackwardSteps = isCrypto247 ? 5 : 7; // ~10.4d for 24/7 crypto, ~14.5d for weekend-closed FX/metals
+    const maxBackwardSteps = Math.max(1, Math.min(isCrypto247 ? 4 : 5, Math.ceil(requestedCount / 140)));
     let windowEndMs = nowMs;
 
     for (let step = 0; step < maxBackwardSteps; step++) {
-      if (step > 0) await sleepMs(260);
+      if (step > 0) await sleepMs(240);
       const windowStartMs = windowEndMs - chunkSpanMs;
-      const res = await fetchBatch(new Date(windowStartMs).toISOString(), 250);
+      const res = await fetchBatch(toCleanUtcIso(windowStartMs), 200);
       if (!res.ok || !res.data) {
         if (step === 0) {
           return { ok: false, error: res.error || 'Could not load Exness candles.' };
@@ -1719,13 +1753,12 @@ export async function getExnessCandles(
       const batchCandles = parseRawList(res.data);
       const { minTs, maxTs, added } = ingestCandles(batchCandles);
 
-      // On the newest chunk (step 0), guarantee we chase all the way to the live edge even if Exness
-      // caps a single response to fewer than `chunkBars` candles
+      // On step 0, chase up to the live edge if Exness capped the single response short of `nowMs`
       if (step === 0 && maxTs > 0 && maxTs < targetLiveEdgeMs) {
         let forwardMaxTs = maxTs;
-        for (let hop = 0; hop < 3 && forwardMaxTs > 0 && forwardMaxTs < targetLiveEdgeMs; hop++) {
-          await sleepMs(140);
-          const hopRes = await fetchBatch(new Date(forwardMaxTs + 1000).toISOString(), 250);
+        for (let hop = 0; hop < 2 && forwardMaxTs > 0 && forwardMaxTs < targetLiveEdgeMs; hop++) {
+          await sleepMs(160);
+          const hopRes = await fetchBatch(toCleanUtcIso(forwardMaxTs + 1000), 200);
           if (!hopRes.ok || !hopRes.data) break;
           const hopCandles = parseRawList(hopRes.data);
           if (hopCandles.length === 0) break;
@@ -1739,8 +1772,6 @@ export async function getExnessCandles(
         break;
       }
 
-      // Advance backward seamlessly: anchor next chunk's right edge slightly inside earliest fetched bar
-      // (or step back by one full chunk span if this window fell inside a weekend market closure)
       if (batchCandles.length > 0 && minTs < Number.MAX_SAFE_INTEGER && minTs < windowEndMs) {
         const nextEnd = minTs + overlapBars * barMs;
         windowEndMs = nextEnd < windowEndMs - barMs ? nextEnd : windowStartMs + overlapBars * barMs;
@@ -1748,8 +1779,7 @@ export async function getExnessCandles(
         windowEndMs = windowStartMs + overlapBars * barMs;
       }
 
-      // Stop if an earlier non-weekend chunk added nothing and we already stepped far back
-      if (step >= 3 && added === 0 && isCrypto247) {
+      if (step >= 2 && added === 0 && isCrypto247) {
         break;
       }
     }

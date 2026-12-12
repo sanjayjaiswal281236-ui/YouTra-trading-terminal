@@ -155,14 +155,14 @@ export const LeftChartToolbar: React.FC<LeftChartToolbarProps> = ({
         onMouseDown={stopGesturePropagation}
         onTouchStart={stopGesturePropagation}
         onPointerDown={stopGesturePropagation}
-        className="absolute top-1.5 left-1.5 z-35 sm:static sm:flex sm:flex-col sm:items-center sm:py-1.5 sm:px-1 sm:bg-white sm:dark:bg-[#050608] sm:border-r sm:border-gray-200 sm:dark:border-[#1f242d] shrink-0"
+        className="absolute top-2 left-2 z-35 sm:static sm:flex sm:flex-col sm:items-center sm:py-2 sm:pl-2 sm:pr-0.5 shrink-0"
       >
         <button
           type="button"
           onClick={() => setCollapsedMobile(false)}
           title="Expand Chart Toolbar"
           aria-label="Expand Chart Toolbar"
-          className="w-9 h-9 sm:w-9 sm:h-9 rounded-lg flex items-center justify-center bg-white/95 hover:bg-gray-100 dark:bg-[#11151d]/95 dark:hover:bg-[#1a202c] backdrop-blur-sm text-blue-600 dark:text-cyan-300 border border-gray-200 dark:border-[#2a3140] shadow-sm transition touch-manipulation"
+          className="w-9 h-9 rounded-xl flex items-center justify-center bg-white/95 hover:bg-slate-100 dark:bg-[#141827]/95 dark:hover:bg-[#1C2238] backdrop-blur-sm text-indigo-600 dark:text-indigo-300 border border-slate-200 dark:border-[#242B42] shadow-md transition touch-manipulation cursor-pointer"
         >
           <PanelLeftOpen className="w-4 h-4" />
         </button>
@@ -175,11 +175,11 @@ export const LeftChartToolbar: React.FC<LeftChartToolbarProps> = ({
       onMouseDown={stopGesturePropagation}
       onTouchStart={stopGesturePropagation}
       onPointerDown={stopGesturePropagation}
-      className="relative h-full shrink-0 flex z-35 select-none"
+      className="relative h-full shrink-0 flex items-start py-2 pl-2 pr-0.5 z-35 select-none"
     >
       <aside
         aria-label="Chart tools toolbar"
-        className="h-full max-h-full overflow-y-auto overflow-x-hidden lg:overflow-visible no-scrollbar flex flex-col items-center justify-between py-1.5 px-1 bg-white dark:bg-[#050608] border-r border-gray-200 dark:border-[#1f242d] w-11"
+        className="max-h-full overflow-y-auto overflow-x-hidden lg:overflow-visible no-scrollbar flex flex-col items-center justify-between py-1.5 px-1 rounded-xl bg-white/95 dark:bg-[#141827]/95 border border-slate-200 dark:border-[#242B42] shadow-lg backdrop-blur-md w-11"
       >
         {/* Top Group: Drawing, Measurement & Navigation Tools */}
         <div className="flex flex-col items-center gap-1 w-full">
@@ -222,10 +222,10 @@ export const LeftChartToolbar: React.FC<LeftChartToolbarProps> = ({
                 aria-label={t.label}
                 aria-pressed={isActive}
                 title={`${t.label} (${t.shortcut})`}
-                className={`w-10 h-10 sm:w-9 sm:h-9 rounded-lg flex items-center justify-center transition touch-manipulation ${
+                className={`w-9 h-9 rounded-lg flex items-center justify-center transition touch-manipulation cursor-pointer ${
                   isActive
-                    ? 'bg-blue-50 text-blue-700 border border-blue-300 dark:bg-cyan-500/20 dark:text-cyan-300 dark:border-cyan-400/60 shadow-sm'
-                    : 'text-gray-600 hover:text-black hover:bg-gray-100 dark:text-slate-400 dark:hover:text-white dark:hover:bg-slate-800/75 border border-transparent'
+                    ? 'bg-indigo-50 text-indigo-700 border border-indigo-300 dark:bg-[#232744] dark:text-[#A5B4FC] dark:border-[#4F46E5]/55 shadow-sm'
+                    : 'text-slate-500 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-400 dark:hover:text-white dark:hover:bg-[#1E2438] border border-transparent'
                 }`}
               >
                 {t.icon}
@@ -398,7 +398,7 @@ export const LeftChartToolbar: React.FC<LeftChartToolbarProps> = ({
           onMouseDown={stopGesturePropagation}
           onTouchStart={stopGesturePropagation}
           onPointerDown={stopGesturePropagation}
-          className="fixed inset-x-3 bottom-16 sm:inset-x-auto sm:absolute sm:left-full sm:bottom-1 sm:ml-1.5 z-50 sm:w-64 max-h-[65vh] overflow-y-auto rounded-xl bg-white dark:bg-[#0b0d11] border border-gray-200 dark:border-[#2a3140] shadow-2xl p-3 font-sans text-xs space-y-2 backdrop-blur-md"
+          className="fixed inset-x-3 bottom-16 sm:inset-x-auto sm:absolute sm:left-full sm:bottom-2 sm:ml-2 z-50 sm:w-64 max-h-[65vh] overflow-y-auto rounded-xl bg-white dark:bg-[#0D101B] border border-slate-200 dark:border-[#242B42] shadow-2xl p-3 font-sans text-xs space-y-2 backdrop-blur-md"
         >
           <div className="flex items-center justify-between border-b border-gray-200 dark:border-[#1f242d] pb-1.5">
             <span className="font-extrabold text-gray-900 dark:text-white text-[11px] uppercase tracking-wider">

@@ -67,7 +67,7 @@ export const SupertrendOverlay: React.FC<SupertrendOverlayProps> = ({
       >
         {segments.map((seg, sIdx) => {
           if (seg.points.length === 0) return null;
-          const color = seg.dir === 1 ? '#10b981' : '#f43f5e';
+          const color = seg.dir === 1 ? '#818CF8' : '#f43f5e';
           if (seg.points.length === 1) {
             const p = seg.points[0];
             return (
@@ -97,16 +97,16 @@ export const SupertrendOverlay: React.FC<SupertrendOverlayProps> = ({
         })}
       </svg>
 
-      {/* Quiet inline chart-corner readout (Zero-pill discipline) */}
+      {/* Quiet inline chart-corner readout */}
       {activePt && activePt.value !== null && (
-        <div className="absolute top-2 left-2.5 flex items-center gap-2 text-[10.5px] font-sans tabular-nums text-gray-700 dark:text-slate-300 bg-white/90 dark:bg-[#050608]/80 border border-gray-200 dark:border-transparent px-2 py-0.5 rounded shadow-sm dark:shadow-none">
-          <span className="text-gray-500 dark:text-slate-400">
+        <div className="hidden sm:flex absolute bottom-2 left-2.5 items-center gap-2 text-[10.5px] font-sans tabular-nums text-slate-700 dark:text-slate-300 bg-white/90 dark:bg-[#0D101B]/85 border border-slate-200 dark:border-[#242B42] px-2 py-0.5 rounded-md shadow-xs">
+          <span className="text-indigo-600 dark:text-[#818CF8] font-medium">
             Supertrend ({atrLength}, {factor})
           </span>
-          <span aria-hidden="true" className="text-gray-300 dark:text-slate-600">
+          <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">
             ·
           </span>
-          <span className={activePt.direction === 1 ? 'text-emerald-600 dark:text-emerald-400 font-semibold' : 'text-rose-600 dark:text-rose-400 font-semibold'}>
+          <span className={activePt.direction === 1 ? 'text-indigo-600 dark:text-[#A5B4FC] font-semibold' : 'text-rose-600 dark:text-rose-400 font-semibold'}>
             {activePt.direction === 1 ? 'Bull' : 'Bear'} ${fmtPrice(activePt.value, tick)}
           </span>
         </div>

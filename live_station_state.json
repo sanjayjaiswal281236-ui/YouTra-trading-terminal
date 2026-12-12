@@ -1,7 +1,7 @@
 {
-  "globalPaused": true,
+  "globalPaused": false,
   "botRunning": false,
-  "emergencyStop": true,
+  "emergencyStop": false,
   "activeTabState": "terminal",
   "selectedEpicState": "BTCUSD",
   "maxMarginAllocationUsd": 100,

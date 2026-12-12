@@ -668,7 +668,7 @@ function TerminalWorkspace({
       <main
         className={
           isChartWorkspace
-            ? 'flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden max-w-5xl w-full mx-auto px-3.5 sm:px-5 py-2'
+            ? 'flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden max-w-6xl w-full mx-auto px-3.5 sm:px-5 py-2'
             : 'flex-1 min-w-0 min-h-0 overflow-y-auto'
         }
       >
