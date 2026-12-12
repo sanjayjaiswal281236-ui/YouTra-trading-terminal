@@ -272,8 +272,42 @@ async function runDirectStandaloneLifecycleTest() {
     },
     async submitMarketOrder(params: any) {
       const dealId = `MKT-${params.epic}-${dealSeq++}`;
-      recordedCalls.push({ type: 'MARKET', epic: params.epic, direction: params.direction, dealId });
-      return { status: 'ACCEPTED', dealId, entryPrice: 0 };
+      const mktSnap = getSymbolMarketForTest(params.epic);
+      const fillPx = params.direction === 'BUY' ? (mktSnap?.ask || mktSnap?.cmp || 90405) : (mktSnap?.bid || mktSnap?.cmp || 90395);
+      recordedCalls.push({
+        type: 'MARKET',
+        epic: params.epic,
+        direction: params.direction,
+        level: fillPx,
+        tp: params.tp,
+        sl: params.sl,
+        dealId,
+      });
+      simulatedBrokerPositions.push({
+        id: dealId,
+        dealId,
+        accountName: 'Sanjay Jaiswal (Live)',
+        epic: params.epic,
+        direction: params.direction,
+        lotIndex: 0,
+        lotType: 'EDGE_STOP',
+        origin: 'AUTO',
+        executionCategory: 'AUTO',
+        ownershipCategory: 'YOUTRA_AUTO',
+        leg: 'LEG1',
+        orderStatus: 'FILLED',
+        entryPrice: fillPx,
+        currentPrice: fillPx,
+        size: params.size,
+        marginPct: 0.5,
+        sl: params.sl || 0,
+        tp: params.tp || 0,
+        unrealizedPnl: 0,
+        openTime: new Date().toLocaleTimeString(),
+        provenance: 'LIVE_CAPITAL_API',
+      });
+      setTradingTestStateForTest({ positions: [...simulatedBrokerPositions] });
+      return { status: 'ACCEPTED', dealId, entryPrice: fillPx };
     },
     async closePosition(epic: string, dealId: string) {
       recordedCalls.push({ type: 'CLOSE', epic: epic as SymbolEpic, dealId });
@@ -358,30 +392,22 @@ async function runDirectStandaloneLifecycleTest() {
     ws.leg2PositionId = null;
   }
 
-  // Step A: 2 green bricks -> BUY 1 LIMIT at 90400 with 5-brick TP 91400
+  // Step A & B: 2 green bricks -> BUY 1 MARKET at ask=90405 (3-brick TP=91005) AND immediate BUY 2 LIMIT at midpoint 90305
   const twoGreenCandles = buildCandlesWithTwoGreenThenOptionalRed(90000, 1000, false);
   btcSym.bid = 90395;
   btcSym.ask = 90405;
   capitalQuoteTimestamps.BTCUSD = Date.now();
   await recomputeRenkoForSymbol(btcSym, twoGreenCandles, 90400, false);
 
-  const limitsAfterEntry = recordedCalls.filter(c => c.type === 'LIMIT');
-  assert.equal(limitsAfterEntry.length, 1, 'Expected BUY 1 LIMIT on 2nd green brick');
-  assert.equal(limitsAfterEntry[0].level, 90400);
-  assert.equal(limitsAfterEntry[0].tp, 91400);
+  const marketEntries = recordedCalls.filter(c => c.type === 'MARKET');
+  assert.equal(marketEntries.length, 1, 'Expected BUY 1 MARKET on 2nd green brick');
+  assert.equal(marketEntries[0].level, 90405);
+  assert.equal(marketEntries[0].tp, 91005);
   assert.equal(lastBrickDecisionBySymbol.BTCUSD?.outcome, 'PLACED');
 
-  // Step B: Simulate BUY 1 filled -> BUY 2 LIMIT placed at midpoint 90300
-  simulatedBrokerPositions = simulatedBrokerPositions.map(p => ({ ...p, orderStatus: 'FILLED' }));
-  setTradingTestStateForTest({ positions: [...simulatedBrokerPositions] });
-  btcSym.bid = 90380;
-  btcSym.ask = 90390;
-  capitalQuoteTimestamps.BTCUSD = Date.now();
-  await recomputeRenkoForSymbol(btcSym, twoGreenCandles, 90385, false);
-
-  const limitsAfterLeg1Fill = recordedCalls.filter(c => c.type === 'LIMIT');
-  assert.equal(limitsAfterLeg1Fill.length, 2, 'Expected BUY 2 LIMIT at midpoint after BUY 1 fills');
-  assert.equal(limitsAfterLeg1Fill[1].level, 90300);
+  const limitsAfterEntry = recordedCalls.filter(c => c.type === 'LIMIT');
+  assert.equal(limitsAfterEntry.length, 1, 'Expected BUY 2 LIMIT at midpoint immediately after BUY 1 MARKET fill');
+  assert.equal(limitsAfterEntry[0].level, 90305);
   assert.equal(waveStates.BTCUSD.state, 'BUY2_PENDING');
 
   // Step C: Simulate 1 confirmed RED reversal brick closing while we deliberately MISS the single newConfirmedBrickClosed tick
@@ -399,8 +425,8 @@ async function runDirectStandaloneLifecycleTest() {
 
   const closeCalls = recordedCalls.filter(c => c.type === 'CLOSE');
   const cancelCalls = recordedCalls.filter(c => c.type === 'CANCEL');
-  const buy1DealId = limitsAfterEntry[0].dealId;
-  const buy2DealId = limitsAfterLeg1Fill[1].dealId;
+  const buy1DealId = marketEntries[0].dealId;
+  const buy2DealId = limitsAfterEntry[0].dealId;
   assert.equal(closeCalls.length, 1, 'Missed-tick confirmed RED reversal brick MUST still close open BUY 1 position');
   assert.equal(closeCalls[0].dealId, buy1DealId, 'CLOSE must target BUY 1 position');
   assert(

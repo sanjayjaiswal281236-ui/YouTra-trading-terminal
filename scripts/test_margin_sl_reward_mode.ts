@@ -22,6 +22,7 @@ import {
   setLastTransportVerificationTsForTest,
   setActiveTestBrokerAdapterForTest,
   setTradingTestStateForTest,
+  getTradingTestSnapshotForTest,
   clearManualRegistriesForTest,
   registerAutonomousDeal,
   WORKER_ID,
@@ -115,7 +116,9 @@ async function runTests() {
         stopLoss: params.sl ?? null,
         takeProfit: params.tp ?? null,
       });
-      return { status: 'ACCEPTED', dealId, entryPrice: symbolsState[params.epic].cmp || 3020 };
+      const mktSym = symbolsState[params.epic];
+      const fillPx = params.direction === 'BUY' ? (mktSym.ask || mktSym.cmp || 3020) : (mktSym.bid || mktSym.cmp || 3020);
+      return { status: 'ACCEPTED', dealId, entryPrice: fillPx };
     },
     updatePositionTakeProfit: async (epic, dealId, profitLevel) => {
       audit.push({ type: 'UPDATE_POSITION_TP', epic, dealId, takeProfit: profitLevel });
@@ -276,11 +279,15 @@ async function runTests() {
       initiationMode: 'AUTO',
     });
     assert(initLot.ok, `Lot initiation failed: ${initLot.reason}`);
-    const wo = audit.find(a => a.type === 'SUBMIT_WORKING_LIMIT');
-    assert(wo, 'Expected Leg 1 LIMIT order in Lot mode');
-    assert(wo.size === 0.05, `Expected Leg 1 size 0.05 in Lot mode, got ${wo.size}`);
-    assert(wo.takeProfit === 3035.0, `Expected +3B TP 3035.0 in AUTO Lot mode, got ${wo.takeProfit}`);
-    assert(wo.stopLoss === null, `Expected NO broker SL in AUTO Lot mode, got ${wo.stopLoss}`);
+    const mkt = audit.find(a => a.type === 'SUBMIT_MARKET');
+    assert(mkt, 'Expected Leg 1 MARKET order in Lot mode');
+    assert(mkt.size === 0.05, `Expected Leg 1 size 0.05 in Lot mode, got ${mkt.size}`);
+    assert(mkt.takeProfit === 3035.2, `Expected +3B TP 3035.2 from ask=3020.2 in AUTO Lot mode, got ${mkt.takeProfit}`);
+    assert(mkt.stopLoss === null, `Expected NO broker SL in AUTO Lot mode, got ${mkt.stopLoss}`);
+    const wo2 = audit.find(a => a.type === 'SUBMIT_WORKING_LIMIT');
+    assert(wo2, 'Expected Leg 2 LIMIT pullback order in Lot mode');
+    assert(wo2.takeProfit === null, `Expected NO Leg 2 TP (runner) in AUTO Lot mode, got ${wo2.takeProfit}`);
+    assert(wo2.stopLoss === null, `Expected NO broker SL on Leg 2 in AUTO Lot mode, got ${wo2.stopLoss}`);
     console.log('  PASS: Test 1\n');
   }
 
@@ -362,64 +369,27 @@ async function runTests() {
     await recomputeRenkoForSymbol(sym, candles, sym.cmp);
     assert(sym.trend === 1 && sym.greenRun >= 2, `Expected 2+ green bricks, got trend=${sym.trend} greenRun=${sym.greenRun}`);
 
-    // Wave should already be initiated into BUY1_PENDING by recomputeRenkoForSymbol!
+    // Wave should already fill Leg 1 via MARKET and place Leg 2 LIMIT into BUY2_PENDING!
     const ws = waveStates.XAUUSD;
-    assert(ws.state === 'BUY1_PENDING', `Expected BUY1_PENDING, got ${ws.state}`);
-    const leg1Submit = audit.find(a => a.type === 'SUBMIT_WORKING_LIMIT');
-    assert(leg1Submit, 'Expected Leg 1 LIMIT submission');
-    assert(leg1Submit.stopLoss != null && leg1Submit.stopLoss < leg1Submit.level!, `Leg 1 must attach margin SL below entry, got SL=${leg1Submit.stopLoss}`);
-    assert(leg1Submit.takeProfit != null && leg1Submit.takeProfit > leg1Submit.level!, `Leg 1 must attach margin TP above entry, got TP=${leg1Submit.takeProfit}`);
+    assert((ws.state as string) === 'BUY2_PENDING', `Expected BUY2_PENDING after Leg 1 MARKET fill, got ${ws.state}`);
+    const leg1Submit = audit.find(a => a.type === 'SUBMIT_MARKET');
+    assert(leg1Submit, 'Expected Leg 1 MARKET submission');
+    assert(leg1Submit.stopLoss != null && leg1Submit.stopLoss < ws.leg1ActualEntryPrice, `Leg 1 must attach margin SL below entry, got SL=${leg1Submit.stopLoss}`);
+    assert(leg1Submit.takeProfit != null && leg1Submit.takeProfit > ws.leg1ActualEntryPrice, `Leg 1 must attach margin TP above entry, got TP=${leg1Submit.takeProfit}`);
     const expectedSl = ws.reversalExitPrice;
     const expectedTp = ws.leg1TargetTp;
     assert(approxEq(leg1Submit.stopLoss!, expectedSl, 0.05), 'Leg 1 SL must match wave reversalExitPrice');
     assert(approxEq(leg1Submit.takeProfit!, expectedTp, 0.05), 'Leg 1 TP must match wave leg1TargetTp');
 
-    // Sweep 2: Simulate Leg 1 fill at slight price improvement (-$2 below limit) -> re-anchors SL/TP and submits Leg 2 with SL/TP
-    const leg1FillPx = Number((leg1Submit.level! - 2.0).toFixed(2));
-    const leg1PosId = 'pos-margin-leg1';
-    registerAutonomousDeal({
-      dealId: leg1PosId,
-      epic: 'XAUUSD',
-      waveId: ws.waveId!,
-      leg: 'LEG1',
-      direction: 'BUY',
-      orderId: leg1Submit.dealId,
-      bucket: 'AUTO',
-    });
-    const leg1Pos: ActivePosition = {
-      id: leg1PosId,
-      dealId: leg1PosId,
-      accountName: 'Test Live Account',
-      epic: 'XAUUSD',
-      direction: 'BUY',
-      lotIndex: 0,
-      size: leg1Submit.size!,
-      entryPrice: leg1FillPx,
-      currentPrice: sym.cmp,
-      marginPct: 0.5,
-      sl: leg1Submit.stopLoss || 0,
-      tp: leg1Submit.takeProfit ?? null,
-      orderStatus: 'FILLED',
-      lotType: 'EDGE_STOP',
-      origin: 'AUTO',
-      leg: 'LEG1',
-      waveId: ws.waveId,
-      openTime: new Date().toISOString(),
-      unrealizedPnl: 0,
-    };
-    setTradingTestStateForTest({ positions: [leg1Pos] });
-    audit.length = 0;
-
-    await reconcileWaveStateAndEvaluateConfirmedBricks(sym, false);
-    assert((ws.state as string) === 'BUY2_PENDING', `Expected BUY2_PENDING after Leg 1 fill, got ${ws.state}`);
-    const leg1Update = audit.find(a => a.type === 'UPDATE_POSITION_STOP_AND_TP' && a.dealId === leg1PosId);
-    assert(leg1Update, 'Expected Leg 1 SL/TP to be re-anchored around actual fill price');
-    assert(leg1Update.stopLoss != null && leg1Update.takeProfit != null, 'Re-anchored SL & TP must both be non-null');
-
     const leg2Submit = audit.find(a => a.type === 'SUBMIT_WORKING_LIMIT');
-    assert(leg2Submit, 'Expected Leg 2 LIMIT order after Leg 1 fill');
+    assert(leg2Submit, 'Expected Leg 2 LIMIT order immediately after Leg 1 MARKET fill');
     assert(leg2Submit.stopLoss != null && leg2Submit.stopLoss < leg2Submit.level!, 'Leg 2 must attach margin SL below Leg 2 entry');
     assert(leg2Submit.takeProfit != null && leg2Submit.takeProfit > leg2Submit.level!, 'Leg 2 must attach margin TP above Leg 2 entry');
+
+    const leg1PosId = ws.leg1PositionId!;
+    const leg1Snap = getTradingTestSnapshotForTest().positions.find(p => (p.dealId || p.id) === leg1PosId);
+    assert(Boolean(leg1Snap), 'Expected filled Leg 1 position in snapshot');
+    const leg1Pos: ActivePosition = { ...leg1Snap! };
 
     // Sweep 3: Simulate Leg 2 fill -> updatePositionStopAndTp keeps both SL & TP (never sets TP to null)
     const leg2PosId = 'pos-margin-leg2';
@@ -472,49 +442,11 @@ async function runTests() {
     audit.length = 0;
 
     await reconcileWaveStateAndEvaluateConfirmedBricks(sym, false);
-    const reEntryOrder = audit.find(a => a.type === 'SUBMIT_WORKING_LIMIT' || a.type === 'SUBMIT_MARKET');
-    assert(reEntryOrder, 'Expected immediate AUTO re-entry on the same sweep after Margin TP completion');
-    assert(ws.state === 'BUY1_PENDING' || ws.state === 'BUY1_FILLED', `Expected fresh wave after immediate re-entry, got ${ws.state}`);
-
-    // Sweep 5: Simulate Leg 1 filling and then hitting Margin SL (positions vanish while price <= SL) -> wave clears cleanly & ready/re-enters without changing autoMode!
-    const reentryOrderId = ws.leg1OrderId!;
-    const slPosId = 'pos-margin-sl-hit';
-    registerAutonomousDeal({
-      dealId: slPosId,
-      epic: 'XAUUSD',
-      waveId: ws.waveId!,
-      leg: 'LEG1',
-      direction: 'BUY',
-      orderId: reentryOrderId,
-      bucket: 'AUTO',
-    });
-    setTradingTestStateForTest({
-      positions: [
-        {
-          id: slPosId,
-          dealId: slPosId,
-          accountName: 'Test Live Account',
-          epic: 'XAUUSD',
-          direction: 'BUY',
-          lotIndex: 0,
-          size: reEntryOrder.size || 0.33,
-          entryPrice: sym.cmp,
-          currentPrice: sym.cmp,
-          marginPct: 0.5,
-          sl: ws.reversalExitPrice || 0,
-          tp: ws.leg1TargetTp,
-          orderStatus: 'FILLED',
-          lotType: 'EDGE_STOP',
-          origin: 'AUTO',
-          leg: 'LEG1',
-          waveId: ws.waveId,
-          openTime: new Date().toISOString(),
-          unrealizedPnl: 0,
-        },
-      ],
-    });
-    await reconcileWaveStateAndEvaluateConfirmedBricks(sym, false);
-    assert((ws.state as string) === 'BUY2_PENDING', 'Expected BUY2_PENDING on second wave before SL test');
+    const reEntryOrder = audit.find(a => a.type === 'SUBMIT_MARKET');
+    assert(reEntryOrder, 'Expected immediate AUTO MARKET re-entry on the same sweep after Margin TP completion');
+    assert((ws.state as string) === 'BUY2_PENDING', `Expected fresh wave BUY2_PENDING after immediate MARKET re-entry + Leg 2 LIMIT, got ${ws.state}`);
+    const slPosId = ws.leg1PositionId!;
+    assert(Boolean(slPosId), 'Expected Leg 1 positionId on second wave');
 
     // Now simulate broker SL closing Leg 1 and broker/cleanup cancelling Leg 2 -> all positions & working orders gone at SL price
     nextClosureEvidenceReason = 'STOP_LOSS';

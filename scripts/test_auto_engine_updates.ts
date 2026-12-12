@@ -271,9 +271,9 @@ async function runTests() {
 
     candles.push({ timestamp: (ts += 900), open: 3910, high: 3950, low: 3900, close: 3922, confirmed: true });
     await recomputeRenkoForSymbol(sym, candles, 3922);
-    assert(waveStates.XAUUSD.state === 'BUY1_PENDING' && Boolean(waveStates.XAUUSD.leg1OrderId), 'AUTO must enter despite open Chart + Broker-terminal trades');
+    assert(waveStates.XAUUSD.state === 'BUY2_PENDING' && Boolean(waveStates.XAUUSD.leg1PositionId), 'AUTO must enter despite open Chart + Broker-terminal trades');
 
-    const autoLeg1Id = waveStates.XAUUSD.leg1OrderId!;
+    const autoLeg1Id = waveStates.XAUUSD.leg1PositionId!;
     const pfId = 'iso-test-pf';
     reconcileObservedOpenPositionsForPortfolio(pfId, 'CAPITAL_COM', [
       { dealId: 'chart-pos-1', epic: 'XAUUSD', direction: 'BUY', isAutoOrigin: false },
@@ -332,13 +332,13 @@ async function runTests() {
     sym.config.autoMode = true;
     await recomputeRenkoForSymbol(sym, t2Candles, 3948, true);
     const w1 = waveStates.XAUUSD.waveId;
-    assert(waveStates.XAUUSD.state === 'BUY1_PENDING' && Boolean(w1), 'Wave 1 BUY must open when ST+HM+Renko align');
+    assert(waveStates.XAUUSD.state === 'BUY2_PENDING' && Boolean(w1), 'Wave 1 BUY must open when ST+HM+Renko align');
 
     await closeAutonomousWaveForSymbol('XAUUSD', 'Test 2 Wave 1 finished in BUY cycle', 'AUTO');
     await recomputeRenkoForSymbol(sym, t2Candles, 3948);
     const w2 = waveStates.XAUUSD.waveId;
     assert(
-      waveStates.XAUUSD.state === 'BUY1_PENDING' && waveStates.XAUUSD.direction === 'BUY' && Boolean(w2) && w2 !== w1,
+      waveStates.XAUUSD.state === 'BUY2_PENDING' && waveStates.XAUUSD.direction === 'BUY' && Boolean(w2) && w2 !== w1,
       `Wave 2 BUY must re-enter immediately in the SAME BUY cycle without waiting for opposite reversal (w1=${w1}, w2=${w2})`
     );
     await closeAutonomousWaveForSymbol('XAUUSD', 'Cleanup Test 2', 'AUTO');
@@ -360,29 +360,21 @@ async function runTests() {
     const entryClose = sym.lastClose + 22;
     candles.push({ timestamp: (ts += 900), open: sym.lastClose, high: entryClose + 20, low: sym.lastClose, close: entryClose, confirmed: true });
     await recomputeRenkoForSymbol(sym, candles, entryClose + 2);
-    const l1Id = waveStates.XAUUSD.leg1OrderId!;
+    const l1Id = waveStates.XAUUSD.leg1PositionId!;
     const l1WaveId = waveStates.XAUUSD.waveId;
-    assert(waveStates.XAUUSD.state === 'BUY1_PENDING' && Boolean(l1Id), 'Leg 1 pending expected');
-
-    // Fill Leg 1 -> Leg 2 pending
-    const snap1 = getTradingTestSnapshotForTest();
-    const l1Pos = snap1.positions.find(p => p.id === l1Id);
-    assert(Boolean(l1Pos), 'Leg 1 position object must exist');
-    l1Pos!.orderStatus = 'FILLED';
-    l1Pos!.lotType = 'EDGE_STOP';
-    l1Pos!.entryPrice = waveStates.XAUUSD.leg1SetupPrice;
-    await recomputeRenkoForSymbol(sym, candles, entryClose + 2);
     const l2Id = waveStates.XAUUSD.leg2OrderId!;
     assert(
       (waveStates.XAUUSD.state as string) === 'BUY2_PENDING' &&
+        (waveStates.XAUUSD.leg1Status as string) === 'FILLED' &&
+        Boolean(l1Id) &&
         (waveStates.XAUUSD.leg2Status as string) === 'PENDING' &&
         Boolean(l2Id),
-      'Leg 2 must be PENDING'
+      'Leg 1 MARKET filled and Leg 2 LIMIT pending expected'
     );
 
     // Push +3B TP confirmed candle -> must close Leg 1, cancel pending Leg 2, and submit NEW Leg 1 in the SAME sweep!
     const callsBefore = audit.length;
-    const tpClose = (waveStates.XAUUSD.leg1TargetTp || sym.lastClose + 30) + 2;
+    const tpClose = (waveStates.XAUUSD.leg1TargetTp || sym.lastClose + 30) + sym.brickSize;
     candles.push({ timestamp: (ts += 900), open: sym.lastClose, high: tpClose + 20, low: sym.lastClose, close: tpClose, confirmed: true });
     await recomputeRenkoForSymbol(sym, candles, tpClose + 2);
 
@@ -396,11 +388,11 @@ async function runTests() {
       'Same sweep must cancel unfilled pending Leg 2'
     );
     assert(
-      sweepAudit.some(c => c.type === 'SUBMIT_WORKING_LIMIT' && c.direction === 'BUY'),
-      'Same sweep must immediately open next BUY 1 wave'
+      sweepAudit.some(c => c.type === 'SUBMIT_MARKET' && c.direction === 'BUY'),
+      'Same sweep must immediately open next BUY 1 MARKET wave'
     );
     assert(
-      waveStates.XAUUSD.state === 'BUY1_PENDING' && Boolean(waveStates.XAUUSD.waveId) && waveStates.XAUUSD.waveId !== l1WaveId,
+      (waveStates.XAUUSD.state as string) === 'BUY2_PENDING' && Boolean(waveStates.XAUUSD.waveId) && waveStates.XAUUSD.waveId !== l1WaveId,
       'Wave state must reflect newly opened same-sweep wave'
     );
     await closeAutonomousWaveForSymbol('XAUUSD', 'Cleanup Test 3', 'AUTO');
@@ -417,7 +409,7 @@ async function runTests() {
     setTradingTestStateForTest({ positions: [chartBuyPos] });
 
     await applySymbolConfigUpdate('XAUUSD', { autoMode: true }, 'test-req4-a');
-    assert(waveStates.XAUUSD.state === 'BUY1_PENDING' && Boolean(waveStates.XAUUSD.waveId), 'MANUAL -> AUTO must evaluate immediately & enter when idle (ignoring Chart trade)');
+    assert(waveStates.XAUUSD.state === 'BUY2_PENDING' && Boolean(waveStates.XAUUSD.waveId), 'MANUAL -> AUTO must evaluate immediately & enter when idle (ignoring Chart trade)');
     const activeWaveBeforeEdit = waveStates.XAUUSD.waveId;
     const activeFrozenBsBeforeEdit = waveStates.XAUUSD.frozenBrickSize;
 
@@ -434,7 +426,7 @@ async function runTests() {
     });
     await applySymbolConfigUpdate('XAUUSD', { atrLen: 5, atrDiv: 5, useCustomAtr: false }, 'test-req4-c');
     assert(
-      waveStates.XAUUSD.state === 'BUY1_PENDING' && Boolean(waveStates.XAUUSD.waveId),
+      waveStates.XAUUSD.state === 'BUY2_PENDING' && Boolean(waveStates.XAUUSD.waveId),
       'Mid-run ATR/ST/HM edit when idle (ignoring Chart trade) must immediately evaluate latest candle and enter'
     );
     await closeAutonomousWaveForSymbol('XAUUSD', 'Cleanup Test 4', 'AUTO');
