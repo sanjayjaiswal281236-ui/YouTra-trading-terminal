@@ -589,7 +589,7 @@ export interface ClosedTradeRecord {
   direction: 'BUY' | 'SELL';
   source: 'AUTO' | 'MANUAL' | 'CHART' | 'BROKER';
   legType?: 'EDGE_STOP' | 'PULLBACK_50' | 'LEG1' | 'LEG2' | 'MANUAL';
-  status: 'CLOSED' | 'TAKE_PROFIT' | 'STOP_LOSS' | 'MANUAL_CLOSED' | 'REVERSAL_CLOSED' | 'CANCELLED';
+  status: 'CLOSED' | 'TAKE_PROFIT' | 'STOP_LOSS' | 'MANUAL_CLOSED' | 'REVERSAL_CLOSED' | 'CANCELLED' | 'AUTO_PENDING_EXPIRED_3B';
   size: number;
   entryPrice: number;
   exitPrice: number;

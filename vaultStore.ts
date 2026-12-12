@@ -1397,7 +1397,7 @@ export class RealFirestoreAdapter implements BackingStoreAdapter {
     }
   }
 
-  async listRecentExecutionIntents(limit: number = 100): Promise<ExecutionIntentRecord[]> {
+  async listRecentExecutionIntents(limit: number = 200): Promise<ExecutionIntentRecord[]> {
     if (!this.db) {
       throw new Error('RECENT_INTENTS_READ_FAILED_CLOSED: Firestore is not configured.');
     }
@@ -2770,7 +2770,7 @@ export class InProcessTestStoreAdapter implements BackingStoreAdapter {
     return out;
   }
 
-  async listRecentExecutionIntents(limit: number = 100): Promise<ExecutionIntentRecord[]> {
+  async listRecentExecutionIntents(limit: number = 200): Promise<ExecutionIntentRecord[]> {
     return Array.from(this.intents.values())
       .map(r => ({ ...r }))
       .sort((a, b) => (b.updatedAtMs || 0) - (a.updatedAtMs || 0))
@@ -4782,7 +4782,7 @@ export class PersistentSecurityStore {
   }
 
   async listRecentExecutionIntents(
-    limit: number = 100,
+    limit: number = 200,
     options?: { bypassCache?: boolean; maxAgeMs?: number }
   ): Promise<ExecutionIntentRecord[]> {
     const targetAdapter = this.adapter;

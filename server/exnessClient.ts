@@ -1043,7 +1043,12 @@ export async function mapAppEpicToExnessInstrument(
   creds: ExnessCredentials,
   appEpic: string
 ): Promise<{ supported: true; instrument: string } | { supported: false; reason: string }> {
-  const clean = String(appEpic || '').trim().toUpperCase();
+  let clean = String(appEpic || '').trim().toUpperCase();
+  if (clean === 'GOLD') clean = 'XAUUSD';
+  if (clean === 'SILVER') clean = 'XAGUSD';
+  if (clean === 'BITCOIN') clean = 'BTCUSD';
+  if (clean === 'ETHEREUM') clean = 'ETHUSD';
+
   if (EXNESS_UNSUPPORTED_INDEX_ROOTS.has(clean)) {
     return {
       supported: false,
@@ -1052,40 +1057,57 @@ export async function mapAppEpicToExnessInstrument(
   }
 
   const instRes = await getExnessAvailableInstruments(creds);
-  if (!instRes.ok) {
-    return { supported: false, reason: instRes.error };
+  const available = instRes.ok && Array.isArray(instRes.instruments) ? instRes.instruments : [];
+
+  if (available.length > 0) {
+    // 1. Exact match (case-insensitive)
+    const exact = available.find(sym => sym.toUpperCase() === clean);
+    if (exact) return { supported: true, instrument: exact };
+
+    // 2. Common Exness Standard / Raw / Pro suffixes & formats
+    const candidates = [
+      clean,
+      `${clean}m`,
+      `${clean}M`,
+      `${clean}c`,
+      `${clean}r`,
+      `${clean}z`,
+      `${clean}_i`,
+      `${clean}.m`,
+      `${clean}_pro`,
+      ...(clean === 'XAUUSD' ? ['GOLD', 'GOLDm', 'XAUUSDm', 'XAUUSD_i', 'XAUUSD.m'] : []),
+      ...(clean === 'XAGUSD' ? ['SILVER', 'SILVERm', 'XAGUSDm', 'XAGUSD_i', 'XAGUSD.m'] : []),
+      ...(clean === 'BTCUSD' ? ['BTC/USD', 'BTCUSDm', 'BTCUSD_i', 'BTCUSD.m'] : []),
+      ...(clean === 'ETHUSD' ? ['ETH/USD', 'ETHUSDm', 'ETHUSD_i', 'ETHUSD.m'] : []),
+      ...(clean === 'USOIL' ? ['USOILm', 'XTIUSD', 'XTIUSDm', 'USOIL_i'] : []),
+    ];
+
+    for (const cand of candidates) {
+      const match = available.find(sym => sym.toUpperCase() === cand.toUpperCase());
+      if (match) return { supported: true, instrument: match };
+    }
+
+    // 3. Normalized alphanumeric match (ignoring /, -, _, .)
+    const cleanNorm = clean.replace(/[^A-Z0-9]/g, '');
+    const normMatch = available.find(sym => sym.toUpperCase().replace(/[^A-Z0-9]/g, '') === cleanNorm);
+    if (normMatch) return { supported: true, instrument: normMatch };
+
+    // 4. Prefix fallback
+    const prefixMatch = available.find(
+      sym => sym.toUpperCase().startsWith(clean) && sym.length <= clean.length + 4
+    );
+    if (prefixMatch) return { supported: true, instrument: prefixMatch };
   }
-  const available = instRes.instruments;
-  if (available.length === 0) {
-    return { supported: false, reason: 'No instruments returned by Exness account.' };
+
+  // Fallback: if instrument list was empty/failed or symbol wasn't explicitly found in list,
+  // allow standard recognized Forex pairs, Metals (XAUUSD, XAGUSD), Crypto (BTCUSD, ETHUSD), and Energies (USOIL)
+  const isRecognizedAsset =
+    /^[A-Z]{6}$/.test(clean) ||
+    ['XAUUSD', 'XAGUSD', 'BTCUSD', 'ETHUSD', 'USOIL', 'UKOIL', 'WTI', 'BRENT'].includes(clean);
+
+  if (isRecognizedAsset) {
+    return { supported: true, instrument: clean };
   }
-
-  // Exact match (case-insensitive)
-  const exact = available.find(sym => sym.toUpperCase() === clean);
-  if (exact) return { supported: true, instrument: exact };
-
-  // Common Exness Standard / Raw / Pro suffixes (m, c, r, z, _)
-  const candidates = [
-    `${clean}m`,
-    `${clean}M`,
-    `${clean}c`,
-    `${clean}r`,
-    `${clean}z`,
-    ...(clean === 'GOLD' ? ['XAUUSD', 'XAUUSDm'] : []),
-    ...(clean === 'SILVER' ? ['XAGUSD', 'XAGUSDm'] : []),
-    ...(clean === 'OIL_CRUDE' || clean === 'USOIL' ? ['USOIL', 'USOILm', 'XTIUSD', 'XTIUSDm'] : []),
-    ...(clean === 'BTCUSD' || clean === 'BITCOIN' ? ['BTCUSD', 'BTCUSDm'] : []),
-    ...(clean === 'ETHUSD' || clean === 'ETHEREUM' ? ['ETHUSD', 'ETHUSDm'] : []),
-  ];
-
-  for (const cand of candidates) {
-    const match = available.find(sym => sym.toUpperCase() === cand.toUpperCase());
-    if (match) return { supported: true, instrument: match };
-  }
-
-  // Prefix fallback (e.g. XAUUSD -> XAUUSDm)
-  const prefixMatch = available.find(sym => sym.toUpperCase().startsWith(clean) && sym.length <= clean.length + 2);
-  if (prefixMatch) return { supported: true, instrument: prefixMatch };
 
   return {
     supported: false,
