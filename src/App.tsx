@@ -28,7 +28,13 @@ import {
 } from './types/trading';
 import { getSymbolBroker, resolvePortfolioBroker } from './utils/brokerScope';
 import { PublicAppUser, SubscriptionSettings } from './types/users';
-import { AlertOctagon } from 'lucide-react';
+import { AlertOctagon, X } from 'lucide-react';
+import { WorkspaceShell } from './components/layout/WorkspaceShell';
+import { TradingDashboardView } from './components/dashboard/TradingDashboardView';
+import { TradeOperationsView } from './components/trades/TradeOperationsView';
+import { WorkspaceSettingsView } from './components/settings/WorkspaceSettingsView';
+import { AddInstrumentModal } from './components/chart/AddInstrumentModal';
+import { SubscriptionPaymentGateway } from './components/SubscriptionPaymentGateway';
 import { NativeAppInstallerModal } from './components/NativeAppInstallerModal';
 import { AnimatedLogoIntro } from './components/AnimatedLogoIntro';
 import { SetupStatusPayload } from './components/SetupAndStatusWizard';
@@ -77,11 +83,13 @@ function TerminalWorkspace({
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [closedTradesHistory, setClosedTradesHistory] = useState<ClosedTradeRecord[]>([]);
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [showSearchModal, setShowSearchModal] = useState<boolean>(false);
+  const [showSubscriptionModal, setShowSubscriptionModal] = useState<boolean>(false);
 
   const isAdmin = currentUser.role === 'admin';
   const validTabs: NavTabId[] = isAdmin
-    ? ['watchlist', 'trade', 'chart', 'broker', 'profile', 'admin']
-    : ['watchlist', 'trade', 'chart', 'broker', 'profile'];
+    ? ['dashboard', 'chart', 'trades', 'settings', 'watchlist', 'trade', 'broker', 'profile', 'admin']
+    : ['dashboard', 'chart', 'trades', 'settings', 'watchlist', 'trade', 'broker', 'profile'];
 
   const [activeTab, setActiveTabState] = useState<NavTabId>(() => {
     try {
@@ -92,7 +100,7 @@ function TerminalWorkspace({
     } catch {
       // Ignore storage access errors
     }
-    return 'trade';
+    return 'dashboard';
   });
 
   const [activeBroker, setActiveBrokerState] = useState<SupportedBrokerType>(() => {
@@ -622,18 +630,158 @@ function TerminalWorkspace({
 
   return (
     <div className="h-terminal-viewport flex flex-col overflow-hidden theme-canvas">
-      <OfflineIndicator />
-
-      <YouTraProHeader
-        portfolios={portfolios}
-        symbols={Object.values(symbols)}
+      <WorkspaceShell
+        activeTab={activeTab}
+        setActiveTab={setActiveTab}
         activeBroker={activeBroker}
         onChangeActiveBroker={handleChangeActiveBroker}
-        searchQuery={searchQuery}
-        onSearchChange={setSearchQuery}
-        onLogoClick={() => setActiveTab('trade')}
-        activeTab={activeTab}
-        onInstrumentAdded={async (epic, openInChart, addedBroker) => {
+        portfolios={portfolios}
+        symbols={symbols}
+        isAdmin={isAdmin}
+        onPanicStop={() => setShowPanicModal(true)}
+        onOpenSearchModal={() => setShowSearchModal(true)}
+      >
+        <OfflineIndicator />
+
+        {(activeTab === 'dashboard' || activeTab === 'trade' || activeTab === 'watchlist') && (
+          <TradingDashboardView
+            portfolios={portfolios}
+            symbols={symbols}
+            positions={positions}
+            activeBroker={activeBroker}
+            onChangeActiveBroker={handleChangeActiveBroker}
+            selectedEpic={selectedEpic}
+            onSelectEpic={handleSelectEpic}
+            onOpenChartTab={() => setActiveTab('chart')}
+            onOpenTradesTab={() => setActiveTab('trades')}
+            onOpenSearchModal={() => setShowSearchModal(true)}
+            onSwitchExecutionMode={async (epic, nextAuto, brokerScope) => {
+              await handleSwitchExecutionMode(epic, nextAuto, brokerScope);
+            }}
+            onUpdateSymbolConfig={handleUpdateSymbolConfig}
+            onDeployPackage={handleDeployPackage}
+            onClosePosition={handleClosePosition}
+            onRefresh={fetchBotStatus}
+            globalPaused={globalPaused}
+            emergencyStop={emergencyStop}
+            workerEnabled={workerEnabled}
+            workerLeaseIsLeader={workerLeaseIsLeader}
+            workerLeaseDenialReason={workerLeaseDenialReason}
+            authStatus={authStatus}
+            onToggleGlobalPause={handleToggleGlobalPause}
+            onResumeEmergency={handleResumeEmergency}
+            onAuthorizeRevision={handleAuthorizeCurrentRevision}
+          />
+        )}
+
+        {activeTab === 'chart' && (
+          <div className="max-w-6xl w-full mx-auto">
+            <RenkoMonitor
+              activeBroker={activeBroker}
+              onChangeActiveBroker={handleChangeActiveBroker}
+              symbols={symbols}
+              portfolios={portfolios}
+              positions={positions}
+              logs={logs}
+              selectedEpic={selectedEpic}
+              globalPaused={globalPaused}
+              emergencyStop={emergencyStop}
+              workerEnabled={workerEnabled}
+              workerLeaseIsLeader={workerLeaseIsLeader}
+              workerLeaseDenialReason={workerLeaseDenialReason}
+              authStatus={authStatus}
+              onToggleGlobalPause={handleToggleGlobalPause}
+              onResumeEmergency={handleResumeEmergency}
+              onSwitchExecutionMode={handleSwitchExecutionMode}
+              onAuthorizeRevision={handleAuthorizeCurrentRevision}
+              onSelectEpic={handleSelectEpic}
+              onRefresh={fetchBotStatus}
+              onUpdateSymbolConfig={handleUpdateSymbolConfig}
+              onDeployPackage={handleDeployPackage}
+              onClosePosition={handleClosePosition}
+              onRemoveInstrument={handleRemoveInstrument}
+              embedded={false}
+            />
+          </div>
+        )}
+
+        {activeTab === 'trades' && (
+          <TradeOperationsView
+            positions={positions}
+            manualExternalPositions={manualExternalPositions}
+            closedTradesHistory={closedTradesHistory}
+            logs={logs}
+            portfolios={portfolios}
+            symbols={symbols}
+            activeBroker={activeBroker}
+            onChangeActiveBroker={handleChangeActiveBroker}
+            onClosePosition={handleClosePosition}
+            onCloseAllPositions={async () => {
+              await handleCloseAllPositions();
+            }}
+            onRefresh={fetchBotStatus}
+          />
+        )}
+
+        {activeTab === 'settings' && (
+          <WorkspaceSettingsView
+            currentUser={currentUser}
+            activeSymbol={symbols[selectedEpic] || null}
+            portfolios={portfolios}
+            activeBroker={activeBroker}
+            onOpenBrokerAccounts={() => setActiveTab('broker')}
+            onOpenUserProfile={() => setActiveTab('profile')}
+            onOpenSubscriptionModal={() => setShowSubscriptionModal(true)}
+            onUpdateSymbolConfig={handleUpdateSymbolConfig}
+          />
+        )}
+
+        {activeTab === 'broker' && (
+          <div className="max-w-5xl w-full mx-auto">
+            <PortfolioManager
+              portfolios={portfolios}
+              symbols={Object.values(symbols)}
+              isAdmin={isAdmin}
+              setupStatus={setupStatus}
+              onRefreshStatus={onRefreshSetup}
+              onSavePortfolio={handleSavePortfolio}
+              onDeletePortfolio={handleDeletePortfolio}
+              onRefresh={fetchBotStatus}
+            />
+          </div>
+        )}
+
+        {activeTab === 'profile' && (
+          <div className="max-w-4xl w-full mx-auto">
+            <UserProfilePage
+              user={currentUser}
+              settings={subscriptionSettings}
+              emergencyStop={emergencyStop}
+              onUserUpdated={onUserUpdated}
+              onPanicStop={() => setShowPanicModal(true)}
+              onResumeEmergency={handleResumeEmergency}
+              onOpenNativeApps={() => setShowNativeInstallerModal(true)}
+              onSignOut={onSignOut}
+            />
+          </div>
+        )}
+
+        {activeTab === 'admin' && isAdmin && (
+          <div className="max-w-5xl w-full mx-auto">
+            <AdminPanelPage portfolios={portfolios} onRefreshBot={fetchBotStatus} />
+          </div>
+        )}
+      </WorkspaceShell>
+
+      <AddInstrumentModal
+        open={showSearchModal}
+        onClose={() => setShowSearchModal(false)}
+        activeBroker={activeBroker}
+        onChangeActiveBroker={handleChangeActiveBroker}
+        symbols={symbols}
+        positions={positions}
+        portfolios={portfolios}
+        onInstrumentAdded={async (epic, addedBroker) => {
           if (addedBroker) {
             userPickedBrokerRef.current = true;
             persistActiveBroker(addedBroker);
@@ -645,144 +793,36 @@ function TerminalWorkspace({
           } catch {
             // Ignore
           }
-          if (openInChart) {
-            setActiveTab('chart');
-          } else {
-            setActiveTab('trade');
-          }
+          setShowSearchModal(false);
         }}
-        onOpenChartForEpic={epic => {
+        onInstrumentRemoved={handleRemoveInstrument}
+        onSelectEpic={epic => {
           handleSelectEpic(epic);
-          setActiveTab('chart');
+          setShowSearchModal(false);
         }}
-        onOpenWatchlistForEpic={epic => {
-          handleSelectEpic(epic);
-          setActiveTab('watchlist');
-          setSearchQuery('');
-        }}
-        onOpenBrokerTab={() => setActiveTab('broker')}
-        userTimerEnabled={currentUser.weekendTimerEnabled !== false}
-        onToggleUserTimer={handleToggleUserTimer}
       />
 
-      <main
-        className={
-          isChartWorkspace
-            ? 'flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden max-w-6xl w-full mx-auto px-3.5 sm:px-5 py-2'
-            : 'flex-1 min-w-0 min-h-0 overflow-y-auto'
-        }
-      >
-        {activeTab === 'watchlist' && (
-          <WatchlistPage
-            activeBroker={activeBroker}
-            onChangeActiveBroker={handleChangeActiveBroker}
-            symbols={symbols}
-            positions={positions}
-            portfolios={portfolios}
-            selectedEpic={selectedEpic}
-            onSelectEpic={handleSelectEpic}
-            onOpenChart={epic => {
-              handleSelectEpic(epic);
-              setActiveTab('chart');
-            }}
-            onSwitchExecutionMode={async (epic, nextAuto, brokerScope) => {
-              await handleSwitchExecutionMode(epic, nextAuto, brokerScope);
-            }}
-            onUpdateSymbolConfig={handleUpdateSymbolConfig}
-            onRemoveInstrument={handleRemoveInstrument}
-            onRefresh={fetchBotStatus}
-          />
-        )}
-
-        {activeTab === 'trade' && (
-          <TradeHub
-            currentUser={currentUser}
-            activeBroker={activeBroker}
-            onChangeActiveBroker={handleChangeActiveBroker}
-            symbols={symbols}
-            portfolios={portfolios}
-            positions={positions}
-            manualExternalPositions={manualExternalPositions}
-            closedTradesHistory={closedTradesHistory}
-            logs={logs}
-            searchQuery={searchQuery}
-            onRefresh={fetchBotStatus}
-            onSelectInstrumentForChart={handleSelectInstrumentForChart}
-            onSwitchExecutionMode={async (epic, nextMode, brokerScope) => {
-              await handleSwitchExecutionMode(epic, nextMode === 'AUTO', brokerScope);
-              return { ok: true };
-            }}
-            onUpdateSymbolConfig={handleUpdateSymbolConfig}
-            onDeployPackage={handleDeployPackage}
-            onClosePosition={handleClosePosition}
-            onCloseAllPositions={handleCloseAllPositions}
-            onRemoveInstrument={handleRemoveInstrument}
-            lastSweepAt={lastSweepAt}
-            snapshotAt={snapshotAt}
-          />
-        )}
-
-        {activeTab === 'chart' && (
-          <RenkoMonitor
-            activeBroker={activeBroker}
-            onChangeActiveBroker={handleChangeActiveBroker}
-            symbols={symbols}
-            portfolios={portfolios}
-            positions={positions}
-            logs={logs}
-            selectedEpic={selectedEpic}
-            globalPaused={globalPaused}
-            emergencyStop={emergencyStop}
-            workerEnabled={workerEnabled}
-            workerLeaseIsLeader={workerLeaseIsLeader}
-            workerLeaseDenialReason={workerLeaseDenialReason}
-            authStatus={authStatus}
-            onToggleGlobalPause={handleToggleGlobalPause}
-            onResumeEmergency={handleResumeEmergency}
-            onSwitchExecutionMode={handleSwitchExecutionMode}
-            onAuthorizeRevision={handleAuthorizeCurrentRevision}
-            onSelectEpic={handleSelectEpic}
-            onRefresh={fetchBotStatus}
-            onUpdateSymbolConfig={handleUpdateSymbolConfig}
-            onDeployPackage={handleDeployPackage}
-            onClosePosition={handleClosePosition}
-            onRemoveInstrument={handleRemoveInstrument}
-            embedded={false}
-          />
-        )}
-
-        {activeTab === 'broker' && (
-          <PortfolioManager
-            portfolios={portfolios}
-            symbols={Object.values(symbols)}
-            isAdmin={isAdmin}
-            setupStatus={setupStatus}
-            onRefreshStatus={onRefreshSetup}
-            onSavePortfolio={handleSavePortfolio}
-            onDeletePortfolio={handleDeletePortfolio}
-            onRefresh={fetchBotStatus}
-          />
-        )}
-
-        {activeTab === 'profile' && (
-          <UserProfilePage
-            user={currentUser}
-            settings={subscriptionSettings}
-            emergencyStop={emergencyStop}
-            onUserUpdated={onUserUpdated}
-            onPanicStop={() => setShowPanicModal(true)}
-            onResumeEmergency={handleResumeEmergency}
-            onOpenNativeApps={() => setShowNativeInstallerModal(true)}
-            onSignOut={onSignOut}
-          />
-        )}
-
-        {activeTab === 'admin' && isAdmin && (
-          <AdminPanelPage portfolios={portfolios} onRefreshBot={fetchBotStatus} />
-        )}
-      </main>
-
-      <YouTraBottomNav activeTab={activeTab} setActiveTab={setActiveTab} isAdmin={isAdmin} />
+      {showSubscriptionModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+          <div className="bg-white dark:bg-[#131726] border border-slate-200 dark:border-[#242B42] rounded-2xl max-w-lg w-full p-6 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between border-b border-slate-100 dark:border-[#242B42] pb-3">
+              <h3 className="text-base font-bold text-slate-900 dark:text-white">Subscription & Billing</h3>
+              <button
+                type="button"
+                onClick={() => setShowSubscriptionModal(false)}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <SubscriptionPaymentGateway
+              userEmail={currentUser.email}
+              settings={subscriptionSettings}
+              onPaymentSubmitted={() => setShowSubscriptionModal(false)}
+            />
+          </div>
+        </div>
+      )}
 
       {showPanicModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 dark:bg-black/80 backdrop-blur-xs">
