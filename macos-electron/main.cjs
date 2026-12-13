@@ -5,7 +5,7 @@ nativeTheme.themeSource = 'dark';
 
 const CLOUD_BACKEND_URL =
   process.env.CAPITAL_RENKO_BACKEND_URL ||
-  'https://youtra-multi-portfolio-bot-294365060456.europe-west3.run.app';
+  'https://youtrabot.dynv6.net';
 
 let mainWindow = null;
 

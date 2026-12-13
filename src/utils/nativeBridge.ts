@@ -18,7 +18,7 @@ export interface NativeRuntimeInfo {
 
 const DEFAULT_CLOUD_BACKEND_URL =
   ((import.meta as any)?.env?.VITE_CLOUD_BACKEND_URL as string | undefined) ||
-  'https://youtra-multi-portfolio-bot-294365060456.europe-west3.run.app';
+  'https://youtrabot.dynv6.net';
 
 const STORAGE_BACKEND_URL_KEY = 'capital_renko_cloud_backend_url';
 const STORAGE_DEVICE_ID_KEY = 'capital_renko_native_device_id';
@@ -152,7 +152,11 @@ export function getCloudBackendUrl(): string {
   if (typeof window === 'undefined') return DEFAULT_CLOUD_BACKEND_URL;
   const saved = safeGetStorage(STORAGE_BACKEND_URL_KEY);
   if (saved && saved.startsWith('http')) {
-    return saved.replace(/\/+$/, '');
+    if (saved.includes('youtra-multi-portfolio-bot-294365060456.europe-west3.run.app')) {
+      safeRemoveStorage(STORAGE_BACKEND_URL_KEY);
+    } else {
+      return saved.replace(/\/+$/, '');
+    }
   }
   const proto = window.location?.protocol || '';
   const host = window.location?.hostname || '';

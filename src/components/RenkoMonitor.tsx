@@ -693,7 +693,14 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
     portfolios.find(p => resolvePortfolioBroker(p.brokerType) === activeBroker);
 
   // Per-instrument Zoom, Horizontal Pan, Vertical Price Pan & Follow Latest state (ON by default for all charts)
-  const DEFAULT_VISIBLE_BRICKS = 50;
+  const DEFAULT_VISIBLE_BRICKS =
+    typeof window !== 'undefined'
+      ? window.innerWidth < 640
+        ? 22
+        : window.innerWidth < 1024
+        ? 28
+        : 34
+      : 34;
   const [viewportByEpic, setViewportByEpic] = useState<Record<string, ChartViewportState>>({});
   const getDefaultViewportForEpic = (epic: SymbolEpic): ChartViewportState => {
     const epicTotal = symbols[epic]?.bricksHistory?.length || 0;
@@ -1340,16 +1347,37 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
       : 0
   );
 
-  // Compute exact price bounds: when `showLevels` is OFF (default), scale tightly to the visible bricks + CMP
-  // plus active manual SL/TP/staged handles so dragged levels remain visible on-chart.
-  // Lock yMin/yMax while actively dragging so the coordinate axis never shifts under the cursor.
-  const allPrices: number[] = [];
+  // Compute exact price bounds anchored to visible Renko bricks + CMP so far-away SL/TP or historical highs/lows
+  // never squash the bricks into flat lines. Offscreen SL/TP/order bars remain pinned cleanly at the chart edge.
+  const corePrices: number[] = [];
   visibleBricks.forEach(b => {
-    allPrices.push(b.open, b.close);
+    corePrices.push(b.open, b.close);
   });
   if (activeSymbol.formingBrick && activePan === 0) {
-    allPrices.push(activeSymbol.formingBrick.open, activeSymbol.formingBrick.close);
+    corePrices.push(activeSymbol.formingBrick.open, activeSymbol.formingBrick.close);
   }
+  if (activeSymbol.cmp > 0) corePrices.push(activeSymbol.cmp);
+  if (corePrices.length === 0) {
+    symPositions.forEach(p => {
+      if (p.entryPrice > 0) corePrices.push(p.entryPrice);
+    });
+  }
+
+  const coreMin = corePrices.length ? Math.min(...corePrices) : activeSymbol.cmp * 0.98;
+  const coreMax = corePrices.length ? Math.max(...corePrices) : activeSymbol.cmp * 1.02;
+  const coreSpan = Math.max(bs * 6, coreMax - coreMin);
+  const outlierMargin = Math.max(bs * 10, coreSpan * 1.5);
+  const isNearCoreBand = (px: number) =>
+    px > 0 && px >= coreMin - outlierMargin && px <= coreMax + outlierMargin;
+
+  const allPrices: number[] = [...corePrices];
+  const pushIfNearCore = (px: number | null | undefined, forceInclude = false) => {
+    if (!px || px <= 0 || !Number.isFinite(px)) return;
+    if (forceInclude || isNearCoreBand(px)) {
+      allPrices.push(px);
+    }
+  };
+
   // Helper to spawn / toggle SL & TP draggable lines on the chart from Toolbar or Order Forms
   const getDefaultSlTpPrice = (kind: 'SL' | 'TP', dir: 'BUY' | 'SELL', refEntry: number, isMarketLive: boolean) => {
     const bid = activeSymbol.bid || activeSymbol.cmp;
@@ -1365,47 +1393,49 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
     }
   };
 
-  if (activeSymbol.cmp > 0) allPrices.push(activeSymbol.cmp);
   symPositions.forEach(p => {
-    if (p.entryPrice > 0) allPrices.push(p.entryPrice);
+    pushIfNearCore(p.entryPrice);
     if (p.origin === 'MANUAL' || p.origin === 'CHART') {
-      if (p.sl > 0) {
-        allPrices.push(p.sl);
-      }
-      if (p.tp && p.tp > 0) {
-        allPrices.push(p.tp);
-      }
+      const pDealId = p.dealId || p.id;
+      pushIfNearCore(p.sl, draggingLevel?.dealId === pDealId && draggingLevel?.kind === 'EXISTING_SL');
+      pushIfNearCore(p.tp, draggingLevel?.dealId === pDealId && draggingLevel?.kind === 'EXISTING_TP');
     }
   });
-  if (draftSlTarget && draftSlTarget.price > 0) allPrices.push(draftSlTarget.price);
-  if (draftTpTarget && draftTpTarget.price > 0) allPrices.push(draftTpTarget.price);
+  if (draftSlTarget && draftSlTarget.price > 0) {
+    pushIfNearCore(draftSlTarget.price, draggingLevel?.kind === 'DRAFT_SL');
+  }
+  if (draftTpTarget && draftTpTarget.price > 0) {
+    pushIfNearCore(draftTpTarget.price, draggingLevel?.kind === 'DRAFT_TP');
+  }
   if (pendingModification) {
-    if (pendingModification.proposedEntryPrice > 0) allPrices.push(pendingModification.proposedEntryPrice);
-    if (pendingModification.proposedSl && pendingModification.proposedSl > 0) allPrices.push(pendingModification.proposedSl);
-    if (pendingModification.proposedTp && pendingModification.proposedTp > 0) allPrices.push(pendingModification.proposedTp);
+    pushIfNearCore(pendingModification.proposedEntryPrice);
+    pushIfNearCore(pendingModification.proposedSl);
+    pushIfNearCore(pendingModification.proposedTp);
   }
   if (manualTicketOpen || contextMenu || tapTradeBar) {
     const lmtN = parseFloat(manualLimitPrice) || contextMenu?.price || tapTradeBar?.price || 0;
     const slN = parseFloat(manualStopLoss);
     const tpN = parseFloat(manualTakeProfit);
-    if (lmtN > 0) allPrices.push(lmtN);
-    if (slN > 0) allPrices.push(slN);
-    if (tpN > 0) allPrices.push(tpN);
+    pushIfNearCore(lmtN, draggingLevel?.kind === 'STAGED_LMT');
+    pushIfNearCore(slN, draggingLevel?.kind === 'STAGED_SL');
+    pushIfNearCore(tpN, draggingLevel?.kind === 'STAGED_TP');
   }
 
   if (showLevels) {
     if (activeSymbol.buy1Stop > 0 || levelScope === 'all') {
-      allPrices.push(displayBuy1, displayBuy2);
-      if (activePan === 0) allPrices.push(displayLongTp);
+      pushIfNearCore(displayBuy1);
+      pushIfNearCore(displayBuy2);
+      if (activePan === 0) pushIfNearCore(displayLongTp);
     }
     if (activeSymbol.sell1Stop > 0 || levelScope === 'all') {
-      allPrices.push(displaySell1, displaySell2);
-      if (activePan === 0) allPrices.push(displayShortTp);
+      pushIfNearCore(displaySell1);
+      pushIfNearCore(displaySell2);
+      if (activePan === 0) pushIfNearCore(displayShortTp);
     }
-    if (activeRevStopLoss > 0) allPrices.push(activeRevStopLoss);
+    pushIfNearCore(activeRevStopLoss);
   }
 
-  // Always include PREV HIGH and PREV LOW in Y-axis range when toggled visible so the dashed lines remain on-chart
+  // Include PREV HIGH and PREV LOW only when within reasonable proximity of current brick price band
   const effectivePrevHigh =
     activeSymbol.prevDayHigh && activeSymbol.prevDayHigh > 0
       ? activeSymbol.prevDayHigh
@@ -1416,15 +1446,15 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
       : activeSymbol.low23h;
 
   if (show23hHigh && effectivePrevHigh > 0) {
-    allPrices.push(effectivePrevHigh);
+    pushIfNearCore(effectivePrevHigh);
   }
   if (show23hLow && effectivePrevLow > 0) {
-    allPrices.push(effectivePrevLow);
+    pushIfNearCore(effectivePrevLow);
   }
 
   const minPrice = allPrices.length ? Math.min(...allPrices) : activeSymbol.cmp * 0.98;
   const maxPrice = allPrices.length ? Math.max(...allPrices) : activeSymbol.cmp * 1.02;
-  const pad = Math.max(bs * 1.2, (maxPrice - minPrice) * 0.1, activeSymbol.tick * 5);
+  const pad = Math.max(bs * 1.5, (maxPrice - minPrice) * 0.14, activeSymbol.tick * 5);
   const baseYMin = draggingLevel ? draggingLevel.yMinLocked : minPrice - pad;
   const baseYMax = draggingLevel ? draggingLevel.yMaxLocked : maxPrice + pad;
   const baseRange = Math.max(0.0001, baseYMax - baseYMin);
@@ -3559,8 +3589,8 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
           chartFullscreen
             ? 'fixed inset-0 z-50 bg-white dark:bg-[#0D101B] chart-fullscreen-safe flex flex-col overflow-hidden'
             : embedded
-            ? 'bg-white dark:bg-[#131726] border border-slate-200/90 dark:border-[#242B42] rounded-2xl shadow-xs flex-1 min-h-[390px] sm:min-h-[430px] flex flex-col overflow-hidden'
-            : 'bg-white dark:bg-[#0D101B] border border-slate-200 dark:border-[#1D2336] rounded-2xl shadow-sm dark:shadow-2xl flex-1 min-h-[440px] sm:min-h-[500px] lg:min-h-[540px] flex flex-col overflow-hidden'
+            ? 'bg-white dark:bg-[#131726] border border-slate-200/90 dark:border-[#242B42] rounded-2xl shadow-xs flex-1 min-h-[440px] sm:min-h-[500px] flex flex-col overflow-hidden'
+            : 'bg-white dark:bg-[#0D101B] border border-slate-200 dark:border-[#1D2336] rounded-2xl shadow-sm dark:shadow-2xl flex-1 min-h-[540px] sm:min-h-[640px] lg:min-h-[720px] flex flex-col overflow-hidden'
         } transition-all duration-150`}
       >
         {/* CARD TOP HEADER: INSTRUMENT DROPDOWN, UTILITY CONTROLS, RENKO PILL, INDICATORS, FULLSCREEN */}
@@ -4319,7 +4349,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
             )}
 
             {/* Middle Row: TradingView-Style Left Toolbar + Interactive Plot Canvas */}
-            <div className="flex-1 flex min-h-[260px] sm:min-h-[320px] relative">
+            <div className="flex-1 flex min-h-[320px] sm:min-h-[410px] lg:min-h-[470px] relative">
               <LeftChartToolbar
                 activeTool={activeTool}
                 onSelectTool={tool => {
@@ -4941,7 +4971,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                     const botVal = Math.min(brick.open, brick.close);
                     const topPct = priceToYPercent(topVal);
                     const botPct = priceToYPercent(botVal);
-                    const heightPct = Math.max(1.8, botPct - topPct);
+                    const heightPct = Math.max(1.2, botPct - topPct);
                     const isGreen = brick.direction === 1;
                     const isHovered = hoveredBrickIdx === brick.index;
                     const isLatestBrick = i === visibleBricks.length - 1 && activePan === 0;
@@ -5171,12 +5201,16 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                     lvl.dragKind === 'STAGED_LMT' ||
                     (!lvl.dragKind && Boolean(lvl.actionPosition));
 
+                  const isOffscreenHigh = lvl.trueYPct < 2.5;
+                  const isOffscreenLow = lvl.trueYPct > 97.5;
+                  const pinnedYPct = Math.max(4, Math.min(95, lvl.trueYPct));
+
                   return (
                     <React.Fragment key={lvl.id}>
                       {isDraggable || lvl.shortRole ? (
                         <div
                           style={{
-                            top: `${lvl.trueYPct}%`,
+                            top: `${pinnedYPct}%`,
                             touchAction: isDraggable ? 'none' : undefined,
                           }}
                           onMouseDown={isDraggable ? e => startLevelDrag(lvl, e) : undefined}
@@ -5221,7 +5255,9 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                                   : 'text-blue-700 dark:text-blue-200'
                               }`}
                             >
+                              {isOffscreenHigh ? '↑ ' : isOffscreenLow ? '↓ ' : ''}
                               {lvl.pillTitle || lvl.shortRole || lvl.label.split(' ')[0]}
+                              {isOffscreenHigh || isOffscreenLow ? ` @ $${fmtPrice(lvl.price, activeSymbol.tick)}` : ''}
                             </span>
 
                             {lvl.pillMetricsText && (
@@ -5335,7 +5371,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                           </div>
                         </div>
                       ) : (
-                        (!lvl.isCmp || (lvl.trueYPct >= 0 && lvl.trueYPct <= 100)) && (
+                        lvl.trueYPct >= 1 && lvl.trueYPct <= 99 && (
                           <div
                             style={{ top: `${lvl.trueYPct}%` }}
                             className={`absolute left-2 right-20 sm:right-24 ${lvl.lineClass} ${

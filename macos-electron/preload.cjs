@@ -6,5 +6,5 @@ contextBridge.exposeInMainWorld('electronAPI', {
   appId: 'com.sanjay.capitalrenkobot',
   appName: 'Youtra Multi Portfolio Bot',
   version: '1.0.0',
-  defaultCloudBackendUrl: 'https://youtra-multi-portfolio-bot-294365060456.europe-west3.run.app',
+  defaultCloudBackendUrl: 'https://youtrabot.dynv6.net',
 });

@@ -1129,7 +1129,7 @@ async function main() {
 
     const secret = crypto.randomBytes(24).toString('hex');
     process.env.OPERATOR_RECOVERY_SECRET = secret;
-    process.env.ALLOWED_ORIGINS = 'https://youtra-multi-portfolio-bot-294365060456.europe-west3.run.app';
+    process.env.ALLOWED_ORIGINS = 'https://youtrabot.dynv6.net';
 
     const previousAdapter = securityStore.getAdapter();
     const adapter = new InProcessTestStoreAdapter();

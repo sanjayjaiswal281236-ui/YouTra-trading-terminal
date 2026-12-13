@@ -204,7 +204,7 @@ function setSessionCookie(res: any, req: any, token: any, maxAgeSeconds: any) {
 function clearSessionCookie(res: any, req: any) {
   setSessionCookie(res, req, "", 0);
 }
-const STATIC_ALLOWED_ORIGINS = /* @__PURE__ */ new Set(["capacitor://localhost", "ionic://localhost", "https://localhost", "http://localhost", "http://localhost:3000", "http://127.0.0.1:3000", "app://localhost", "app://com.sanjay.capitalrenkobot", "https://youtra-multi-portfolio-bot-294365060456.europe-west3.run.app"]);
+const STATIC_ALLOWED_ORIGINS = /* @__PURE__ */ new Set(["capacitor://localhost", "ionic://localhost", "https://localhost", "http://localhost", "http://localhost:3000", "http://127.0.0.1:3000", "app://localhost", "app://com.sanjay.capitalrenkobot", "https://youtrabot.dynv6.net", "http://youtrabot.dynv6.net"]);
 for (const envUrl of [process.env.APP_URL, process.env.CLOUD_BACKEND_URL, process.env.VITE_CLOUD_BACKEND_URL]) {
   if (envUrl) {
     try {
@@ -11502,7 +11502,7 @@ async function syncExnessCandlesAndQuoteForSymbol(creds: any, epic: any, exInstr
     return candleCacheSource[epic] === "EXNESS";
   }
   try {
-    const count = isInitialLoad ? 360 : 20;
+    const count = isInitialLoad ? 640 : 20;
     if (isInitialLoad) {
       lastExnessFullBackfillAttemptTs[epic] = nowMs;
     }

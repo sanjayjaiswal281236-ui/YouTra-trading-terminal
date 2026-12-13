@@ -702,7 +702,8 @@ function verifyMutationCsrf(req: Request): boolean {
         process.env.APP_URL,
         process.env.CLOUD_BACKEND_URL,
         process.env.VITE_CLOUD_BACKEND_URL,
-        'https://youtra-multi-portfolio-bot-294365060456.europe-west3.run.app',
+        'https://youtrabot.dynv6.net',
+        'http://youtrabot.dynv6.net',
       ]) {
         if (!envUrl) continue;
         try {

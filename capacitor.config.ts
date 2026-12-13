@@ -9,7 +9,7 @@ const config: CapacitorConfig = {
     androidScheme: 'https',
     iosScheme: 'capacitor',
     allowNavigation: [
-      'youtra-multi-portfolio-bot-294365060456.europe-west3.run.app',
+      'youtrabot.dynv6.net',
     ],
   },
   ios: {

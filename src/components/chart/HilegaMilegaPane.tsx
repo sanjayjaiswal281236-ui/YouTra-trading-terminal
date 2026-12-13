@@ -143,7 +143,7 @@ export const HilegaMilegaPane: React.FC<HilegaMilegaPaneProps> = ({
   return (
     <div
       aria-label="Hilega-Milega Oscillator Pane"
-      className="h-32 sm:h-40 shrink-0 flex bg-white dark:bg-[#000000] border-t border-gray-200 dark:border-[#1f242d] select-none"
+      className="h-28 sm:h-32 shrink-0 flex bg-white dark:bg-[#000000] border-t border-gray-200 dark:border-[#1f242d] select-none"
     >
       {/* Left Plot Area — Matches Renko chart width 1:1 */}
       <div className="flex-1 relative overflow-hidden">
