@@ -3,6 +3,7 @@ import React, { createContext, useContext, useState, useEffect } from 'react';
 export type ThemeId = 'light' | 'dark';
 export type FontSizeId = 'small' | 'medium' | 'large';
 export type ViewMode = 'auto' | 'mobile' | 'desktop';
+export type ScreenTier = 'mobile' | 'tablet' | 'desktop';
 
 export type NavTabId =
   | 'dashboard'
@@ -32,6 +33,9 @@ interface ThemeContextValue extends ThemePreferences {
   setViewMode: (mode: ViewMode) => void;
   resetPreferences: () => void;
   isLight: boolean;
+  viewportWidth: number;
+  viewportHeight: number;
+  screenTier: ScreenTier;
   isMobileLayout: boolean;
   isStandalonePwa: boolean;
   cardClass: string;
@@ -48,15 +52,26 @@ interface ThemeContextValue extends ThemePreferences {
 const STORAGE_KEY = 'youtra_pro_theme_prefs_v2';
 
 const DEFAULT_PREFS: ThemePreferences = {
-  theme: 'light',
+  theme: 'dark',
   fontSize: 'medium',
   highContrast: false,
   reducedMotion: false,
-  viewMode: 'mobile',
+  viewMode: 'auto',
 };
 
 function normalizeTheme(raw: unknown): ThemeId {
-  return raw === 'dark' ? 'dark' : 'light';
+  return raw === 'light' ? 'light' : 'dark';
+}
+
+function normalizeViewMode(raw: unknown): ViewMode {
+  if (raw === 'mobile' || raw === 'desktop' || raw === 'auto') return raw;
+  return 'auto';
+}
+
+function resolveScreenTier(width: number): ScreenTier {
+  if (width < 640) return 'mobile';
+  if (width < 1024) return 'tablet';
+  return 'desktop';
 }
 
 const ThemeContext = createContext<ThemeContextValue | null>(null);
@@ -73,13 +88,21 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           fontSize: ['small', 'medium', 'large'].includes(parsed.fontSize) ? parsed.fontSize : 'medium',
           highContrast: Boolean(parsed.highContrast),
           reducedMotion: Boolean(parsed.reducedMotion),
-          viewMode: 'mobile',
+          viewMode: normalizeViewMode(parsed.viewMode),
         };
       }
     } catch {
       // Ignore storage errors
     }
     return DEFAULT_PREFS;
+  });
+
+  const [viewportSize, setViewportSize] = useState<{ width: number; height: number }>(() => {
+    if (typeof window === 'undefined') return { width: 1280, height: 800 };
+    return {
+      width: window.innerWidth || 1280,
+      height: window.innerHeight || 800,
+    };
   });
 
   const [isStandalonePwa, setIsStandalonePwa] = useState<boolean>(() => {
@@ -92,20 +115,40 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
+
+    const handleResize = () => {
+      setViewportSize({
+        width: window.innerWidth || 1280,
+        height: window.innerHeight || 800,
+      });
+    };
+
     const mq = window.matchMedia('(display-mode: standalone)');
     const onDisplayMode = () => {
       setIsStandalonePwa(
         mq.matches || (window.navigator as { standalone?: boolean }).standalone === true
       );
     };
+
+    handleResize();
+    window.addEventListener('resize', handleResize);
+    window.addEventListener('orientationchange', handleResize);
     mq.addEventListener?.('change', onDisplayMode);
+
     return () => {
+      window.removeEventListener('resize', handleResize);
+      window.removeEventListener('orientationchange', handleResize);
       mq.removeEventListener?.('change', onDisplayMode);
     };
   }, []);
 
-  // Mobile-first high-resolution experience
-  const isMobileLayout = true;
+  const screenTier: ScreenTier = resolveScreenTier(viewportSize.width);
+  const isMobileLayout =
+    prefs.viewMode === 'mobile'
+      ? true
+      : prefs.viewMode === 'desktop'
+      ? false
+      : viewportSize.width < 1024;
 
   useEffect(() => {
     try {
@@ -119,39 +162,40 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     root.setAttribute('data-font-size', prefs.fontSize);
     root.setAttribute('data-high-contrast', String(prefs.highContrast));
     root.setAttribute('data-reduced-motion', String(prefs.reducedMotion));
-    root.setAttribute('data-view-mode', 'mobile');
-    root.setAttribute('data-layout-mode', 'mobile');
-    root.style.setProperty('--accent-primary', '#059669');
+    root.setAttribute('data-view-mode', prefs.viewMode);
+    root.setAttribute('data-layout-mode', isMobileLayout ? 'mobile' : 'desktop');
+    root.setAttribute('data-screen-tier', screenTier);
+    root.style.setProperty('--accent-primary', '#6366f1');
 
     if (prefs.theme === 'dark') {
       root.classList.add('dark');
     } else {
       root.classList.remove('dark');
     }
-  }, [prefs]);
+  }, [prefs, isMobileLayout, screenTier]);
 
   const isLight = prefs.theme === 'light';
 
   const cardClass = isLight
     ? 'bg-white border border-slate-200/90 text-slate-900 shadow-[0_1px_2px_rgba(15,23,42,0.04)]'
-    : 'bg-[#0e131b] border border-[#1f2937] text-white';
+    : 'bg-[#131726] border border-[#242B42] text-white';
 
   const insetClass = isLight
     ? 'bg-slate-50 border border-slate-200/80 text-slate-900'
-    : 'bg-[#090d14] border border-[#1c2432] text-white';
+    : 'bg-[#0D101B] border border-[#1E253B] text-white';
 
   const headerClass = isLight
     ? 'bg-white/95 backdrop-blur-md border-b border-slate-200/90 text-slate-900'
-    : 'bg-[#090c12]/95 backdrop-blur-md border-b border-[#1c2432] text-white';
+    : 'bg-[#0E1220]/95 backdrop-blur-md border-b border-[#1C2237] text-white';
 
   const sidebarClass = isLight
     ? 'bg-white border-r border-slate-200 text-slate-900'
-    : 'bg-[#090c12] border-r border-[#1c2432] text-white';
+    : 'bg-[#0E1220] border-r border-[#1C2237] text-white';
 
   const textPrimary = isLight ? 'text-slate-900' : 'text-white';
   const textSecondary = isLight ? 'text-slate-700' : 'text-slate-200';
-  const textMuted = isLight ? 'text-slate-500' : 'text-slate-400';
-  const borderClass = isLight ? 'border-slate-200' : 'border-[#1f2937]';
+  const textMuted = isLight ? 'text-slate-500' : 'text-[#8B93B2]';
+  const borderClass = isLight ? 'border-slate-200' : 'border-[#242B42]';
 
   return (
     <ThemeContext.Provider
@@ -162,9 +206,12 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setFontSize: fontSize => setPrefs(p => ({ ...p, fontSize })),
         setHighContrast: highContrast => setPrefs(p => ({ ...p, highContrast })),
         setReducedMotion: reducedMotion => setPrefs(p => ({ ...p, reducedMotion })),
-        setViewMode: () => setPrefs(p => ({ ...p, viewMode: 'mobile' })),
+        setViewMode: viewMode => setPrefs(p => ({ ...p, viewMode: normalizeViewMode(viewMode) })),
         resetPreferences: () => setPrefs(DEFAULT_PREFS),
         isLight,
+        viewportWidth: viewportSize.width,
+        viewportHeight: viewportSize.height,
+        screenTier,
         isMobileLayout,
         isStandalonePwa,
         cardClass,
@@ -175,7 +222,7 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         textSecondary,
         textMuted,
         borderClass,
-        accentHex: '#059669',
+        accentHex: '#6366f1',
       }}
     >
       {children}

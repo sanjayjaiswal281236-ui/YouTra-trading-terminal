@@ -357,6 +357,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
   onDeployPackage,
   onClosePosition,
   onRemoveInstrument,
+  embedded = false,
   onExecutionConfirmed,
   activeSymbol,
   priceFlashes,
@@ -3468,7 +3469,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
       {/* =====================================================================
           WORKSPACE HEADER + BROKER-ISOLATED INSTRUMENT SWITCHER
          ===================================================================== */}
-      {!chartFullscreen && (
+      {!chartFullscreen && !embedded && (
         <div className="shrink-0 space-y-2 pt-0.5">
           <div className="flex flex-wrap items-end justify-between gap-2">
             <div className="min-w-0">
@@ -3557,7 +3558,9 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
         className={`${
           chartFullscreen
             ? 'fixed inset-0 z-50 bg-white dark:bg-[#0D101B] chart-fullscreen-safe flex flex-col overflow-hidden'
-            : 'bg-white dark:bg-[#0D101B] border border-slate-200 dark:border-[#1D2336] rounded-2xl shadow-sm dark:shadow-2xl flex-1 min-h-0 flex flex-col overflow-hidden'
+            : embedded
+            ? 'bg-white dark:bg-[#131726] border border-slate-200/90 dark:border-[#242B42] rounded-2xl shadow-xs flex-1 min-h-[390px] sm:min-h-[430px] flex flex-col overflow-hidden'
+            : 'bg-white dark:bg-[#0D101B] border border-slate-200 dark:border-[#1D2336] rounded-2xl shadow-sm dark:shadow-2xl flex-1 min-h-[440px] sm:min-h-[500px] lg:min-h-[540px] flex flex-col overflow-hidden'
         } transition-all duration-150`}
       >
         {/* CARD TOP HEADER: INSTRUMENT DROPDOWN, UTILITY CONTROLS, RENKO PILL, INDICATORS, FULLSCREEN */}
@@ -4316,7 +4319,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
             )}
 
             {/* Middle Row: TradingView-Style Left Toolbar + Interactive Plot Canvas */}
-            <div className="flex-1 flex min-h-0 relative">
+            <div className="flex-1 flex min-h-[260px] sm:min-h-[320px] relative">
               <LeftChartToolbar
                 activeTool={activeTool}
                 onSelectTool={tool => {
@@ -6290,7 +6293,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
       </div>
 
       {/* BOTTOM 3-PART EXECUTION DOCK (Matches Reference: Sell market | Panel | Buy market) */}
-      {!chartFullscreen && (
+      {!chartFullscreen && !embedded && (
         <div className="shrink-0 flex items-stretch gap-2.5 pt-0.5">
           <button
             type="button"

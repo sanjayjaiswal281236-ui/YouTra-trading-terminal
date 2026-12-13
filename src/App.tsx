@@ -5,11 +5,7 @@
 
 import React, { useState, useEffect, useRef } from 'react';
 import { ThemeProvider, NavTabId } from './context/ThemeContext';
-import { YouTraProHeader } from './components/YouTraProHeader';
-import { YouTraBottomNav } from './components/YouTraBottomNav';
 import { OfflineIndicator } from './components/PWAInstallButton';
-import { TradeHub } from './components/TradeHub';
-import { WatchlistPage } from './components/WatchlistPage';
 import { RenkoMonitor } from './components/RenkoMonitor';
 import { PortfolioManager } from './components/PortfolioManager';
 import { UserProfilePage } from './components/UserProfilePage';
@@ -28,7 +24,7 @@ import {
 } from './types/trading';
 import { getSymbolBroker, resolvePortfolioBroker } from './utils/brokerScope';
 import { PublicAppUser, SubscriptionSettings } from './types/users';
-import { AlertOctagon, X } from 'lucide-react';
+import { AlertOctagon, ArrowLeft, X } from 'lucide-react';
 import { WorkspaceShell } from './components/layout/WorkspaceShell';
 import { TradingDashboardView } from './components/dashboard/TradingDashboardView';
 import { TradeOperationsView } from './components/trades/TradeOperationsView';
@@ -278,11 +274,6 @@ function TerminalWorkspace({
     }
   };
 
-  const handleSelectInstrumentForChart = (epic: SymbolEpic) => {
-    handleSelectEpic(epic);
-    setActiveTab('chart');
-  };
-
   const handleToggleGlobalPause = async (paused: boolean) => {
     try {
       const res = await apiFetch('/api/bot/global-pause', {
@@ -391,6 +382,19 @@ function TerminalWorkspace({
     } catch (err) {
       console.warn(err);
     }
+  };
+
+  const handleUpdateMaxMarginUsd = async (nextCapUsd: number) => {
+    const res = await apiFetch('/api/bot/sizing-settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ maxMarginAllocationUsd: nextCapUsd }),
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(data.error || 'Failed to save max margin cap.');
+    }
+    await fetchBotStatus();
   };
 
   const handleToggleUserTimer = async (enabled: boolean) => {
@@ -626,8 +630,6 @@ function TerminalWorkspace({
     }
   };
 
-  const isChartWorkspace = activeTab === 'chart';
-
   return (
     <div className="h-terminal-viewport flex flex-col overflow-hidden theme-canvas">
       <WorkspaceShell
@@ -648,6 +650,8 @@ function TerminalWorkspace({
             portfolios={portfolios}
             symbols={symbols}
             positions={positions}
+            closedTradesHistory={closedTradesHistory}
+            logs={logs}
             activeBroker={activeBroker}
             onChangeActiveBroker={handleChangeActiveBroker}
             selectedEpic={selectedEpic}
@@ -659,6 +663,7 @@ function TerminalWorkspace({
               await handleSwitchExecutionMode(epic, nextAuto, brokerScope);
             }}
             onUpdateSymbolConfig={handleUpdateSymbolConfig}
+            onSaveMaxMarginUsd={handleUpdateMaxMarginUsd}
             onDeployPackage={handleDeployPackage}
             onClosePosition={handleClosePosition}
             onRefresh={fetchBotStatus}
@@ -675,7 +680,7 @@ function TerminalWorkspace({
         )}
 
         {activeTab === 'chart' && (
-          <div className="max-w-6xl w-full mx-auto">
+          <div className="max-w-7xl w-full mx-auto flex-1 min-h-0 flex flex-col">
             <RenkoMonitor
               activeBroker={activeBroker}
               onChangeActiveBroker={handleChangeActiveBroker}
@@ -729,15 +734,26 @@ function TerminalWorkspace({
             activeSymbol={symbols[selectedEpic] || null}
             portfolios={portfolios}
             activeBroker={activeBroker}
+            isAdmin={isAdmin}
             onOpenBrokerAccounts={() => setActiveTab('broker')}
             onOpenUserProfile={() => setActiveTab('profile')}
+            onOpenAdminPanel={() => setActiveTab('admin')}
             onOpenSubscriptionModal={() => setShowSubscriptionModal(true)}
             onUpdateSymbolConfig={handleUpdateSymbolConfig}
+            onSaveMaxMarginUsd={handleUpdateMaxMarginUsd}
           />
         )}
 
         {activeTab === 'broker' && (
-          <div className="max-w-5xl w-full mx-auto">
+          <div className="max-w-5xl w-full mx-auto space-y-3 pb-8">
+            <button
+              type="button"
+              onClick={() => setActiveTab('settings')}
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-600 dark:text-[#818CF8] hover:underline cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>Back to Settings</span>
+            </button>
             <PortfolioManager
               portfolios={portfolios}
               symbols={Object.values(symbols)}
@@ -752,7 +768,15 @@ function TerminalWorkspace({
         )}
 
         {activeTab === 'profile' && (
-          <div className="max-w-4xl w-full mx-auto">
+          <div className="max-w-4xl w-full mx-auto space-y-3 pb-8">
+            <button
+              type="button"
+              onClick={() => setActiveTab('settings')}
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-600 dark:text-[#818CF8] hover:underline cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>Back to Settings</span>
+            </button>
             <UserProfilePage
               user={currentUser}
               settings={subscriptionSettings}
@@ -767,7 +791,15 @@ function TerminalWorkspace({
         )}
 
         {activeTab === 'admin' && isAdmin && (
-          <div className="max-w-5xl w-full mx-auto">
+          <div className="max-w-5xl w-full mx-auto space-y-3 pb-8">
+            <button
+              type="button"
+              onClick={() => setActiveTab('settings')}
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-600 dark:text-[#818CF8] hover:underline cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>Back to Settings</span>
+            </button>
             <AdminPanelPage portfolios={portfolios} onRefreshBot={fetchBotStatus} />
           </div>
         )}
