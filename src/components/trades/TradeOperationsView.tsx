@@ -23,6 +23,8 @@ import {
   resolvePortfolioBroker,
 } from '../../utils/brokerScope';
 import { formatDubaiDateTime, formatDubaiAuditDateTime } from '../../utils/dubaiTime';
+import { PublicAppUser } from '../../types/users';
+import { TimestampDiagnosticsView } from '../audit/TimestampDiagnosticsView';
 
 interface TradeOperationsViewProps {
   positions: Position[];
@@ -36,6 +38,7 @@ interface TradeOperationsViewProps {
   onClosePosition: (id: string, portfolioId?: string) => Promise<void>;
   onCloseAllPositions?: (brokerScope?: SupportedBrokerType) => Promise<void>;
   onRefresh: () => Promise<void>;
+  currentUser?: PublicAppUser | null;
 }
 
 type OperationTab = 'positions' | 'orders' | 'history' | 'audit';
@@ -46,11 +49,13 @@ export const TradeOperationsView: React.FC<TradeOperationsViewProps> = ({
   closedTradesHistory = [],
   logs = [],
   symbols,
+  portfolios,
   activeBroker,
   onChangeActiveBroker,
   onClosePosition,
   onCloseAllPositions,
   onRefresh,
+  currentUser,
 }) => {
   const [activeTab, setActiveTab] = useState<OperationTab>('positions');
   const [refreshing, setRefreshing] = useState<boolean>(false);
@@ -222,81 +227,85 @@ export const TradeOperationsView: React.FC<TradeOperationsViewProps> = ({
         </div>
 
         {/* Filter bar: Broker selector + Close all */}
-        <div className="flex flex-wrap items-center justify-between gap-2.5 pt-1 text-xs">
-          <div className="flex items-center gap-2">
-            <span className="text-slate-500 dark:text-[#8B93B2]">Broker:</span>
-            <div className="relative">
-              <button
-                type="button"
-                onClick={() => setBrokerMenuOpen(prev => !prev)}
-                className="h-7 px-2.5 rounded-lg bg-slate-100 dark:bg-[#1C2237] border border-slate-200 dark:border-[#2C3452] font-semibold text-slate-700 dark:text-slate-200 hover:text-slate-950 dark:hover:text-white flex items-center gap-1.5 cursor-pointer"
-              >
-                <span>{getBrokerDisplayLabel(activeBroker)}</span>
-                <ChevronDown className="w-3.5 h-3.5 opacity-70" />
-              </button>
-              {brokerMenuOpen && (
-                <>
-                  <div
-                    className="fixed inset-0 z-20"
-                    onClick={() => setBrokerMenuOpen(false)}
-                  />
-                  <div className="absolute left-0 top-8 z-30 w-36 rounded-xl bg-white dark:bg-[#181E32] border border-slate-200 dark:border-[#2C3452] shadow-xl py-1 text-xs">
-                    {ALL_BROKERS.map(b => (
-                      <button
-                        key={b}
-                        type="button"
-                        onClick={() => {
-                          onChangeActiveBroker(b);
-                          setBrokerMenuOpen(false);
-                        }}
-                        className={`w-full px-3 py-1.5 text-left font-semibold flex items-center justify-between hover:bg-indigo-50 dark:hover:bg-[#232946] cursor-pointer ${
-                          activeBroker === b
-                            ? 'text-indigo-600 dark:text-[#818CF8]'
-                            : 'text-slate-700 dark:text-slate-300'
-                        }`}
-                      >
-                        <span>{getBrokerShortLabel(b)}</span>
-                        {activeBroker === b && <Check className="w-3.5 h-3.5" />}
-                      </button>
-                    ))}
-                  </div>
-                </>
+        {activeTab !== 'audit' && (
+          <div className="flex flex-wrap items-center justify-between gap-2.5 pt-1 text-xs">
+            <div className="flex items-center gap-2">
+              <span className="text-slate-500 dark:text-[#8B93B2]">Broker:</span>
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setBrokerMenuOpen(prev => !prev)}
+                  className="h-7 px-2.5 rounded-lg bg-slate-100 dark:bg-[#1C2237] border border-slate-200 dark:border-[#2C3452] font-semibold text-slate-700 dark:text-slate-200 hover:text-slate-950 dark:hover:text-white flex items-center gap-1.5 cursor-pointer"
+                >
+                  <span>{getBrokerDisplayLabel(activeBroker)}</span>
+                  <ChevronDown className="w-3.5 h-3.5 opacity-70" />
+                </button>
+                {brokerMenuOpen && (
+                  <>
+                    <div
+                      className="fixed inset-0 z-20"
+                      onClick={() => setBrokerMenuOpen(false)}
+                    />
+                    <div className="absolute left-0 top-8 z-30 w-36 rounded-xl bg-white dark:bg-[#181E32] border border-slate-200 dark:border-[#2C3452] shadow-xl py-1 text-xs">
+                      {ALL_BROKERS.map(b => (
+                        <button
+                          key={b}
+                          type="button"
+                          onClick={() => {
+                            onChangeActiveBroker(b);
+                            setBrokerMenuOpen(false);
+                          }}
+                          className={`w-full px-3 py-1.5 text-left font-semibold flex items-center justify-between hover:bg-indigo-50 dark:hover:bg-[#232946] cursor-pointer ${
+                            activeBroker === b
+                              ? 'text-indigo-600 dark:text-[#818CF8]'
+                              : 'text-slate-700 dark:text-slate-300'
+                          }`}
+                        >
+                          <span>{getBrokerShortLabel(b)}</span>
+                          {activeBroker === b && <Check className="w-3.5 h-3.5" />}
+                        </button>
+                      ))}
+                    </div>
+                  </>
+                )}
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              {totalOpenCount > 0 && onCloseAllPositions && (
+                <button
+                  type="button"
+                  onClick={() => setShowCloseAllConfirm(true)}
+                  className="h-7 px-3 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-[#F43F5E] border border-rose-500/30 font-bold transition cursor-pointer"
+                >
+                  Close all ({totalOpenCount})
+                </button>
               )}
             </div>
           </div>
-
-          <div className="flex items-center gap-2">
-            {totalOpenCount > 0 && onCloseAllPositions && (
-              <button
-                type="button"
-                onClick={() => setShowCloseAllConfirm(true)}
-                className="h-7 px-3 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-[#F43F5E] border border-rose-500/30 font-bold transition cursor-pointer"
-              >
-                Close all ({totalOpenCount})
-              </button>
-            )}
-          </div>
-        </div>
+        )}
 
         {/* Summary Bar */}
-        <div className="flex items-center justify-between p-3 rounded-xl bg-slate-50 dark:bg-[#0D101B] border border-slate-200/80 dark:border-[#1E253B] text-xs">
-          <span className="text-slate-600 dark:text-[#8B93B2]">
-            Total size{' '}
-            <strong className="font-mono text-slate-900 dark:text-white">{totalLots.toFixed(2)} lots</strong>
-          </span>
-          <span className="text-slate-600 dark:text-[#8B93B2]">
-            Unrealized P&L{' '}
-            <strong
-              className={`font-mono ${
-                totalUnrealizedPnl >= 0 ? 'text-emerald-600 dark:text-[#34D399]' : 'text-rose-600 dark:text-[#F43F5E]'
-              }`}
-            >
-              {totalUnrealizedPnl >= 0 ? '+' : '-'}
-              {currencySym}
-              {Math.abs(totalUnrealizedPnl).toFixed(2)}
-            </strong>
-          </span>
-        </div>
+        {activeTab !== 'audit' && (
+          <div className="flex items-center justify-between p-3 rounded-xl bg-slate-50 dark:bg-[#0D101B] border border-slate-200/80 dark:border-[#1E253B] text-xs">
+            <span className="text-slate-600 dark:text-[#8B93B2]">
+              Total size{' '}
+              <strong className="font-mono text-slate-900 dark:text-white">{totalLots.toFixed(2)} lots</strong>
+            </span>
+            <span className="text-slate-600 dark:text-[#8B93B2]">
+              Unrealized P&L{' '}
+              <strong
+                className={`font-mono ${
+                  totalUnrealizedPnl >= 0 ? 'text-emerald-600 dark:text-[#34D399]' : 'text-rose-600 dark:text-[#F43F5E]'
+                }`}
+              >
+                {totalUnrealizedPnl >= 0 ? '+' : '-'}
+                {currencySym}
+                {Math.abs(totalUnrealizedPnl).toFixed(2)}
+              </strong>
+            </span>
+          </div>
+        )}
 
         {/* Tab 1: Positions List */}
         {activeTab === 'positions' && (
@@ -533,40 +542,18 @@ export const TradeOperationsView: React.FC<TradeOperationsViewProps> = ({
           </div>
         )}
 
-        {/* Tab 4: Audit */}
+        {/* Tab 4: Audit (Timestamp Diagnostics) */}
         {activeTab === 'audit' && (
-          <div className="space-y-1.5 max-h-[380px] overflow-y-auto">
-            {logs.length === 0 ? (
-              <div className="p-8 text-center text-xs text-slate-500 dark:text-[#6B7494] rounded-xl bg-slate-50 dark:bg-[#0D101B]">
-                No audit activity logs recorded yet.
-              </div>
-            ) : (
-              logs.slice(0, 50).map((l, i) => (
-                <div
-                  key={l.id || i}
-                  className="p-2 rounded-lg bg-slate-50 dark:bg-[#0D101B] text-[11px] font-mono flex items-start gap-2"
-                >
-                  <span className="text-slate-500 dark:text-[#6B7494] shrink-0">
-                    {l.timestamp ? formatDubaiAuditDateTime(l.timestamp) : ''}
-                  </span>
-                  <span
-                    className={`font-bold shrink-0 ${
-                      l.level === 'ERROR'
-                        ? 'text-rose-500'
-                        : l.level === 'WARN'
-                        ? 'text-amber-500 dark:text-amber-400'
-                        : l.level === 'SUCCESS'
-                        ? 'text-emerald-600 dark:text-emerald-400'
-                        : 'text-indigo-600 dark:text-indigo-400'
-                    }`}
-                  >
-                    [{l.level}]
-                  </span>
-                  <span className="text-slate-700 dark:text-slate-300 break-all">{l.message}</span>
-                </div>
-              ))
-            )}
-          </div>
+          <TimestampDiagnosticsView
+            symbols={symbols}
+            positions={positions}
+            portfolios={portfolios}
+            activeBroker={activeBroker}
+            onChangeActiveBroker={onChangeActiveBroker}
+            currentUser={currentUser}
+            logs={logs}
+            onRefresh={handleRefreshClick}
+          />
         )}
       </div>
 

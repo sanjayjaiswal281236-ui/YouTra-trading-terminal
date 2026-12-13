@@ -8034,7 +8034,7 @@ function updateDiagnosticsForSymbol(sym: any, autoOpenCount: any, autoWorkingCou
     diag.blockingCondition = hmGate.wma === null ? "Blocked [HILEGA_MILEGA_UNAVAILABLE]: Hilega-Milega enabled but insufficient bricks for calculation" : dir === "BUY" ? `Blocked [HILEGA_MILEGA_FILTER]: RSI(${hmGate.rsi}) & EMA(${hmGate.ema}) must both be above WMA(${hmGate.wma}) for BUY` : `Blocked [HILEGA_MILEGA_FILTER]: RSI(${hmGate.rsi}) & EMA(${hmGate.ema}) must both be below WMA(${hmGate.wma}) for SELL`;
   } else if (stGate.enabled && !stEntryPassed) {
     diag.blockingCondition = stGate.value === null ? "Blocked [SUPERTREND_UNAVAILABLE]: Supertrend enabled but insufficient bricks for calculation" : dir === "BUY" ? `Blocked [SUPERTREND_FILTER]: Brick close $${sym.lastClose} must be above Supertrend $${stGate.value}` : `Blocked [SUPERTREND_FILTER]: Brick close $${sym.lastClose} must be below Supertrend $${stGate.value}`;
-  } else if (currentSignalKey && isSameRunSignalKey(modeSwitchAnchorSignalKey[epic], currentSignalKey)) {
+  } else if (sym.config.entryMode !== "while_holds" && currentSignalKey && isSameRunSignalKey(modeSwitchAnchorSignalKey[epic], currentSignalKey)) {
     diag.blockingCondition = "Mode-switch anchor \u2014 waiting for next new signal";
   } else if (currentSignalKey && isSameRunSignalKey(firstCrossoverWaitSignalKey[epic], currentSignalKey)) {
     diag.blockingCondition = "entryMode=first_crossover \u2014 waiting for fresh crossover";
@@ -10054,7 +10054,9 @@ async function reconcileWaveStateAndEvaluateConfirmedBricks(sym: any, newConfirm
       firstCrossoverWaitSignalKey[epic] = currentSignalKey;
     }
   }
-  if (modeSwitchAnchorSignalKey[epic] && !isSameRunSignalKey(modeSwitchAnchorSignalKey[epic], currentSignalKey)) {
+  if (sym.config.entryMode === "while_holds") {
+    modeSwitchAnchorSignalKey[epic] = null;
+  } else if (modeSwitchAnchorSignalKey[epic] && !isSameRunSignalKey(modeSwitchAnchorSignalKey[epic], currentSignalKey)) {
     const anchorIsSell = modeSwitchAnchorSignalKey[epic].startsWith("SELL");
     const anchorIsBuy = modeSwitchAnchorSignalKey[epic].startsWith("BUY");
     const stillInAnchoredDirectionRun = anchorIsSell && (finalTrend === -1 && sym.redRun >= rSell || dualAlignedDirForEntry === -1) || anchorIsBuy && (finalTrend === 1 && sym.greenRun >= gBuy || dualAlignedDirForEntry === 1);
@@ -10096,10 +10098,12 @@ async function reconcileWaveStateAndEvaluateConfirmedBricks(sym: any, newConfirm
         coldBootAnchoredSourceByEpic[epic] = liveSource;
         const hasPreExistingQualifiedRun = dualAlignedDirForEntry !== null || finalTrend === 1 && sym.greenRun >= gBuy || finalTrend === -1 && sym.redRun >= rSell;
         if (hasPreExistingQualifiedRun && currentSignalKey && !isRunAlreadyConsumed(currentSignalKey) && !autoJustActivated) {
-          modeSwitchAnchorSignalKey[epic] = currentSignalKey;
-          addLog("INFO", "Cold-Boot-Anchor", epic, `[COLD_BOOT_ANCHOR] Anchored pre-existing run ${currentSignalKey} (${sym.greenRun}G/${sym.redRun}R, source=${liveSource}) on startup/reconnect; waiting for next fresh signal.`);
-          void persistSymbolConfigsDurably(epic, "COLD_BOOT_ANCHOR").catch(() => {
-          });
+          if (sym.config.entryMode !== "while_holds") {
+            modeSwitchAnchorSignalKey[epic] = currentSignalKey;
+            addLog("INFO", "Cold-Boot-Anchor", epic, `[COLD_BOOT_ANCHOR] Anchored pre-existing run ${currentSignalKey} (${sym.greenRun}G/${sym.redRun}R, source=${liveSource}) on startup/reconnect; waiting for next fresh signal.`);
+            void persistSymbolConfigsDurably(epic, "COLD_BOOT_ANCHOR").catch(() => {
+            });
+          }
         }
       }
     }
@@ -10112,7 +10116,7 @@ async function reconcileWaveStateAndEvaluateConfirmedBricks(sym: any, newConfirm
       if (isRunAlreadyConsumed(sigKey)) return false;
       if (getActiveStrategyTradesOnEpic().length > 0) return false;
       if (hasActiveManualWave() || hasAnyManualStrategyPosition()) return false;
-      if (modeSwitchAnchorSignalKey[epic] && isSameRunSignalKey(modeSwitchAnchorSignalKey[epic], sigKey)) {
+      if (sym.config.entryMode !== "while_holds" && modeSwitchAnchorSignalKey[epic] && isSameRunSignalKey(modeSwitchAnchorSignalKey[epic], sigKey)) {
         return false;
       }
       if (sym.config.entryMode === "first_crossover" && isSameRunSignalKey(firstCrossoverWaitSignalKey[epic], sigKey)) {
@@ -10257,7 +10261,7 @@ async function reconcileWaveStateAndEvaluateConfirmedBricks(sym: any, newConfirm
     } else if (hasActiveManualWave() || hasAnyManualStrategyPosition()) {
       decisionOutcome = "SKIPPED";
       decisionReason = "ACTIVE_MANUAL_STRATEGY_ON_SYMBOL";
-    } else if (currentSignalKey && isSameRunSignalKey(modeSwitchAnchorSignalKey[epic], currentSignalKey)) {
+    } else if (sym.config.entryMode !== "while_holds" && currentSignalKey && isSameRunSignalKey(modeSwitchAnchorSignalKey[epic], currentSignalKey)) {
       decisionOutcome = "SKIPPED";
       decisionReason = `MODE_SWITCH_ANCHOR_WAIT_NEXT_SIGNAL(${currentSignalKey})`;
     } else if (sym.config.entryMode === "first_crossover" && isSameRunSignalKey(firstCrossoverWaitSignalKey[epic], currentSignalKey)) {
@@ -13919,6 +13923,7 @@ async function applySymbolConfigUpdate(epic: any, config: any, modeChangedBy?: a
       lastRejectedSignalAttempt[epic] = null;
       modeSwitchAnchorSignalKey[epic] = null;
       firstCrossoverWaitSignalKey[epic] = null;
+      coldBootAnchoredSourceByEpic[epic] = String(candleCacheSource[epic] || sym.dataSource || getSymbolOwnerBroker(sym) || "EXNESS");
       if (waveStates[epic]?.state === "MANUAL_REVIEW_REQUIRED" && !hasActiveStrategyTradeOnEpic()) {
         resetWaveToIdleAfterRejection(epic, sym, "AUTO");
       }
@@ -13985,6 +13990,7 @@ async function applySymbolConfigUpdate(epic: any, config: any, modeChangedBy?: a
       }
     }
   } else if (switchedToWhileHolds) {
+    modeSwitchAnchorSignalKey[epic] = null;
     firstCrossoverWaitSignalKey[epic] = null;
     lastRejectedSignalAttempt[epic] = null;
   }

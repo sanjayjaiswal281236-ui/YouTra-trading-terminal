@@ -712,6 +712,7 @@ function TerminalWorkspace({
               await handleCloseAllPositions();
             }}
             onRefresh={fetchBotStatus}
+            currentUser={currentUser}
           />
         )}
 
