@@ -651,7 +651,6 @@ function TerminalWorkspace({
             symbols={symbols}
             positions={positions}
             closedTradesHistory={closedTradesHistory}
-            logs={logs}
             activeBroker={activeBroker}
             onChangeActiveBroker={handleChangeActiveBroker}
             selectedEpic={selectedEpic}
@@ -664,18 +663,6 @@ function TerminalWorkspace({
             }}
             onUpdateSymbolConfig={handleUpdateSymbolConfig}
             onSaveMaxMarginUsd={handleUpdateMaxMarginUsd}
-            onDeployPackage={handleDeployPackage}
-            onClosePosition={handleClosePosition}
-            onRefresh={fetchBotStatus}
-            globalPaused={globalPaused}
-            emergencyStop={emergencyStop}
-            workerEnabled={workerEnabled}
-            workerLeaseIsLeader={workerLeaseIsLeader}
-            workerLeaseDenialReason={workerLeaseDenialReason}
-            authStatus={authStatus}
-            onToggleGlobalPause={handleToggleGlobalPause}
-            onResumeEmergency={handleResumeEmergency}
-            onAuthorizeRevision={handleAuthorizeCurrentRevision}
           />
         )}
 

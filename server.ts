@@ -1421,7 +1421,7 @@ async function verifyExecutionLeaseAtBoundary(epic: any, operation?: any) : Prom
 }
 function rnd(val: any, tick: any) {
   if (tick <= 0) return val;
-  const decimals = tick < 0.01 ? 4 : tick < 0.1 ? 2 : 1;
+  const decimals = tick >= 1 ? 0 : tick < 0.01 ? 4 : tick < 0.1 ? 2 : 1;
   return Number((Math.round(val / tick) * tick).toFixed(decimals));
 }
 const AUTO_LEG1_TP_BRICKS = 3;
@@ -1761,7 +1761,7 @@ function normalizeYahoo15mCandles(timestamps: any, opens: any, highs: any, lows:
 }
 const customInstrumentsRegistry: Record<string, any> = {};
 const CUSTOM_EPIC_REGEX = /^[A-Z0-9._-]{2,32}$/;
-const CUSTOM_BROKER_EPIC_REGEX = /^[A-Z0-9._:/+#-]{2,48}$/;
+const CUSTOM_BROKER_EPIC_REGEX = /^[A-Za-z0-9._:/+#-]{2,48}$/;
 function isCoreEpic(epic: any) {
   return CORE_EPICS.includes(epic);
 }
@@ -1806,7 +1806,7 @@ function validateCustomInstrumentMetadata(entry: any) {
     return "custom instrument metadata must be an object";
   }
   const epic = typeof entry.epic === "string" ? entry.epic.trim().toUpperCase() : "";
-  const brokerEpic = typeof entry.brokerEpic === "string" ? entry.brokerEpic.trim().toUpperCase() : "";
+  const brokerEpic = typeof entry.brokerEpic === "string" ? entry.brokerEpic.trim() : "";
   if (!epic || !CUSTOM_EPIC_REGEX.test(epic) || epic.includes("..") || isCoreEpic(epic)) {
     return `invalid custom epic "${entry.epic}"`;
   }
@@ -1860,10 +1860,11 @@ function ensureInferredYahooTicker(sym: any) {
 }
 function registerCustomInstrumentInMemory(meta: any, initialConfig?: any, liveMarketDetail?: any) {
   const epic = meta.epic.trim().toUpperCase();
-  const brokerEpic = meta.brokerEpic.trim().toUpperCase();
+  const rawBrokerEpic = meta.brokerEpic.trim();
   const validCategories = ["Commodities", "Indices", "Crypto", "Forex", "Shares", "Other"];
   const category = validCategories.includes(meta.category) ? meta.category : "Other";
-  const inferredOwnerBroker = meta.ownerBroker === "CAPITAL_COM" || meta.ownerBroker === "EXNESS" || meta.ownerBroker === "DHAN" ? meta.ownerBroker : epic.startsWith("DHAN_") || meta.dhanSecurityId || String(brokerEpic).startsWith("DHAN:") ? "DHAN" : epic.startsWith("EXN_") || String(meta.name || "").includes("\xB7 Exness") || String(meta.unitDescription || "").startsWith("Exness ") ? "EXNESS" : "CAPITAL_COM";
+  const inferredOwnerBroker = meta.ownerBroker === "CAPITAL_COM" || meta.ownerBroker === "EXNESS" || meta.ownerBroker === "DHAN" ? meta.ownerBroker : epic.startsWith("DHAN_") || meta.dhanSecurityId || rawBrokerEpic.toUpperCase().startsWith("DHAN:") ? "DHAN" : epic.startsWith("EXN_") || String(meta.name || "").includes("\xB7 Exness") || String(meta.unitDescription || "").startsWith("Exness ") ? "EXNESS" : "CAPITAL_COM";
+  const brokerEpic = inferredOwnerBroker === "EXNESS" ? rawBrokerEpic : rawBrokerEpic.toUpperCase();
   const normalizedMeta = { epic, brokerEpic, ownerBroker: inferredOwnerBroker, yahooTicker: String(meta.yahooTicker || inferYahooTickerForSymbol(epic, brokerEpic)).trim(), name: meta.name.trim().slice(0, 80), shortTag: (meta.shortTag || epic.replace(/[^A-Z0-9]/g, "").slice(0, 4) || "MKT").toUpperCase().slice(0, 5), category, tick: meta.tick > 0 ? meta.tick : 0.01, minDealSize: meta.minDealSize > 0 ? meta.minDealSize : 0.01, dealSizeIncrement: meta.dealSizeIncrement > 0 ? meta.dealSizeIncrement : 0.01, maxDealSize: meta.maxDealSize > 0 ? meta.maxDealSize : 1e4, unitDescription: meta.unitDescription || `Capital.com ${brokerEpic} (Min ${meta.minDealSize})`, addedAt: meta.addedAt || (/* @__PURE__ */ new Date()).toISOString(), addedBy: meta.addedBy, ...meta.dhanSecurityId ? { dhanSecurityId: String(meta.dhanSecurityId).trim() } : {}, ...meta.dhanExchangeSegment ? { dhanExchangeSegment: String(meta.dhanExchangeSegment).trim().toUpperCase() } : {}, ...meta.dhanInstrumentType ? { dhanInstrumentType: String(meta.dhanInstrumentType).trim().toUpperCase() } : {} };
   customInstrumentsRegistry[epic] = normalizedMeta;
   BROKER_EPIC_MAP[epic] = brokerEpic;
@@ -11412,13 +11413,24 @@ const lastExnessAccountDetailsFetchTs = /* @__PURE__ */ new Map();
 const lastExnessSnapshotFetchTs = /* @__PURE__ */ new Map();
 const lastExnessAskFetchTs: Record<string, any> = {};
 async function resolveExnessInstrumentForOrder(creds: any, appEpic: any, brokerEpic?: any) : Promise<any> {
-  const candidates = Array.from(new Set([String(brokerEpic || "").trim(), String(appEpic || "").trim()].filter(Boolean)));
+  const cleanBroker = String(brokerEpic || "").trim();
+  const cleanApp = String(appEpic || "").trim();
+  const candidates = Array.from(new Set([cleanBroker, cleanApp].filter(Boolean)));
   const instRes = await getExnessAvailableInstruments(creds);
   if (instRes.ok && instRes.instruments.length > 0) {
     for (const c of candidates) {
       const exact = instRes.instruments.find((sym: any) => sym.toUpperCase() === c.toUpperCase());
       if (exact) return { supported: true, instrument: exact };
     }
+    for (const c of candidates) {
+      const cNorm = c.replace(/^EXN_/i, "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+      const normMatch = instRes.instruments.find((sym: any) => sym.toUpperCase().replace(/[^A-Z0-9]/g, "") === cNorm);
+      if (normMatch) return { supported: true, instrument: normMatch };
+    }
+  }
+  if (cleanBroker && cleanBroker.toUpperCase() !== cleanApp.toUpperCase()) {
+    const byBroker = await mapAppEpicToExnessInstrument(creds, cleanBroker);
+    if (byBroker.supported) return byBroker;
   }
   return mapAppEpicToExnessInstrument(creds, appEpic);
 }
@@ -11440,7 +11452,8 @@ function buildExnessBrokerSpecs(epic: any, exnessInstrument: any, cond: any, acc
   }
   const defaultContractSize = cleanUpper.includes("XAU") ? 100 : cleanUpper.includes("XAG") ? 5e3 : isCrypto ? 1 : cleanUpper.includes("OIL") ? 1e3 : 1e5;
   const lotSize = cond.contractSize > 0 ? cond.contractSize : defaultContractSize;
-  const point = Number((10 ** -(cond.pointDigits || 2)).toFixed(Math.min(8, cond.pointDigits || 2)));
+  const pointDigits = Number.isInteger(cond.pointDigits) && cond.pointDigits >= 0 ? cond.pointDigits : 2;
+  const point = Number((10 ** -pointDigits).toFixed(Math.min(8, pointDigits)));
   const stopsLevelPts = Number(raw.stops_level ?? raw.stop_level ?? 0);
   const minStopPts = Number.isFinite(stopsLevelPts) && stopsLevelPts > 0 ? Number((stopsLevelPts * point).toFixed(6)) : 0;
   const marketStatus = String(cond.tradeMode || "enabled").toLowerCase().includes("disabled") ? "CLOSED" : "TRADEABLE";
@@ -11535,15 +11548,26 @@ async function syncExnessCandlesAndQuoteForSymbol(creds: any, epic: any, exInstr
       const switchedFromOther = candleCacheSource[epic] !== "EXNESS";
       const existingLatestTs = !switchedFromOther && existingBars.length > 0 ? existingBars[existingBars.length - 1].timestamp : 0;
       const newLatestTs = parsedBars.length > 0 ? parsedBars[parsedBars.length - 1].timestamp : 0;
-      if (switchedFromOther || newLatestTs >= existingLatestTs - BAR_INTERVAL_SEC) {
+      if (switchedFromOther) {
         candleCache[epic] = parsedBars.slice(-2e3);
         candleCacheSource[epic] = "EXNESS";
-        if (switchedFromOther) {
-          if (!(waveStates[epic]?.waveId && waveStates[epic]?.frozenBrickSize > 0)) {
-            sym.brickSize = 0;
-          }
-          lastEvaluatedConfirmedBrickIdx[epic] = 0;
+        if (!(waveStates[epic]?.waveId && waveStates[epic]?.frozenBrickSize > 0)) {
+          sym.brickSize = 0;
         }
+        lastEvaluatedConfirmedBrickIdx[epic] = 0;
+      } else if (newLatestTs >= existingLatestTs - BAR_INTERVAL_SEC) {
+        const mergedByTs = new Map<number, any>();
+        for (const bar of existingBars) {
+          mergedByTs.set(bar.timestamp, bar);
+        }
+        for (const bar of parsedBars) {
+          const prev = mergedByTs.get(bar.timestamp);
+          if (!prev || !prev.confirmed || bar.timestamp >= newLatestTs - BAR_INTERVAL_SEC) {
+            mergedByTs.set(bar.timestamp, bar);
+          }
+        }
+        candleCache[epic] = Array.from(mergedByTs.values()).sort((a: any, b: any) => a.timestamp - b.timestamp).slice(-2e3);
+        candleCacheSource[epic] = "EXNESS";
       }
     } else {
       const existing = candleCache[epic];
@@ -11565,6 +11589,34 @@ async function syncExnessCandlesAndQuoteForSymbol(creds: any, epic: any, exInstr
       }
     }
     updateFetched15mBucketAfterSync(epic, nowMs);
+    if ((candleCache[epic]?.length || 0) < 40 && sym.yahooTicker && nowMs - (lastYahooCandleFetchTs[epic] || 0) >= 6e5) {
+      try {
+        lastYahooCandleFetchTs[epic] = nowMs;
+        const yUrl = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym.yahooTicker)}?interval=15m&range=60d`;
+        const yRes = await fetch(yUrl, { headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36" } });
+        if (yRes.ok) {
+          const yData = await yRes.json();
+          const yResult = yData?.chart?.result?.[0];
+          const yQuote = yResult?.indicators?.quote?.[0] || {};
+          const yBars = normalizeYahoo15mCandles(
+            yResult?.timestamp || [],
+            yQuote.open || [],
+            yQuote.high || [],
+            yQuote.low || [],
+            yQuote.close || [],
+            nowSec
+          );
+          if (yBars.length > 0) {
+            const earliestExTs = candleCache[epic]?.[0]?.timestamp || Number.MAX_SAFE_INTEGER;
+            const olderSeed = yBars.filter((b: any) => b.timestamp < earliestExTs && b.confirmed !== false);
+            if (olderSeed.length > 0) {
+              candleCache[epic] = [...olderSeed, ...(candleCache[epic] || [])].slice(-2e3);
+            }
+          }
+        }
+      } catch {
+      }
+    }
     const latestBidBar = bidRes.candles[bidRes.candles.length - 1];
     const latestAskPrice = askRes.ok && askRes.candles.length > 0 ? askRes.candles[askRes.candles.length - 1].close : 0;
     const tick = cond.pointDigits >= 0 ? Number((10 ** -cond.pointDigits).toFixed(Math.min(8, cond.pointDigits))) : sym.tick;
@@ -14036,8 +14088,9 @@ app.get("/api/markets/search", async (req: any, res: any) => {
 app.post("/api/instruments/add", async (req: any, res: any) => {
   const operatorId = req.authSession?.deviceId || "authenticated-operator";
   const sessionId = req.authSession?.sessionId || null;
-  const rawBrokerEpic = String(req.body?.brokerEpic ?? "").trim().toUpperCase();
-  if (!rawBrokerEpic || !CUSTOM_BROKER_EPIC_REGEX.test(rawBrokerEpic) || rawBrokerEpic.includes("..")) {
+  const rawBrokerEpicInput = String(req.body?.brokerEpic ?? "").trim();
+  const rawBrokerEpic = rawBrokerEpicInput.toUpperCase();
+  if (!rawBrokerEpicInput || !CUSTOM_BROKER_EPIC_REGEX.test(rawBrokerEpicInput) || rawBrokerEpicInput.includes("..")) {
     return res.status(400).json({ ok: false, error: "Invalid broker symbol code. Use 2\u201348 letters, numbers, dots, underscores, colons, slashes, or hyphens." });
   }
   if (getActiveEpics().length >= MAX_TOTAL_INSTRUMENTS) {
@@ -14140,7 +14193,8 @@ app.post("/api/instruments/add", async (req: any, res: any) => {
       }
       const condRes = await getExnessInstrumentCondition(exCreds, matchedInstrument);
       const cond = condRes.ok ? condRes.condition : { instrument: matchedInstrument, volumeMin: 0.01, volumeMax: 100, volumeStep: 0.01, pointDigits: 2, contractSize: baseExEpic.startsWith("XAU") ? 100 : baseExEpic.startsWith("BTC") || baseExEpic.startsWith("ETH") ? 1 : 1e5, tradeMode: "enabled", raw: {} };
-      const tick = Number((10 ** -(cond.pointDigits || 2)).toFixed(Math.min(8, cond.pointDigits || 2))) || 0.01;
+      const resolvedDigits = Number.isInteger(cond.pointDigits) && cond.pointDigits >= 0 ? cond.pointDigits : 2;
+      const tick = Number((10 ** -resolvedDigits).toFixed(Math.min(8, resolvedDigits))) || 0.01;
       const category = baseExEpic.startsWith("XAU") || baseExEpic.startsWith("XAG") || baseExEpic.includes("OIL") ? "Commodities" : baseExEpic.startsWith("BTC") || baseExEpic.startsWith("ETH") || baseExEpic.startsWith("SOL") ? "Crypto" : "Forex";
       const shortTag = baseExEpic.replace(/[^A-Z0-9]/g, "").slice(0, 4) || "MKT";
       const minVol = cond.volumeMin > 0 ? cond.volumeMin : 0.01;

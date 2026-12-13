@@ -4,13 +4,12 @@ import {
   TrendingDown,
   Search,
   ChevronDown,
-  ExternalLink,
   Shield,
-  Zap,
-  Briefcase,
-  ChevronRight,
+  SlidersHorizontal,
   Check,
   Maximize2,
+  AlertTriangle,
+  X,
 } from 'lucide-react';
 import {
   SymbolMarket,
@@ -19,7 +18,7 @@ import {
   SymbolEpic,
   SupportedBrokerType,
   ClosedTradeRecord,
-  LogEntry,
+  SymbolStrategyConfig,
 } from '../../types/trading';
 import {
   ALL_BROKERS,
@@ -30,15 +29,14 @@ import {
   getSymbolBroker,
   resolvePortfolioBroker,
 } from '../../utils/brokerScope';
-import { RenkoMonitor } from '../RenkoMonitor';
 import { RiskManagementModal } from '../settings/RiskManagementModal';
+import { StrategySettingsModal } from '../settings/StrategySettingsModal';
 
 interface TradingDashboardViewProps {
   portfolios: PortfolioAccount[];
   symbols: Record<string, SymbolMarket>;
   positions: Position[];
   closedTradesHistory?: ClosedTradeRecord[];
-  logs?: LogEntry[];
   activeBroker: SupportedBrokerType;
   onChangeActiveBroker: (b: SupportedBrokerType) => void;
   selectedEpic: SymbolEpic;
@@ -51,59 +49,50 @@ interface TradingDashboardViewProps {
     nextAuto: boolean,
     brokerScope?: SupportedBrokerType | 'ALL'
   ) => Promise<any>;
-  onUpdateSymbolConfig: (epic: SymbolEpic, cfg: any) => Promise<any>;
+  onUpdateSymbolConfig: (epic: SymbolEpic, cfg: Partial<SymbolStrategyConfig>) => Promise<any>;
   onSaveMaxMarginUsd?: (nextCapUsd: number) => Promise<void>;
-  onDeployPackage?: (
-    epic: SymbolEpic,
-    direction: 'BUY' | 'SELL',
-    lot1MarginPct?: number,
-    lot2MarginPct?: number,
-    initiationMode?: 'MANUAL' | 'CHART'
-  ) => Promise<any>;
-  onClosePosition: (id: string, portfolioId?: string) => Promise<void>;
-  onRefresh: () => Promise<void>;
-  globalPaused: boolean;
-  emergencyStop: boolean;
-  workerEnabled: boolean;
-  workerLeaseIsLeader: boolean;
-  workerLeaseDenialReason: string | null;
-  authStatus?: 'CONNECTED' | 'REFRESHING' | 'EXPIRED' | 'DISCONNECTED';
-  onToggleGlobalPause: (paused: boolean) => Promise<void>;
-  onResumeEmergency: () => Promise<void>;
-  onAuthorizeRevision: () => Promise<any>;
 }
 
 function getInstrumentMonogram(epic: string): { label: string; bg: string; text: string } {
   const clean = epic.toUpperCase().replace(/^(EXN|DHAN)[_-]?/, '');
   if (clean.startsWith('XAU') || clean === 'GOLD') {
-    return { label: 'Au', bg: 'bg-[#D97706]/20 border border-[#D97706]/40', text: 'text-[#F59E0B]' };
+    return { label: 'Au', bg: 'bg-amber-500/15 border border-amber-500/35', text: 'text-amber-600 dark:text-amber-400' };
   }
   if (clean.startsWith('XAG') || clean === 'SILVER') {
-    return { label: 'Ag', bg: 'bg-slate-500/20 border border-slate-400/40', text: 'text-slate-400 dark:text-slate-300' };
+    return { label: 'Ag', bg: 'bg-slate-500/15 border border-slate-400/35', text: 'text-slate-600 dark:text-slate-300' };
   }
   if (clean.startsWith('BTC')) {
-    return { label: '₿', bg: 'bg-[#F59E0B]/20 border border-[#F59E0B]/40', text: 'text-[#FBBF24]' };
+    return { label: '₿', bg: 'bg-amber-500/15 border border-amber-500/35', text: 'text-amber-600 dark:text-amber-400' };
   }
   if (clean.startsWith('ETH')) {
-    return { label: 'Ξ', bg: 'bg-[#818CF8]/20 border border-[#818CF8]/40', text: 'text-[#6366F1] dark:text-[#A5B4FC]' };
+    return { label: 'Ξ', bg: 'bg-indigo-500/15 border border-indigo-500/35', text: 'text-indigo-600 dark:text-indigo-300' };
   }
   if (clean.startsWith('SOL')) {
-    return { label: 'S', bg: 'bg-[#14F195]/20 border border-[#14F195]/40', text: 'text-[#10B981] dark:text-[#14F195]' };
+    return { label: 'S', bg: 'bg-emerald-500/15 border border-emerald-500/35', text: 'text-emerald-600 dark:text-emerald-400' };
   }
   if (clean.includes('OIL') || clean === 'WTI' || clean === 'BRENT') {
-    return { label: 'O', bg: 'bg-[#E11D48]/20 border border-[#E11D48]/40', text: 'text-[#FB7185]' };
+    return { label: 'O', bg: 'bg-rose-500/15 border border-rose-500/35', text: 'text-rose-600 dark:text-rose-400' };
   }
   if (clean.includes('US100') || clean.includes('NAS100') || clean.includes('USTEC')) {
-    return { label: 'N', bg: 'bg-[#4F46E5]/20 border border-[#4F46E5]/40', text: 'text-[#6366F1] dark:text-[#818CF8]' };
+    return { label: 'N', bg: 'bg-indigo-500/15 border border-indigo-500/35', text: 'text-indigo-600 dark:text-indigo-400' };
   }
   if (clean.includes('US30') || clean.includes('DJI')) {
-    return { label: 'D', bg: 'bg-[#0284C7]/20 border border-[#0284C7]/40', text: 'text-[#38BDF8]' };
+    return { label: 'D', bg: 'bg-sky-500/15 border border-sky-500/35', text: 'text-sky-600 dark:text-sky-400' };
   }
   return {
-    label: clean.slice(0, 2),
-    bg: 'bg-indigo-500/20 border border-indigo-500/40',
-    text: 'text-indigo-500 dark:text-indigo-300',
+    label: clean.slice(0, 2) || 'MK',
+    bg: 'bg-indigo-500/15 border border-indigo-500/35',
+    text: 'text-indigo-600 dark:text-indigo-300',
   };
+}
+
+function fmtSymPrice(val: number, tick: number): string {
+  if (!Number.isFinite(val) || val === 0) return '0.00';
+  const decimals = tick >= 1 ? 0 : tick < 0.01 ? 4 : tick < 0.1 ? 2 : 1;
+  return val.toLocaleString('en-US', {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+  });
 }
 
 export const TradingDashboardView: React.FC<TradingDashboardViewProps> = ({
@@ -111,7 +100,6 @@ export const TradingDashboardView: React.FC<TradingDashboardViewProps> = ({
   symbols,
   positions,
   closedTradesHistory = [],
-  logs = [],
   activeBroker,
   onChangeActiveBroker,
   selectedEpic,
@@ -122,24 +110,12 @@ export const TradingDashboardView: React.FC<TradingDashboardViewProps> = ({
   onSwitchExecutionMode,
   onUpdateSymbolConfig,
   onSaveMaxMarginUsd,
-  onDeployPackage,
-  onClosePosition,
-  onRefresh,
-  globalPaused,
-  emergencyStop,
-  workerEnabled,
-  workerLeaseIsLeader,
-  workerLeaseDenialReason,
-  authStatus,
-  onToggleGlobalPause,
-  onResumeEmergency,
-  onAuthorizeRevision,
 }) => {
-  const [showRiskModal, setShowRiskModal] = useState<boolean>(false);
   const [brokerMenuOpen, setBrokerMenuOpen] = useState<boolean>(false);
-  const [deployingSignal, setDeployingSignal] = useState<boolean>(false);
-  const [switchingMode, setSwitchingMode] = useState<boolean>(false);
-  const [execFeedback, setExecFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
+  const [riskModalEpic, setRiskModalEpic] = useState<SymbolEpic | null>(null);
+  const [strategyModalEpic, setStrategyModalEpic] = useState<SymbolEpic | null>(null);
+  const [autoConfirmEpic, setAutoConfirmEpic] = useState<SymbolEpic | null>(null);
+  const [switchingEpic, setSwitchingEpic] = useState<SymbolEpic | null>(null);
 
   const activePortfolios = useMemo(
     () => portfolios.filter(p => resolvePortfolioBroker(p.brokerType) === activeBroker),
@@ -147,7 +123,6 @@ export const TradingDashboardView: React.FC<TradingDashboardViewProps> = ({
   );
   const primaryPortfolio =
     activePortfolios.find(p => p.connected && !p.manuallyDisconnected) || activePortfolios[0];
-  const isBrokerLive = Boolean(primaryPortfolio?.connected && !primaryPortfolio?.manuallyDisconnected);
 
   const currencySym = getBrokerCurrencySymbol(activeBroker);
   const totalBalance = activePortfolios.reduce((acc, p) => acc + (p.balance || 0), 0);
@@ -161,11 +136,6 @@ export const TradingDashboardView: React.FC<TradingDashboardViewProps> = ({
     [symbols, activeBroker]
   );
 
-  const activeSymbol =
-    (symbols[selectedEpic] && getSymbolBroker(symbols[selectedEpic]) === activeBroker
-      ? symbols[selectedEpic]
-      : brokerSymbols[0]) || null;
-
   // Active open positions for this broker
   const brokerPositions = useMemo(
     () =>
@@ -176,6 +146,15 @@ export const TradingDashboardView: React.FC<TradingDashboardViewProps> = ({
       }),
     [positions, symbols, activeBroker]
   );
+
+  const positionsByEpic = useMemo(() => {
+    const map: Record<string, Position[]> = {};
+    for (const p of brokerPositions) {
+      if (!map[p.epic]) map[p.epic] = [];
+      map[p.epic].push(p);
+    }
+    return map;
+  }, [brokerPositions]);
 
   const totalLots = brokerPositions.reduce((acc, p) => acc + (p.size || 0), 0);
 
@@ -222,100 +201,66 @@ export const TradingDashboardView: React.FC<TradingDashboardViewProps> = ({
     return { linePath, areaPath, endPt };
   }, [closedTradesHistory, symbols, activeBroker, totalBalance, totalEquity]);
 
-  // Signal bias calculation
-  const signalBias = useMemo(() => {
-    if (!activeSymbol) {
-      return { label: 'Neutral', color: 'text-amber-500 dark:text-amber-400', bias: 'NEUTRAL' as const, qualified: false };
-    }
-    if (activeSymbol.trend === 1 && activeSymbol.greenRun >= (activeSymbol.config?.greenBuy || 2)) {
-      return { label: 'Bullish', color: 'text-emerald-600 dark:text-[#34D399]', bias: 'BUY' as const, qualified: true };
-    }
-    if (activeSymbol.trend === -1 && activeSymbol.redRun >= (activeSymbol.config?.redSell || 2)) {
-      return { label: 'Bearish', color: 'text-rose-600 dark:text-[#F43F5E]', bias: 'SELL' as const, qualified: true };
-    }
-    if (activeSymbol.trend === 1) {
-      return { label: 'Bullish Bias', color: 'text-emerald-600 dark:text-[#34D399]', bias: 'BUY' as const, qualified: false };
-    }
-    if (activeSymbol.trend === -1) {
-      return { label: 'Bearish Bias', color: 'text-rose-600 dark:text-[#F43F5E]', bias: 'SELL' as const, qualified: false };
-    }
-    return { label: 'Neutral', color: 'text-amber-500 dark:text-amber-400', bias: 'NEUTRAL' as const, qualified: false };
-  }, [activeSymbol]);
-
-  const isAutoMode = Boolean(activeSymbol?.config?.autoMode);
-
-  const handleToggleAutoMode = async (nextAuto: boolean) => {
-    if (!activeSymbol || switchingMode || nextAuto === isAutoMode) return;
-    setSwitchingMode(true);
-    try {
-      await onSwitchExecutionMode(activeSymbol.epic, nextAuto, activeBroker);
-    } finally {
-      setSwitchingMode(false);
-    }
-  };
-
-  const showToastFeedback = (ok: boolean, msg: string) => {
-    setExecFeedback({ ok, msg });
-    setTimeout(() => setExecFeedback(null), 4000);
-  };
-
-  const executeManualPackage = async (dir: 'BUY' | 'SELL') => {
-    if (!activeSymbol || !onDeployPackage || deployingSignal || emergencyStop) return;
-    setDeployingSignal(true);
-    try {
-      const receipt = await onDeployPackage(
-        activeSymbol.epic,
-        dir,
-        activeSymbol.config?.lot1MarginPct,
-        activeSymbol.config?.lot2MarginPct,
-        'CHART'
-      );
-      const first = Array.isArray(receipt) ? receipt[0] : null;
-      if (first?.lot1?.status === 'REJECTED') {
-        showToastFeedback(false, first.lot1.reason || 'Order rejected by broker/risk guard.');
-      } else {
-        showToastFeedback(true, `${dir} package submitted on ${getCleanTicker(activeSymbol)}.`);
-      }
-    } catch (err: any) {
-      showToastFeedback(false, err?.message || 'Failed to submit order.');
-    } finally {
-      setDeployingSignal(false);
-    }
-  };
-
   const maxCapUsd = primaryPortfolio?.maxMarginAllocationUsd ?? 10000;
-  const allocMode = activeSymbol?.config?.allocationMode === 'lot' ? 'lot' : 'margin';
-  const lot1MarginPct = activeSymbol?.config?.lot1MarginPct ?? 0.5;
-  const lot2MarginPct = activeSymbol?.config?.lot2MarginPct ?? 0.5;
-  const lot1Size = activeSymbol?.config?.lot1Size ?? activeSymbol?.minDealSize ?? 0.01;
-  const lot2Size = activeSymbol?.config?.lot2Size ?? activeSymbol?.minDealSize ?? 0.01;
-  const marginSlPct = activeSymbol?.config?.marginSlPct ?? 1;
-  const marginRewardPct = activeSymbol?.config?.marginRewardPct ?? 1;
+  const riskModalSymbol = riskModalEpic ? symbols[riskModalEpic] || null : null;
+  const strategyModalSymbol = strategyModalEpic ? symbols[strategyModalEpic] || null : null;
+  const autoConfirmSymbol = autoConfirmEpic ? symbols[autoConfirmEpic] || null : null;
+
+  const isSymbolAuto = (sym: SymbolMarket): boolean => {
+    const brokerScoped = sym.config?.brokerAutoMode?.[activeBroker];
+    return typeof brokerScoped === 'boolean' ? brokerScoped : Boolean(sym.config?.autoMode);
+  };
+
+  const handleToggleSymbolMode = async (sym: SymbolMarket, nextAuto: boolean) => {
+    const currentlyAuto = isSymbolAuto(sym);
+    if (switchingEpic || nextAuto === currentlyAuto) return;
+    if (nextAuto) {
+      setAutoConfirmEpic(sym.epic);
+      return;
+    }
+    setSwitchingEpic(sym.epic);
+    try {
+      await onSwitchExecutionMode(sym.epic, false, activeBroker);
+    } finally {
+      setSwitchingEpic(null);
+    }
+  };
+
+  const handleConfirmEnableAuto = async () => {
+    if (!autoConfirmSymbol || switchingEpic) return;
+    const targetEpic = autoConfirmSymbol.epic;
+    setSwitchingEpic(targetEpic);
+    try {
+      await onSwitchExecutionMode(targetEpic, true, activeBroker);
+      setAutoConfirmEpic(null);
+    } finally {
+      setSwitchingEpic(null);
+    }
+  };
 
   return (
-    <div className="flex-1 min-w-0 flex flex-col space-y-4 max-w-7xl w-full mx-auto pb-8">
-      {/* 1. Header Kicker & Title */}
+    <div className="flex-1 min-w-0 flex flex-col space-y-5 max-w-7xl w-full mx-auto pb-8">
+      {/* 1. Workspace Header */}
       <div className="shrink-0 pt-1">
-        <div className="text-[10.5px] font-bold tracking-[0.14em] uppercase text-indigo-600 dark:text-[#818CF8] flex items-center gap-1.5">
-          <span className="w-1.5 h-1.5 rounded-full bg-indigo-500 animate-pulse" />
+        <div className="text-[10.5px] font-bold tracking-[0.14em] uppercase text-indigo-600 dark:text-[#818CF8]">
           PORTFOLIO WORKSPACE
         </div>
-        <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <div className="flex flex-wrap items-baseline justify-between gap-2 mt-0.5">
           <div>
             <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900 dark:text-white">
               Trading dashboard
             </h1>
             <p className="text-xs text-slate-500 dark:text-[#8B93B2]">
-              Monitor your portfolio, market and execution in one place.
+              Portfolio equity and individual control panels for each active instrument.
             </p>
           </div>
         </div>
       </div>
 
-      {/* 2. Top Account Equity Card with Computed Wave Curve */}
-      <div className="rounded-2xl bg-white dark:bg-[#131726] border border-slate-200/90 dark:border-[#242B42] p-4 sm:p-5 shadow-xs relative overflow-hidden">
+      {/* 2. Account Equity Summary Card */}
+      <div className="rounded-2xl bg-white dark:bg-[#131726] border border-slate-200 dark:border-[#242B42] p-4 sm:p-5 relative overflow-hidden">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-center">
-          {/* Left Stats Section */}
+          {/* Left Stats */}
           <div className="lg:col-span-7 space-y-4">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-semibold text-slate-500 dark:text-[#8B93B2] uppercase tracking-wider">
@@ -325,7 +270,7 @@ export const TradingDashboardView: React.FC<TradingDashboardViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setBrokerMenuOpen(prev => !prev)}
-                  className="h-7 px-2.5 rounded-lg bg-slate-100 dark:bg-[#1C2237] border border-slate-200 dark:border-[#2C3452] text-xs font-bold text-slate-700 dark:text-slate-200 hover:text-slate-950 dark:hover:text-white flex items-center gap-1.5 cursor-pointer"
+                  className="h-7 px-2.5 rounded-lg bg-slate-100 dark:bg-[#1C2237] border border-slate-200 dark:border-[#2C3452] text-xs font-bold text-slate-700 dark:text-slate-200 hover:text-slate-950 dark:hover:text-white flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <span>{getBrokerDisplayLabel(activeBroker)}</span>
                   <ChevronDown className="w-3.5 h-3.5 opacity-70" />
@@ -336,7 +281,7 @@ export const TradingDashboardView: React.FC<TradingDashboardViewProps> = ({
                       className="fixed inset-0 z-20"
                       onClick={() => setBrokerMenuOpen(false)}
                     />
-                    <div className="absolute right-0 top-8 z-30 w-36 rounded-xl bg-white dark:bg-[#181E32] border border-slate-200 dark:border-[#2C3452] shadow-xl py-1 text-xs">
+                    <div className="absolute right-0 top-8 z-30 w-40 rounded-xl bg-white dark:bg-[#181E32] border border-slate-200 dark:border-[#2C3452] shadow-xl py-1 text-xs">
                       {ALL_BROKERS.map(b => (
                         <button
                           key={b}
@@ -361,25 +306,22 @@ export const TradingDashboardView: React.FC<TradingDashboardViewProps> = ({
               </div>
             </div>
 
-            <div>
-              <div className="text-3xl sm:text-4xl font-extrabold text-slate-900 dark:text-white tracking-tight flex items-baseline gap-2">
-                <span>
-                  {currencySym}
-                  {totalEquity.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                </span>
-                <span className="text-sm font-semibold text-slate-400 dark:text-[#6B7494]">
-                  {activeBroker === 'DHAN' ? 'INR' : 'USD'}
-                </span>
-              </div>
+            <div className="text-3xl sm:text-4xl font-extrabold text-slate-900 dark:text-white tracking-tight flex items-baseline gap-2 tabular-nums">
+              <span>
+                {currencySym}
+                {totalEquity.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              </span>
+              <span className="text-sm font-semibold text-slate-400 dark:text-[#6B7494]">
+                {activeBroker === 'DHAN' ? 'INR' : 'USD'}
+              </span>
             </div>
 
-            {/* Mini stat cards */}
             <div className="grid grid-cols-1 xs:grid-cols-3 sm:grid-cols-3 gap-2.5 pt-1">
               <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-[#0D101B] border border-slate-200/80 dark:border-[#1E253B] min-w-0">
                 <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-[#7A83A2] truncate">
                   Available balance
                 </div>
-                <div className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white font-mono mt-0.5 truncate">
+                <div className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white font-mono tabular-nums mt-0.5 truncate">
                   {currencySym}
                   {totalAvail.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                 </div>
@@ -387,10 +329,10 @@ export const TradingDashboardView: React.FC<TradingDashboardViewProps> = ({
 
               <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-[#0D101B] border border-slate-200/80 dark:border-[#1E253B] min-w-0">
                 <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-[#7A83A2] truncate">
-                  Unrealized P&L
+                  Unrealized P&amp;L
                 </div>
                 <div
-                  className={`text-xs sm:text-sm font-extrabold font-mono flex items-center gap-1 mt-0.5 truncate ${
+                  className={`text-xs sm:text-sm font-extrabold font-mono tabular-nums flex items-center gap-1 mt-0.5 truncate ${
                     totalUnrealizedPnl >= 0 ? 'text-emerald-600 dark:text-[#34D399]' : 'text-rose-600 dark:text-[#F43F5E]'
                   }`}
                 >
@@ -407,14 +349,19 @@ export const TradingDashboardView: React.FC<TradingDashboardViewProps> = ({
                 </div>
               </div>
 
-              <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-[#0D101B] border border-slate-200/80 dark:border-[#1E253B] min-w-0">
+              <button
+                type="button"
+                onClick={onOpenTradesTab}
+                title="View Open Positions & Trade Operations"
+                className="p-2.5 rounded-xl bg-slate-50 dark:bg-[#0D101B] border border-slate-200/80 dark:border-[#1E253B] hover:border-indigo-400/60 dark:hover:border-indigo-500/50 text-left min-w-0 transition cursor-pointer"
+              >
                 <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-[#7A83A2] truncate">
                   Open positions
                 </div>
-                <div className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white font-mono mt-0.5 truncate">
+                <div className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white font-mono tabular-nums mt-0.5 truncate">
                   {brokerPositions.length} · {totalLots.toFixed(2)} lots
                 </div>
-              </div>
+              </button>
             </div>
           </div>
 
@@ -449,410 +396,251 @@ export const TradingDashboardView: React.FC<TradingDashboardViewProps> = ({
                 r="3.5"
                 fill="#818CF8"
                 className="stroke-white dark:stroke-[#131726]"
-                strokeWidth="2"
+                strokeWidth="1.5"
               />
             </svg>
           </div>
         </div>
       </div>
 
-      {/* 3. Market Watch Horizontal Strip (All broker symbols accessible on any screen size) */}
-      <div className="space-y-2">
-        <div className="flex items-center justify-between px-0.5">
-          <span className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-[#8B93B2]">
-            Market watch ({brokerSymbols.length})
-          </span>
-          <button
-            type="button"
-            onClick={onOpenSearchModal}
-            className="text-xs font-semibold text-indigo-600 dark:text-[#818CF8] hover:underline flex items-center gap-1 cursor-pointer"
-          >
-            <Search className="w-3.5 h-3.5" />
-            <span>Search</span>
-          </button>
-        </div>
-
-        <div className="grid grid-flow-col auto-cols-[minmax(145px,1fr)] sm:auto-cols-[minmax(160px,1fr)] lg:auto-cols-[minmax(175px,1fr)] gap-2.5 overflow-x-auto no-scrollbar pb-0.5 snap-x">
-          {brokerSymbols.map(s => {
-            const monogram = getInstrumentMonogram(s.epic);
-            const isSelected = activeSymbol?.epic === s.epic;
-            const isPositive = (s.change24h || 0) >= 0;
-            return (
-              <button
-                key={s.epic}
-                type="button"
-                onClick={() => onSelectEpic(s.epic)}
-                className={`snap-start p-3 rounded-xl border transition text-left flex flex-col justify-between cursor-pointer ${
-                  isSelected
-                    ? 'bg-indigo-50/70 dark:bg-[#1E233B] border-indigo-500 dark:border-[#4F46E5] shadow-xs ring-1 ring-indigo-500/30'
-                    : 'bg-white dark:bg-[#131726] border-slate-200 dark:border-[#242B42] hover:border-indigo-400/50'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-1.5">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <div
-                      className={`w-5 h-5 rounded-md flex items-center justify-center text-[10px] font-bold shrink-0 ${monogram.bg} ${monogram.text}`}
-                    >
-                      {monogram.label}
-                    </div>
-                    <span className="text-xs font-bold text-slate-900 dark:text-white truncate">
-                      {getCleanTicker(s)}
-                    </span>
-                  </div>
-                  <span
-                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                      s.config?.autoMode ? 'bg-emerald-400' : 'bg-slate-400/50'
-                    }`}
-                    title={s.config?.autoMode ? 'AUTO' : 'MANUAL'}
-                  />
-                </div>
-                <div className="flex items-baseline justify-between mt-2 pt-1.5 border-t border-slate-100 dark:border-[#1E253B] gap-2">
-                  <span className="text-xs font-extrabold font-mono text-slate-900 dark:text-white truncate">
-                    {s.cmp > 0 ? s.cmp.toLocaleString(undefined, { minimumFractionDigits: 2 }) : 'Syncing'}
-                  </span>
-                  <span
-                    className={`text-[10.5px] font-bold font-mono shrink-0 ${
-                      isPositive ? 'text-emerald-600 dark:text-[#34D399]' : 'text-rose-600 dark:text-[#F43F5E]'
-                    }`}
-                  >
-                    {isPositive ? '+' : ''}
-                    {s.change24h != null ? s.change24h.toFixed(2) : '0.00'}%
-                  </span>
-                </div>
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* 4. Main 2-Column Responsive Execution & Chart Section */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-        {/* Left Column: Embedded Live Renko Chart (8 cols on desktop) */}
-        <div className="lg:col-span-8 flex flex-col min-w-0 space-y-2">
-          <div className="flex items-center justify-between px-0.5">
-            <span className="text-[11px] font-semibold text-slate-500 dark:text-[#8B93B2]">
-              Live Renko Chart · {activeSymbol ? getCleanTicker(activeSymbol) : '—'}
-            </span>
-            <button
-              type="button"
-              onClick={onOpenChartTab}
-              className="text-xs font-semibold text-indigo-600 dark:text-[#818CF8] hover:underline flex items-center gap-1 cursor-pointer"
-            >
-              <span>Open Full Chart</span>
-              <Maximize2 className="w-3 h-3" />
-            </button>
+      {/* 3. Per-Instrument Panels Section */}
+      <div className="space-y-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div>
+            <h2 className="text-sm font-bold text-slate-900 dark:text-white tracking-tight">
+              Instruments · {brokerSymbols.length}
+            </h2>
+            <p className="text-[11px] text-slate-500 dark:text-[#7E88A8]">
+              {getBrokerDisplayLabel(activeBroker)} · Toggle MANUAL / AUTO, adjust Risk or Strategy, or jump straight to Chart.
+            </p>
           </div>
-          <RenkoMonitor
-            symbols={symbols}
-            portfolios={portfolios}
-            positions={positions}
-            logs={logs}
-            selectedEpic={selectedEpic}
-            activeBroker={activeBroker}
-            onChangeActiveBroker={onChangeActiveBroker}
-            globalPaused={globalPaused}
-            emergencyStop={emergencyStop}
-            workerEnabled={workerEnabled}
-            workerLeaseIsLeader={workerLeaseIsLeader}
-            workerLeaseDenialReason={workerLeaseDenialReason}
-            authStatus={authStatus || 'CONNECTED'}
-            onToggleGlobalPause={onToggleGlobalPause}
-            onResumeEmergency={onResumeEmergency}
-            onSwitchExecutionMode={onSwitchExecutionMode as any}
-            onAuthorizeRevision={onAuthorizeRevision}
-            onSelectEpic={onSelectEpic}
-            onRefresh={onRefresh}
-            onUpdateSymbolConfig={onUpdateSymbolConfig}
-            onDeployPackage={onDeployPackage || (async () => {})}
-            onClosePosition={onClosePosition}
-            embedded={true}
-          />
-        </div>
-
-        {/* Right Column: Execution Card & Risk Management (4 cols on desktop) */}
-        <div className="lg:col-span-4 space-y-4">
-          {/* Execution Card */}
-          <div className="rounded-2xl bg-white dark:bg-[#131726] border border-slate-200/90 dark:border-[#242B42] p-4 shadow-xs space-y-3.5">
-            <div className="flex items-center justify-between pb-2 border-b border-slate-100 dark:border-[#20273F]">
-              <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900 dark:text-white">
-                <Zap className="w-3.5 h-3.5 text-indigo-600 dark:text-[#818CF8]" />
-                <span>Execution</span>
-              </div>
-              <span
-                className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
-                  isBrokerLive
-                    ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 border-emerald-200 dark:border-emerald-500/30'
-                    : 'bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-500/30'
-                }`}
-              >
-                {isBrokerLive ? 'Live connected' : 'Broker offline'}
-              </span>
-            </div>
-
-            {/* Mode Switcher */}
-            <div className="grid grid-cols-2 p-1 rounded-xl bg-slate-100 dark:bg-[#0D101B] border border-slate-200 dark:border-[#242B42]">
-              <button
-                type="button"
-                disabled={switchingMode}
-                onClick={() => handleToggleAutoMode(false)}
-                className={`h-9 rounded-lg text-xs font-bold transition cursor-pointer disabled:opacity-60 ${
-                  !isAutoMode
-                    ? 'bg-white dark:bg-[#232946] text-slate-950 dark:text-white shadow-xs'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white'
-                }`}
-              >
-                MANUAL
-              </button>
-              <button
-                type="button"
-                disabled={switchingMode}
-                onClick={() => handleToggleAutoMode(true)}
-                className={`h-9 rounded-lg text-xs font-bold transition cursor-pointer disabled:opacity-60 ${
-                  isAutoMode
-                    ? 'bg-indigo-600 text-white shadow-xs'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white'
-                }`}
-              >
-                AUTO
-              </button>
-            </div>
-
-            {/* Position Sizing and Signal Bias */}
-            <div className="space-y-2 text-xs">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-slate-500 dark:text-[#8B93B2]">Position sizing</span>
-                <button
-                  type="button"
-                  onClick={() => setShowRiskModal(true)}
-                  className="font-semibold text-slate-800 dark:text-slate-200 hover:text-indigo-600 dark:hover:text-[#818CF8] cursor-pointer flex items-center gap-1"
-                >
-                  <span>
-                    {allocMode === 'lot'
-                      ? `Lots (${lot1Size} + ${lot2Size})`
-                      : `Margin (${lot1MarginPct}% + ${lot2MarginPct}%)`}
-                  </span>
-                </button>
-              </div>
-
-              <div className="flex items-center justify-between pt-0.5">
-                <span className="text-slate-500 dark:text-[#8B93B2]">Signal bias</span>
-                <span className={`font-bold ${signalBias.color}`}>{signalBias.label}</span>
-              </div>
-
-              <div className="text-[11px] text-slate-500 dark:text-[#6B7494]">
-                {signalBias.qualified
-                  ? `${signalBias.bias} qualified · ${activeSymbol?.greenRun || activeSymbol?.redRun || 0} confirmed bricks`
-                  : `Awaiting ${activeSymbol?.config?.greenBuy || 2} confirmed trend bricks`}
-              </div>
-            </div>
-
-            {execFeedback && (
-              <div
-                className={`px-3 py-2 rounded-xl text-[11px] font-semibold border ${
-                  execFeedback.ok
-                    ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-600 dark:text-emerald-300'
-                    : 'bg-rose-500/10 border-rose-500/30 text-rose-600 dark:text-rose-300'
-                }`}
-              >
-                {execFeedback.msg}
-              </div>
-            )}
-
-            {/* Buy / Sell Quick Execution Buttons */}
-            {activeSymbol && (
-              <div className="grid grid-cols-2 gap-2 pt-0.5">
-                <button
-                  type="button"
-                  disabled={deployingSignal || emergencyStop}
-                  onClick={() => void executeManualPackage('SELL')}
-                  className="min-h-[44px] rounded-xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-rose-600 dark:text-[#F43F5E] p-1.5 flex flex-col items-center justify-center cursor-pointer transition disabled:opacity-50"
-                >
-                  <span className="text-[11px] font-bold">Sell market</span>
-                  <span className="text-xs font-extrabold font-mono">
-                    {currencySym}
-                    {activeSymbol.bid > 0 ? activeSymbol.bid.toFixed(2) : activeSymbol.cmp.toFixed(2)}
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  disabled={deployingSignal || emergencyStop}
-                  onClick={() => void executeManualPackage('BUY')}
-                  className="min-h-[44px] rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/30 text-emerald-600 dark:text-[#34D399] p-1.5 flex flex-col items-center justify-center cursor-pointer transition disabled:opacity-50"
-                >
-                  <span className="text-[11px] font-bold">Buy market</span>
-                  <span className="text-xs font-extrabold font-mono">
-                    {currencySym}
-                    {activeSymbol.ask > 0 ? activeSymbol.ask.toFixed(2) : activeSymbol.cmp.toFixed(2)}
-                  </span>
-                </button>
-              </div>
-            )}
-
-            {/* Deploy Qualified Signal Button */}
-            <button
-              type="button"
-              disabled={deployingSignal || emergencyStop || signalBias.bias === 'NEUTRAL'}
-              onClick={() => {
-                if (signalBias.bias === 'BUY' || signalBias.bias === 'SELL') {
-                  void executeManualPackage(signalBias.bias);
-                }
-              }}
-              className="w-full h-10 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition shadow-xs cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
-            >
-              <Zap className="w-3.5 h-3.5" />
-              <span>
-                {deployingSignal
-                  ? 'Deploying...'
-                  : signalBias.bias === 'NEUTRAL'
-                  ? 'No qualified signal yet'
-                  : `Deploy ${signalBias.bias} package`}
-              </span>
-            </button>
-          </div>
-
-          {/* Risk Management Card */}
-          <div className="rounded-2xl bg-white dark:bg-[#131726] border border-slate-200/90 dark:border-[#242B42] p-4 shadow-xs space-y-3">
-            <div className="flex items-center justify-between pb-2 border-b border-slate-100 dark:border-[#20273F]">
-              <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900 dark:text-white">
-                <Shield className="w-3.5 h-3.5 text-indigo-600 dark:text-[#818CF8]" />
-                <span>Risk management</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowRiskModal(true)}
-                className="text-xs font-semibold text-indigo-600 dark:text-[#818CF8] hover:underline flex items-center gap-0.5 cursor-pointer"
-              >
-                <span>Edit</span>
-                <ExternalLink className="w-3 h-3" />
-              </button>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2.5">
-              <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#0D101B] border border-slate-200/80 dark:border-[#1E253B]">
-                <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-[#7A83A2]">
-                  {allocMode === 'lot' ? 'Leg 1 / Leg 2' : 'Margin 1 / 2'}
-                </div>
-                <div className="text-sm font-extrabold text-slate-900 dark:text-white font-mono mt-0.5">
-                  {allocMode === 'lot'
-                    ? `${lot1Size} / ${lot2Size}`
-                    : `${lot1MarginPct}% / ${lot2MarginPct}%`}
-                </div>
-              </div>
-
-              <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#0D101B] border border-slate-200/80 dark:border-[#1E253B]">
-                <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-[#7A83A2]">
-                  SL / Reward
-                </div>
-                <div className="text-sm font-extrabold text-slate-900 dark:text-white font-mono mt-0.5">
-                  {marginSlPct}% / {marginRewardPct}%
-                </div>
-              </div>
-            </div>
-
-            <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-[#0D101B] border border-slate-200/80 dark:border-[#1E253B] flex items-center justify-between text-xs">
-              <span className="text-slate-500 dark:text-[#7A83A2] font-semibold">Max margin cap</span>
-              <span className="font-mono font-bold text-slate-900 dark:text-white">
-                ${maxCapUsd.toLocaleString()} USD
-              </span>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* 5. Bottom Open Positions Card */}
-      <div className="rounded-2xl bg-white dark:bg-[#131726] border border-slate-200/90 dark:border-[#242B42] p-4 shadow-xs space-y-3">
-        <div className="flex items-center justify-between pb-2 border-b border-slate-100 dark:border-[#20273F]">
           <div className="flex items-center gap-2">
-            <Briefcase className="w-4 h-4 text-indigo-600 dark:text-[#818CF8]" />
-            <span className="text-xs font-bold uppercase tracking-wider text-slate-900 dark:text-white">
-              Open positions ({brokerPositions.length})
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={onOpenTradesTab}
-            className="text-xs font-semibold text-indigo-600 dark:text-[#818CF8] hover:underline flex items-center gap-0.5 cursor-pointer"
-          >
-            <span>Manage</span>
-            <ChevronRight className="w-3.5 h-3.5" />
-          </button>
-        </div>
-
-        <div className="flex items-center justify-between text-xs text-slate-500 dark:text-[#8B93B2] px-1">
-          <span>
-            Total size:{' '}
-            <strong className="font-mono text-slate-800 dark:text-slate-200">
-              {totalLots.toFixed(2)} lots
-            </strong>
-          </span>
-          <span>
-            Unrealized P&L:{' '}
-            <strong
-              className={`font-mono ${
-                totalUnrealizedPnl >= 0 ? 'text-emerald-600 dark:text-[#34D399]' : 'text-rose-600 dark:text-[#F43F5E]'
-              }`}
+            <button
+              type="button"
+              onClick={onOpenSearchModal}
+              className="h-8 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer"
             >
-              {totalUnrealizedPnl >= 0 ? '+' : '-'}
-              {currencySym}
-              {Math.abs(totalUnrealizedPnl).toFixed(2)}
-            </strong>
-          </span>
+              <Search className="w-3.5 h-3.5" />
+              <span>Add Instrument</span>
+            </button>
+          </div>
         </div>
 
-        {brokerPositions.length === 0 ? (
-          <div className="p-6 text-center text-xs text-slate-500 dark:text-[#6B7494] rounded-xl bg-slate-50 dark:bg-[#0D101B]">
-            No open positions on {getBrokerDisplayLabel(activeBroker)}. New trades initiated via AUTO or MANUAL will appear here.
+        {brokerSymbols.length === 0 ? (
+          <div className="rounded-2xl bg-white dark:bg-[#131726] border border-slate-200 dark:border-[#242B42] p-8 text-center">
+            <div className="text-sm font-bold text-slate-800 dark:text-slate-200">
+              No instruments added for {getBrokerDisplayLabel(activeBroker)}
+            </div>
+            <p className="text-xs text-slate-500 dark:text-[#7E88A8] mt-1">
+              Search and add a symbol to start live quote tracking, Renko detection, and automated or manual trading.
+            </p>
+            <button
+              type="button"
+              onClick={onOpenSearchModal}
+              className="mt-4 h-9 px-4 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Search className="w-3.5 h-3.5" />
+              <span>Search &amp; Add Instrument</span>
+            </button>
           </div>
         ) : (
-          <div className="space-y-2">
-            {brokerPositions.map(pos => {
-              const isProfit = (pos.unrealizedPnl || 0) >= 0;
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+            {brokerSymbols.map(sym => {
+              const mono = getInstrumentMonogram(sym.epic);
+              const ticker = getCleanTicker(sym);
+              const pricePrefix = getSymbolBroker(sym) === 'DHAN' ? '₹' : '$';
+              const isSelected = sym.epic === selectedEpic;
+              const isAuto = isSymbolAuto(sym);
+              const isSwitchingThis = switchingEpic === sym.epic;
+              const symPos = positionsByEpic[sym.epic] || [];
+              const allocMode = sym.config?.allocationMode === 'lot' ? 'lot' : 'margin';
+              const isPositive = (sym.change24h || 0) >= 0;
+
+              const trendLabel =
+                sym.bricksHistory.length === 0
+                  ? 'Syncing bricks'
+                  : sym.trend === 1
+                  ? `Bullish · ${sym.greenRun}G`
+                  : `Bearish · ${sym.redRun}R`;
+
+              const filters = [
+                sym.config?.useSupertrend ? 'ST' : null,
+                sym.config?.useHilegaMilega ? 'HM' : null,
+                sym.activeSide ? `${sym.activeSide} Active` : null,
+              ]
+                .filter(Boolean)
+                .join(' · ');
+
               return (
                 <div
-                  key={pos.id}
-                  className="p-3 rounded-xl bg-slate-50 dark:bg-[#0D101B] border border-slate-200/80 dark:border-[#1E253B] flex flex-wrap items-center justify-between gap-3 text-xs"
+                  key={sym.epic}
+                  className={`rounded-2xl bg-white dark:bg-[#131726] border p-4 flex flex-col justify-between gap-3.5 transition-colors ${
+                    isSelected
+                      ? 'border-indigo-500/70 dark:border-[#6366F1]/70'
+                      : 'border-slate-200 dark:border-[#242B42] hover:border-slate-300 dark:hover:border-[#343F61]'
+                  }`}
                 >
-                  <div className="flex items-center gap-2">
-                    <span className="font-extrabold text-slate-900 dark:text-white font-mono">
-                      {pos.epic}
-                    </span>
-                    <span
-                      className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
-                        pos.direction === 'BUY'
-                          ? 'bg-emerald-500/20 text-emerald-600 dark:text-[#34D399]'
-                          : 'bg-rose-500/20 text-rose-600 dark:text-[#F43F5E]'
-                      }`}
-                    >
-                      {pos.direction}
-                    </span>
-                    <span className="font-mono text-slate-500 dark:text-[#8B93B2]">
-                      {pos.size} lots
-                    </span>
-                  </div>
-
-                  <div className="flex items-center gap-3 sm:gap-4 ml-auto">
-                    <div className="text-right">
-                      <div className="text-[11px] text-slate-500 dark:text-[#7A83A2]">
-                        Entry {pos.entryPrice} · Current {pos.currentPrice}
-                      </div>
+                  {/* Panel Header: Identity + MANUAL / AUTO Toggle */}
+                  <div className="flex items-start justify-between gap-2.5">
+                    <div className="flex items-center gap-2.5 min-w-0">
                       <div
-                        className={`font-mono font-extrabold ${
-                          isProfit ? 'text-emerald-600 dark:text-[#34D399]' : 'text-rose-600 dark:text-[#F43F5E]'
+                        className={`w-9 h-9 rounded-full flex items-center justify-center text-xs font-extrabold shrink-0 ${mono.bg} ${mono.text}`}
+                      >
+                        {mono.label}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="text-sm font-extrabold text-slate-900 dark:text-white truncate">
+                            {ticker}
+                          </span>
+                          {symPos.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={onOpenTradesTab}
+                              className="text-[11px] font-bold text-indigo-600 dark:text-[#818CF8] hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+                            >
+                              · {symPos.length} open
+                            </button>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-[#7E88A8] truncate">
+                          {sym.name}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="inline-flex rounded-lg bg-slate-100 dark:bg-[#0D101B] p-0.5 border border-slate-200 dark:border-[#242B42] shrink-0">
+                      <button
+                        type="button"
+                        disabled={isSwitchingThis}
+                        onClick={() => handleToggleSymbolMode(sym, false)}
+                        className={`px-2 py-1 rounded-md text-[10.5px] font-bold whitespace-nowrap transition cursor-pointer ${
+                          !isAuto
+                            ? 'bg-white dark:bg-[#1E253B] text-slate-900 dark:text-white shadow-2xs'
+                            : 'text-slate-500 dark:text-[#7E88A8] hover:text-slate-800 dark:hover:text-slate-200'
                         }`}
                       >
-                        {isProfit ? '+' : '-'}
-                        {currencySym}
-                        {pos.unrealizedPnl != null ? Math.abs(pos.unrealizedPnl).toFixed(2) : '0.00'}
+                        MANUAL
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isSwitchingThis}
+                        onClick={() => handleToggleSymbolMode(sym, true)}
+                        className={`px-2 py-1 rounded-md text-[10.5px] font-bold whitespace-nowrap transition cursor-pointer ${
+                          isAuto
+                            ? 'bg-emerald-600 text-white'
+                            : 'text-slate-500 dark:text-[#7E88A8] hover:text-slate-800 dark:hover:text-slate-200'
+                        }`}
+                      >
+                        AUTO
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Live Price & Renko State */}
+                  <div className="flex items-baseline justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-xl font-extrabold font-mono tabular-nums text-slate-900 dark:text-white truncate">
+                        {sym.cmp > 0 ? `${pricePrefix}${fmtSymPrice(sym.cmp, sym.tick)}` : '—'}
                       </div>
+                      <div className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-[#7E88A8] truncate mt-0.5">
+                        {sym.bid > 0 && sym.ask > 0
+                          ? `Bid ${fmtSymPrice(sym.bid, sym.tick)} · Ask ${fmtSymPrice(sym.ask, sym.tick)}`
+                          : sym.dataSourceLabel || 'Waiting for broker feed'}
+                      </div>
+                    </div>
+
+                    <div className="text-right shrink-0">
+                      <div
+                        className={`text-xs font-bold tabular-nums ${
+                          isPositive ? 'text-emerald-600 dark:text-[#34D399]' : 'text-rose-600 dark:text-[#F43F5E]'
+                        }`}
+                      >
+                        {isPositive ? '+' : ''}
+                        {(sym.change24h || 0).toFixed(2)}%
+                      </div>
+                      <div
+                        className={`text-[11px] font-semibold mt-0.5 whitespace-nowrap ${
+                          sym.bricksHistory.length === 0
+                            ? 'text-slate-500 dark:text-[#7E88A8]'
+                            : sym.trend === 1
+                            ? 'text-emerald-600 dark:text-[#34D399]'
+                            : 'text-rose-600 dark:text-[#F43F5E]'
+                        }`}
+                      >
+                        {trendLabel}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Hairline Strategy & Sizing Summary */}
+                  <div className="border-t border-b border-slate-100 dark:border-[#1E253B] py-2.5 space-y-1.5 text-[11px]">
+                    <div className="grid grid-cols-2 gap-x-3 gap-y-1">
+                      <div className="flex items-center justify-between gap-1.5 min-w-0">
+                        <span className="text-slate-500 dark:text-[#7E88A8] shrink-0">Brick</span>
+                        <span className="font-mono tabular-nums font-bold text-slate-800 dark:text-slate-200 truncate">
+                          {sym.brickSize > 0 ? `${pricePrefix}${fmtSymPrice(sym.brickSize, sym.tick)}` : '—'}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-1.5 min-w-0">
+                        <span className="text-slate-500 dark:text-[#7E88A8] shrink-0">ATR (23h)</span>
+                        <span className="font-mono tabular-nums font-bold text-slate-800 dark:text-slate-200 truncate">
+                          {sym.atr23h > 0 ? `${pricePrefix}${fmtSymPrice(sym.atr23h, sym.tick)}` : '—'}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-1.5 min-w-0">
+                        <span className="text-slate-500 dark:text-[#7E88A8] shrink-0">Sizing</span>
+                        <span className="font-mono tabular-nums font-bold text-slate-800 dark:text-slate-200 truncate">
+                          {allocMode === 'lot'
+                            ? `${sym.config?.lot1Size ?? sym.minDealSize}+${sym.config?.lot2Size ?? sym.minDealSize}L`
+                            : `${sym.config?.lot1MarginPct ?? 0.5}%+${sym.config?.lot2MarginPct ?? 0.5}%`}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-1.5 min-w-0">
+                        <span className="text-slate-500 dark:text-[#7E88A8] shrink-0">SL / TP</span>
+                        <span className="font-mono tabular-nums font-bold text-slate-800 dark:text-slate-200 truncate">
+                          {sym.config?.marginSlPct ?? 1}% / {sym.config?.marginRewardPct ?? 1}%
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="text-[10.5px] text-slate-500 dark:text-[#7E88A8] truncate">
+                      ATR({sym.config?.atrLen ?? 5})/{sym.config?.atrDiv ?? 5} · {sym.config?.greenBuy ?? 2}G/{sym.config?.redSell ?? 2}R
+                      {filters ? ` · ${filters}` : ''}
+                    </div>
+                  </div>
+
+                  {/* Single-Line Panel Actions */}
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setRiskModalEpic(sym.epic)}
+                        className="h-8 px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-[#1C2237] dark:hover:bg-[#242C46] border border-slate-200 dark:border-[#2C3452] text-[11px] font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        <Shield className="w-3.5 h-3.5 text-indigo-500 dark:text-[#818CF8]" />
+                        <span>Risk</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setStrategyModalEpic(sym.epic)}
+                        className="h-8 px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-[#1C2237] dark:hover:bg-[#242C46] border border-slate-200 dark:border-[#2C3452] text-[11px] font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        <SlidersHorizontal className="w-3.5 h-3.5 text-indigo-500 dark:text-[#818CF8]" />
+                        <span>Strategy</span>
+                      </button>
                     </div>
 
                     <button
                       type="button"
-                      onClick={() => onClosePosition(pos.id, pos.portfolioId)}
-                      className="min-h-[32px] px-2.5 py-1 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-[#F43F5E] font-bold text-[11px] border border-rose-500/30 cursor-pointer transition"
+                      onClick={() => {
+                        onSelectEpic(sym.epic);
+                        onOpenChartTab();
+                      }}
+                      className="h-8 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition"
                     >
-                      Close
+                      <Maximize2 className="w-3 h-3" />
+                      <span>Open Chart</span>
                     </button>
                   </div>
                 </div>
@@ -862,15 +650,96 @@ export const TradingDashboardView: React.FC<TradingDashboardViewProps> = ({
         )}
       </div>
 
-      {/* Modals */}
+      {/* Per-Instrument Risk Management Modal */}
       <RiskManagementModal
-        isOpen={showRiskModal}
-        onClose={() => setShowRiskModal(false)}
-        activeSymbol={activeSymbol}
-        onSaveConfig={onUpdateSymbolConfig}
+        isOpen={Boolean(riskModalSymbol)}
+        onClose={() => setRiskModalEpic(null)}
+        activeSymbol={riskModalSymbol}
+        onSaveConfig={async (epic, cfg) => {
+          await onUpdateSymbolConfig(epic as SymbolEpic, cfg);
+        }}
         maxMarginAllocationUsd={maxCapUsd}
         onSaveMaxMarginUsd={onSaveMaxMarginUsd}
       />
+
+      {/* Per-Instrument Strategy Settings Modal */}
+      <StrategySettingsModal
+        isOpen={Boolean(strategyModalSymbol)}
+        onClose={() => setStrategyModalEpic(null)}
+        activeSymbol={strategyModalSymbol}
+        onSaveConfig={async (epic, cfg) => {
+          await onUpdateSymbolConfig(epic as SymbolEpic, cfg);
+        }}
+      />
+
+      {/* Confirm Enabling AUTO Mode */}
+      {autoConfirmSymbol && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 dark:bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-[#131726] border border-slate-200 dark:border-[#2A314A] rounded-2xl w-full max-w-md shadow-2xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 dark:border-[#232942] flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-lg bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-600 dark:text-amber-400">
+                  <AlertTriangle className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                    Enable AUTO Execution · {getCleanTicker(autoConfirmSymbol)}
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-[#8B93B2]">
+                    {getBrokerDisplayLabel(activeBroker)}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAutoConfirmEpic(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-3 text-xs text-slate-600 dark:text-slate-300">
+              <p>
+                Enabling <strong>AUTO</strong> allows the bot to open and manage live YOUtra 2-leg positions for{' '}
+                <strong>{autoConfirmSymbol.name}</strong> using its saved strategy and risk parameters:
+              </p>
+              <div className="rounded-xl bg-slate-50 dark:bg-[#0D101B] border border-slate-200 dark:border-[#1E253B] p-3 space-y-1 font-mono text-[11px]">
+                <div>
+                  Sizing:{' '}
+                  {autoConfirmSymbol.config?.allocationMode === 'lot'
+                    ? `${autoConfirmSymbol.config?.lot1Size ?? autoConfirmSymbol.minDealSize} + ${autoConfirmSymbol.config?.lot2Size ?? autoConfirmSymbol.minDealSize} lots`
+                    : `${autoConfirmSymbol.config?.lot1MarginPct ?? 0.5}% + ${autoConfirmSymbol.config?.lot2MarginPct ?? 0.5}% Margin`}
+                </div>
+                <div>
+                  Equity Guard: SL {autoConfirmSymbol.config?.marginSlPct ?? 1}% / TP{' '}
+                  {autoConfirmSymbol.config?.marginRewardPct ?? 1}%
+                </div>
+                <div>
+                  Entry: {autoConfirmSymbol.config?.greenBuy ?? 2}G / {autoConfirmSymbol.config?.redSell ?? 2}R · ATR(
+                  {autoConfirmSymbol.config?.atrLen ?? 5})/{autoConfirmSymbol.config?.atrDiv ?? 5}
+                </div>
+              </div>
+            </div>
+            <div className="px-5 py-3.5 border-t border-slate-200 dark:border-[#232942] flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setAutoConfirmEpic(null)}
+                className="h-9 px-3.5 rounded-lg border border-slate-200 dark:border-[#2C3452] text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white whitespace-nowrap cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(switchingEpic)}
+                onClick={handleConfirmEnableAuto}
+                className="h-9 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold whitespace-nowrap cursor-pointer"
+              >
+                {switchingEpic ? 'Enabling...' : 'Confirm AUTO'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

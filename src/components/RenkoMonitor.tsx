@@ -1066,7 +1066,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
 
   const fmtPrice = (val: number, tick: number) => {
     if (!val && val !== 0) return '0.00';
-    const decimals = tick < 0.01 ? 4 : tick < 0.1 ? 2 : 1;
+    const decimals = tick >= 1 ? 0 : tick < 0.01 ? 4 : tick < 0.1 ? 2 : 1;
     return val.toLocaleString('en-US', { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
   };
 
@@ -1326,11 +1326,11 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
   const snapPriceToTick = (rawPrice: number) => {
     const step = activeSymbol.tick > 0 ? activeSymbol.tick : 0.01;
     const snapped = Math.round(rawPrice / step) * step;
-    const decimals = step < 0.01 ? 4 : step < 0.1 ? 2 : 1;
+    const decimals = step >= 1 ? 0 : step < 0.01 ? 4 : step < 0.1 ? 2 : 1;
     return Number(snapped.toFixed(decimals));
   };
 
-  const priceDecimals = activeSymbol.tick < 0.01 ? 4 : activeSymbol.tick < 0.1 ? 2 : 1;
+  const priceDecimals = activeSymbol.tick >= 1 ? 0 : activeSymbol.tick < 0.01 ? 4 : activeSymbol.tick < 0.1 ? 2 : 1;
 
   const minBrokerDist = Math.max(
     activeSymbol.tick,
@@ -2773,7 +2773,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
   const reserveFormingSlot = activePan === 0 && Boolean(activeSymbol.formingBrick) ? 1.4 : 0;
   const plotSlotCount = Math.max(1, visibleBricks.length + reserveFormingSlot);
   const plotSlotWidthPct = 98 / plotSlotCount;
-  const computedBrickWidthPct = Math.max(0.22, plotSlotWidthPct * 0.84);
+  const computedBrickWidthPct = Math.min(12, Math.max(0.22, plotSlotWidthPct * 0.84));
   const isDenseBricks = visibleBricks.length > 50;
 
   const brickIndexToPlotXPct = (brickIdx: number) => {
@@ -4916,9 +4916,27 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                     </svg>
                   )}
 
+                  {visibleBricks.length === 0 && (
+                    <div className="absolute inset-0 flex items-center justify-center z-20 pointer-events-none px-4">
+                      <div className="bg-white/90 dark:bg-[#131726]/90 border border-slate-200 dark:border-[#242B42] rounded-xl px-4 py-3 text-center max-w-sm">
+                        <div className="text-xs font-bold text-slate-900 dark:text-[#F1F5FF]">
+                          {activeSymbol.cmp > 0
+                            ? `${activeSymbol.name} · $${fmtPrice(activeSymbol.cmp, activeSymbol.tick)}`
+                            : `Syncing ${activeSymbol.name}...`}
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-[#7E88A8] mt-1">
+                          {activeSymbol.cmp > 0
+                            ? `Waiting for confirmed Renko bricks (Brick $${fmtPrice(bs, activeSymbol.tick)})`
+                            : 'Fetching live broker candles and market feed'}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
                   {/* Overlap-Free Renko Bricks (Supports 10 to 500+ Bricks Simultaneously) */}
                   {visibleBricks.map((brick, i) => {
-                    const slotLeftPct = 1 + i * plotSlotWidthPct + plotSlotWidthPct * 0.08;
+                    const slotCenterPct = 1 + (i + 0.5) * plotSlotWidthPct;
+                    const slotLeftPct = slotCenterPct - computedBrickWidthPct / 2;
                     const topVal = Math.max(brick.open, brick.close);
                     const botVal = Math.min(brick.open, brick.close);
                     const topPct = priceToYPercent(topVal);
@@ -5018,8 +5036,8 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                   {activePan === 0 && activeSymbol.formingBrick && visibleBricks.length > 0 && (
                     (() => {
                       const fb = activeSymbol.formingBrick;
-                      const slotLeftPct =
-                        1 + visibleBricks.length * plotSlotWidthPct + plotSlotWidthPct * 0.08;
+                      const slotCenterPct = 1 + (visibleBricks.length + 0.5) * plotSlotWidthPct;
+                      const slotLeftPct = slotCenterPct - computedBrickWidthPct / 2;
                       const topVal = Math.max(fb.open, fb.close);
                       const botVal = Math.min(fb.open, fb.close);
                       const topPct = priceToYPercent(topVal);

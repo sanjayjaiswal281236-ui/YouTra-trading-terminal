@@ -1043,16 +1043,24 @@ export async function mapAppEpicToExnessInstrument(
   creds: ExnessCredentials,
   appEpic: string
 ): Promise<{ supported: true; instrument: string } | { supported: false; reason: string }> {
-  let clean = String(appEpic || '').trim().toUpperCase();
-  if (clean === 'GOLD') clean = 'XAUUSD';
-  if (clean === 'SILVER') clean = 'XAGUSD';
-  if (clean === 'BITCOIN') clean = 'BTCUSD';
-  if (clean === 'ETHEREUM') clean = 'ETHUSD';
+  const rawInput = String(appEpic || '').trim();
+  const clean = rawInput.replace(/^EXN_/i, '').replace(/\s+/g, '').toUpperCase();
+  const rootWithoutSuffix = clean
+    .replace(/(\.M|_PRO|_I)$/i, '')
+    .replace(/[MCRZ]$/i, '');
+  let canonicalRoot = clean;
+  if (clean === 'GOLD' || rootWithoutSuffix === 'GOLD') canonicalRoot = 'XAUUSD';
+  else if (clean === 'SILVER' || rootWithoutSuffix === 'SILVER') canonicalRoot = 'XAGUSD';
+  else if (clean === 'BITCOIN' || clean === 'BTC/USD' || rootWithoutSuffix === 'BTCUSD') canonicalRoot = 'BTCUSD';
+  else if (clean === 'ETHEREUM' || clean === 'ETH/USD' || rootWithoutSuffix === 'ETHUSD') canonicalRoot = 'ETHUSD';
+  else if (/^[A-Z]{6}$/.test(rootWithoutSuffix) || ['XAUUSD', 'XAGUSD', 'BTCUSD', 'ETHUSD', 'SOLUSD', 'USOIL', 'UKOIL', 'WTI', 'BRENT'].includes(rootWithoutSuffix)) {
+    canonicalRoot = rootWithoutSuffix;
+  }
 
-  if (EXNESS_UNSUPPORTED_INDEX_ROOTS.has(clean)) {
+  if (EXNESS_UNSUPPORTED_INDEX_ROOTS.has(canonicalRoot)) {
     return {
       supported: false,
-      reason: `${clean} is an index/stock instrument; Exness Trader API currently supports Forex, Metals, Crypto, and Energies only.`,
+      reason: `${canonicalRoot} is an index/stock instrument; Exness Trader API currently supports Forex, Metals, Crypto, and Energies only.`,
     };
   }
 
@@ -1060,26 +1068,27 @@ export async function mapAppEpicToExnessInstrument(
   const available = instRes.ok && Array.isArray(instRes.instruments) ? instRes.instruments : [];
 
   if (available.length > 0) {
-    // 1. Exact match (case-insensitive)
-    const exact = available.find(sym => sym.toUpperCase() === clean);
+    // 1. Exact match (case-insensitive) on raw stripped code first, then canonical root
+    const exact = available.find(sym => sym.toUpperCase() === clean) || available.find(sym => sym.toUpperCase() === canonicalRoot);
     if (exact) return { supported: true, instrument: exact };
 
     // 2. Common Exness Standard / Raw / Pro suffixes & formats
     const candidates = [
       clean,
-      `${clean}m`,
-      `${clean}M`,
-      `${clean}c`,
-      `${clean}r`,
-      `${clean}z`,
-      `${clean}_i`,
-      `${clean}.m`,
-      `${clean}_pro`,
-      ...(clean === 'XAUUSD' ? ['GOLD', 'GOLDm', 'XAUUSDm', 'XAUUSD_i', 'XAUUSD.m'] : []),
-      ...(clean === 'XAGUSD' ? ['SILVER', 'SILVERm', 'XAGUSDm', 'XAGUSD_i', 'XAGUSD.m'] : []),
-      ...(clean === 'BTCUSD' ? ['BTC/USD', 'BTCUSDm', 'BTCUSD_i', 'BTCUSD.m'] : []),
-      ...(clean === 'ETHUSD' ? ['ETH/USD', 'ETHUSDm', 'ETHUSD_i', 'ETHUSD.m'] : []),
-      ...(clean === 'USOIL' ? ['USOILm', 'XTIUSD', 'XTIUSDm', 'USOIL_i'] : []),
+      canonicalRoot,
+      `${canonicalRoot}m`,
+      `${canonicalRoot}M`,
+      `${canonicalRoot}c`,
+      `${canonicalRoot}r`,
+      `${canonicalRoot}z`,
+      `${canonicalRoot}_i`,
+      `${canonicalRoot}.m`,
+      `${canonicalRoot}_pro`,
+      ...(canonicalRoot === 'XAUUSD' ? ['GOLD', 'GOLDm', 'XAUUSDm', 'XAUUSD_i', 'XAUUSD.m'] : []),
+      ...(canonicalRoot === 'XAGUSD' ? ['SILVER', 'SILVERm', 'XAGUSDm', 'XAGUSD_i', 'XAGUSD.m'] : []),
+      ...(canonicalRoot === 'BTCUSD' ? ['BTC/USD', 'BTCUSDm', 'BTCUSDc', 'BTCUSDr', 'BTCUSDz', 'BTCUSD_i', 'BTCUSD.m'] : []),
+      ...(canonicalRoot === 'ETHUSD' ? ['ETH/USD', 'ETHUSDm', 'ETHUSDc', 'ETHUSDr', 'ETHUSDz', 'ETHUSD_i', 'ETHUSD.m'] : []),
+      ...(canonicalRoot === 'USOIL' ? ['USOILm', 'XTIUSD', 'XTIUSDm', 'USOIL_i'] : []),
     ];
 
     for (const cand of candidates) {
@@ -1089,12 +1098,16 @@ export async function mapAppEpicToExnessInstrument(
 
     // 3. Normalized alphanumeric match (ignoring /, -, _, .)
     const cleanNorm = clean.replace(/[^A-Z0-9]/g, '');
-    const normMatch = available.find(sym => sym.toUpperCase().replace(/[^A-Z0-9]/g, '') === cleanNorm);
+    const rootNorm = canonicalRoot.replace(/[^A-Z0-9]/g, '');
+    const normMatch = available.find(sym => {
+      const symNorm = sym.toUpperCase().replace(/[^A-Z0-9]/g, '');
+      return symNorm === cleanNorm || symNorm === rootNorm;
+    });
     if (normMatch) return { supported: true, instrument: normMatch };
 
     // 4. Prefix fallback
     const prefixMatch = available.find(
-      sym => sym.toUpperCase().startsWith(clean) && sym.length <= clean.length + 4
+      sym => sym.toUpperCase().startsWith(canonicalRoot) && sym.length <= canonicalRoot.length + 4
     );
     if (prefixMatch) return { supported: true, instrument: prefixMatch };
   }
@@ -1102,11 +1115,12 @@ export async function mapAppEpicToExnessInstrument(
   // Fallback: if instrument list was empty/failed or symbol wasn't explicitly found in list,
   // allow standard recognized Forex pairs, Metals (XAUUSD, XAGUSD), Crypto (BTCUSD, ETHUSD), and Energies (USOIL)
   const isRecognizedAsset =
-    /^[A-Z]{6}$/.test(clean) ||
-    ['XAUUSD', 'XAGUSD', 'BTCUSD', 'ETHUSD', 'USOIL', 'UKOIL', 'WTI', 'BRENT'].includes(clean);
+    /^[A-Z]{6}$/.test(canonicalRoot) ||
+    ['XAUUSD', 'XAGUSD', 'BTCUSD', 'ETHUSD', 'SOLUSD', 'USOIL', 'UKOIL', 'WTI', 'BRENT'].includes(canonicalRoot);
 
   if (isRecognizedAsset) {
-    return { supported: true, instrument: clean };
+    const preserved = rawInput.replace(/^EXN_/i, '').replace(/\s+/g, '');
+    return { supported: true, instrument: preserved || canonicalRoot };
   }
 
   return {
@@ -1644,7 +1658,11 @@ export async function getExnessCandles(
           const parsedNum = Number(rawTs.trim());
           ts = parsedNum < 1e12 ? parsedNum * 1000 : parsedNum;
         } else {
-          ts = Date.parse(String(rawTs || ''));
+          const rawStr = String(rawTs || '').trim();
+          const normalizedIso = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(rawStr)
+            ? `${rawStr.replace(' ', 'T')}Z`
+            : rawStr;
+          ts = Date.parse(normalizedIso);
         }
         const o = num(c.open ?? c.o, 0);
         const h = num(c.high ?? c.h, o);
