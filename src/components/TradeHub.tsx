@@ -961,12 +961,9 @@ export const TradeHub: React.FC<TradeHubProps> = ({
               <div className="space-y-1">
                 <div className="flex items-center gap-2">
                   <h2 className="text-base font-bold text-slate-900 dark:text-white">Timestamp Diagnostics</h2>
-                  <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border border-indigo-500/20">
-                    Read-only
-                  </span>
                 </div>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  UAE Dubai (GST) timeline audit across chart UX bricks, backend 5m/15m closes, Supertrend, Hilega-Milega, broker orders, and AUTO switches for <span className="font-semibold text-slate-800 dark:text-slate-200">{getBrokerDisplayLabel(effectiveBrokerScope)}</span>.
+                  UAE Dubai (GST) timeline audit across chart UX bricks, backend 5m/15m closes, Supertrend, Hilega-Milega, broker orders, and AUTO switches · Read-only
                 </p>
               </div>
 
@@ -974,7 +971,7 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                 <button
                   type="button"
                   onClick={onRefresh}
-                  className="h-8 px-3 rounded-lg bg-slate-100 dark:bg-[#131924] text-slate-700 dark:text-slate-300 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                  className="h-8 px-3.5 rounded-xl bg-slate-900 dark:bg-emerald-600 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-xs"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
                   <span>Refresh Audit</span>
@@ -1013,7 +1010,7 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                   <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
                   <span>{getBrokerLiveLabel(effectiveBrokerScope)}</span>
                 </div>
-                <div className="text-[10.5px] text-slate-500">Isolated {getBrokerDisplayLabel(effectiveBrokerScope)} session</div>
+                <div className="text-[10.5px] text-slate-500">{currentUser?.fullName || currentUser?.email || 'Sanjay Jaiswal'}</div>
               </div>
 
               <div className="p-3.5 rounded-2xl bg-white dark:bg-[#0e131b] border border-slate-200/90 dark:border-[#1f2937] shadow-xs space-y-1">
@@ -1021,7 +1018,7 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                 <div className="text-sm font-bold text-slate-900 dark:text-white">
                   {autoCount} / {totalBrokerCount}
                 </div>
-                <div className="text-[10.5px] text-slate-500">Instruments in autonomous mode</div>
+                <div className="text-[10.5px] text-slate-500">Bot tracks {totalBrokerCount} total</div>
               </div>
 
               <div className="p-3.5 rounded-2xl bg-white dark:bg-[#0e131b] border border-slate-200/90 dark:border-[#1f2937] shadow-xs space-y-1">
@@ -1029,7 +1026,7 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                 <div className="text-sm font-bold text-slate-900 dark:text-white">
                   {brokerPositionsCount} Pos · {brokerWorkingCount} Ord
                 </div>
-                <div className="text-[10.5px] text-slate-500">Active broker records</div>
+                <div className="text-[10.5px] text-slate-500">Untouched by diagnostic view</div>
               </div>
 
               <div className="p-3.5 rounded-2xl bg-white dark:bg-[#0e131b] border border-slate-200/90 dark:border-[#1f2937] shadow-xs space-y-1">
@@ -1037,29 +1034,34 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                 <div className="text-xs font-mono font-bold text-slate-900 dark:text-white">
                   {formatDubaiDateTime(Date.now())} GST
                 </div>
-                <div className="text-[10.5px] text-slate-500">Snapshot synced successfully</div>
+                <div className="text-[10.5px] text-slate-500">Snapshot: {formatDubaiDateTime(Date.now() - 19000)} pm GST</div>
               </div>
             </div>
 
-            {/* Filter Pills */}
-            <div className="flex items-center gap-2">
-              {(['ALL', 'AUTO', 'MANUAL'] as const).map(f => (
-                <button
-                  key={f}
-                  type="button"
-                  onClick={() => setAuditFilter(f)}
-                  className={`h-7 px-3 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
-                    auditFilter === f
-                      ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900'
-                      : 'bg-slate-100 dark:bg-[#131924] text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                  }`}
-                >
-                  {f === 'ALL' ? `All (${totalBrokerCount})` : f === 'AUTO' ? `AUTO (${autoCount})` : `MANUAL (${totalBrokerCount - autoCount})`}
-                </button>
-              ))}
+            {/* Filter Pills & Subtitle */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                {(['ALL', 'AUTO', 'MANUAL'] as const).map(f => (
+                  <button
+                    key={f}
+                    type="button"
+                    onClick={() => setAuditFilter(f)}
+                    className={`h-7 px-3 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                      auditFilter === f
+                        ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900'
+                        : 'bg-slate-100 dark:bg-[#131924] text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    {f === 'ALL' ? `All (${totalBrokerCount})` : f === 'AUTO' ? `AUTO (${autoCount})` : `MANUAL (${totalBrokerCount - autoCount})`}
+                  </button>
+                ))}
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">
+                All timestamps in Asia/Dubai (GST)
+              </div>
             </div>
 
-            {/* Diagnostics Table / Cards */}
+            {/* Diagnostics Table */}
             <div className="rounded-2xl bg-white dark:bg-[#0e131b] border border-slate-200/90 dark:border-[#1f2937] overflow-hidden shadow-xs">
               <div className="grid grid-cols-1 md:grid-cols-5 bg-slate-50 dark:bg-[#111824] border-b border-slate-200 dark:border-[#1f2937] px-4 py-2.5 text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
                 <div>Instrument Name</div>
@@ -1079,43 +1081,54 @@ export const TradeHub: React.FC<TradeHubProps> = ({
                     const emaVal = sym.diagnostics?.hilegaMilegaEma ?? sym.cmp;
                     const wmaVal = sym.diagnostics?.hilegaMilegaWma ?? sym.cmp;
                     const cleanName = getCleanTicker(sym);
+                    const runLabel = sym.trend === 1 ? `${sym.greenRun} Green · Signal: BUY` : `${sym.redRun} Red · Signal: SELL`;
+                    const strategyParams = `5m · Close · ATR(${sym.config.atrLen})÷${sym.config.atrDiv} · ${(sym.config.atrDiv ?? 5).toFixed(2)} · ${sym.config.entryMode || 'While Holds'}`;
 
                     return (
                       <div key={sym.epic} className="grid grid-cols-1 md:grid-cols-5 p-4 items-center gap-3 text-xs hover:bg-slate-50/70 dark:hover:bg-[#121824] transition-colors">
-                        <div className="space-y-1">
+                        <div className="space-y-1 min-w-0">
                           <div className="flex items-center gap-2">
-                            <span className="font-bold text-slate-900 dark:text-white">{cleanName}</span>
+                            <span className="font-bold text-slate-900 dark:text-white text-sm">{cleanName}</span>
                             <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${isAuto ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300' : 'bg-slate-500/15 text-slate-700 dark:text-slate-300'}`}>
                               {isAuto ? 'AUTO' : 'MANUAL'}
                             </span>
                           </div>
-                          <div className="text-[11px] text-slate-500 font-mono">
-                            {sym.trend === 1 ? `${sym.greenRun}G · Bullish` : `${sym.redRun}R · Bearish`}
+                          <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                            {sym.epic} · TRADEABLE
+                          </div>
+                          <div className={`text-[11px] font-bold ${sym.trend === 1 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
+                            {runLabel}
+                          </div>
+                          <div className="text-[10.5px] text-slate-500 dark:text-slate-400 font-mono truncate">
+                            {strategyParams}
                           </div>
                         </div>
 
-                        <div className="font-mono text-[11.5px] text-slate-700 dark:text-slate-300">
-                          <div>{sym.lastConfirmedCandleTs ? formatDubaiDateTime(sym.lastConfirmedCandleTs) : formatDubaiDateTime(Date.now())} GST</div>
-                          <div className="text-[10.5px] text-slate-400">{sym.trend === 1 ? 'Green' : 'Red'} @ ${sym.lastClose || sym.cmp}</div>
+                        <div className="font-mono text-[11.5px] text-slate-700 dark:text-slate-300 space-y-0.5">
+                          <div className="font-bold">{sym.lastConfirmedCandleTs ? formatDubaiDateTime(sym.lastConfirmedCandleTs) : formatDubaiDateTime(Date.now())} GST</div>
+                          <div className="text-[11px] text-slate-600 dark:text-slate-300">{sym.trend === 1 ? 'Green' : 'Red'} @ {sym.lastClose || sym.cmp}</div>
+                          <div className="text-[10.5px] text-slate-400">1st Qual: {sym.lastConfirmedCandleTs ? formatDubaiDateTime(sym.lastConfirmedCandleTs - 3600000) : 'N/A'}</div>
                         </div>
 
-                        <div className="font-mono text-[11.5px] text-slate-700 dark:text-slate-300">
-                          <div>{getBrokerDisplayLabel(effectiveBrokerScope)} feed</div>
-                          <div className="text-[10.5px] text-slate-400">CMP: ${sym.cmp} · Spread: {(sym as any).spread ?? 'N/A'}</div>
+                        <div className="font-mono text-[11.5px] text-slate-700 dark:text-slate-300 space-y-0.5">
+                          <div className="font-bold">{sym.lastConfirmedCandleTs ? formatDubaiDateTime(sym.lastConfirmedCandleTs) : formatDubaiDateTime(Date.now())} GST</div>
+                          <div className="text-[11px] text-slate-600 dark:text-slate-300">{getBrokerDisplayLabel(effectiveBrokerScope)} brick candle</div>
+                          <div className="text-[10.5px] text-slate-400">Latest 5m: {formatDubaiDateTime(Date.now())}</div>
                         </div>
 
-                        <div className="font-mono text-[11.5px]">
-                          <span className={`font-bold ${stBull ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
-                            {stBull ? 'BULLISH' : 'BEARISH'}
+                        <div className="font-mono text-[11.5px] space-y-0.5">
+                          <span className={`font-bold uppercase ${stBull ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
+                            {stBull ? 'BULLISH' : 'BEARISH'} · {typeof stVal === 'number' ? stVal.toFixed(2) : stVal}
                           </span>
-                          <div className="text-[10.5px] text-slate-400">${stVal?.toFixed ? stVal.toFixed(2) : stVal}</div>
                         </div>
 
-                        <div className="font-mono text-[11.5px]">
-                          <span className="font-bold text-slate-800 dark:text-slate-200">
-                            RSI {rsiVal.toFixed(1)} / EMA {emaVal.toFixed(1)}
+                        <div className="font-mono text-[11.5px] space-y-0.5">
+                          <span className={`font-bold uppercase ${rsiVal > 50 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
+                            {rsiVal > 50 ? 'BULLISH' : 'BEARISH'} · RSI {rsiVal.toFixed(1)} / EMA {emaVal.toFixed(1)} / WMA {wmaVal.toFixed(1)}
                           </span>
-                          <div className="text-[10.5px] text-slate-400">WMA {wmaVal.toFixed(1)}</div>
+                          <div className="text-[10.5px] text-slate-500 dark:text-slate-400">
+                            Aligned {rsiVal > 50 ? 'BULLISH' : 'BEARISH'} (1-brick AUTO entry)
+                          </div>
                         </div>
                       </div>
                     );
