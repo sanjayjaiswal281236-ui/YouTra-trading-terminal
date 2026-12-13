@@ -62,13 +62,13 @@ export const RiskManagementModal: React.FC<RiskManagementModalProps> = ({
     try {
       const payload: Partial<SymbolStrategyConfig> = {
         allocationMode,
-        marginSlPct: Math.max(0.05, Math.min(50, Number(marginSlPct) || 1)),
-        marginRewardPct: Math.max(0.05, Math.min(100, Number(marginRewardPct) || 1)),
       };
 
       if (allocationMode === 'margin') {
         payload.lot1MarginPct = Math.max(0.05, Math.min(100, Number(lot1MarginPct) || 0.5));
         payload.lot2MarginPct = Math.max(0.05, Math.min(100, Number(lot2MarginPct) || 0.5));
+        payload.marginSlPct = Math.max(0.05, Math.min(50, Number(marginSlPct) || 1));
+        payload.marginRewardPct = Math.max(0.05, Math.min(100, Number(marginRewardPct) || 1));
       } else {
         payload.lot1Size = Math.max(minLot, Math.min(maxLot, Number(lot1Size) || minLot));
         payload.lot2Size = Math.max(minLot, Math.min(maxLot, Number(lot2Size) || minLot));
@@ -103,7 +103,9 @@ export const RiskManagementModal: React.FC<RiskManagementModalProps> = ({
             <div>
               <h3 className="text-base font-bold">Risk Management</h3>
               <p className="text-xs text-slate-500 dark:text-[#8B93B2]">
-                Position sizing, equity risk & account margin cap for {activeSymbol.epic}
+                {allocationMode === 'margin'
+                  ? `Margin sizing, equity guard & cap for ${activeSymbol.epic}`
+                  : `Fixed lot sizing & account margin cap for ${activeSymbol.epic}`}
               </p>
             </div>
           </div>
@@ -218,50 +220,60 @@ export const RiskManagementModal: React.FC<RiskManagementModalProps> = ({
             </div>
           )}
 
-          {/* Margin SL & Reward Risk Sizing */}
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                Margin SL Risk (%)
-              </label>
-              <div className="relative">
-                <input
-                  type="number"
-                  step="0.1"
-                  min="0.05"
-                  max="50"
-                  value={marginSlPct}
-                  onChange={e => setMarginSlPct(Number(e.target.value))}
-                  className="w-full h-10 px-3 pr-7 rounded-xl bg-slate-50 dark:bg-[#0D101B] border border-slate-200 dark:border-[#242B42] text-sm font-semibold font-mono focus:outline-none focus:border-indigo-500"
-                />
-                <span className="absolute right-3 top-2.5 text-xs text-slate-400 font-bold">%</span>
+          {allocationMode === 'margin' ? (
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Margin SL Risk (%)
+                </label>
+                <div className="relative">
+                  <input
+                    type="number"
+                    step="0.1"
+                    min="0.05"
+                    max="50"
+                    value={marginSlPct}
+                    onChange={e => setMarginSlPct(Number(e.target.value))}
+                    className="w-full h-10 px-3 pr-7 rounded-xl bg-slate-50 dark:bg-[#0D101B] border border-slate-200 dark:border-[#242B42] text-sm font-semibold font-mono focus:outline-none focus:border-indigo-500"
+                  />
+                  <span className="absolute right-3 top-2.5 text-xs text-slate-400 font-bold">%</span>
+                </div>
+                <p className="text-[10.5px] text-slate-500 dark:text-[#8B93B2] mt-1">
+                  Supertrend risk target
+                </p>
               </div>
-              <p className="text-[10.5px] text-slate-500 dark:text-[#8B93B2] mt-1">
-                Supertrend risk target
-              </p>
-            </div>
 
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                Margin Reward (%)
-              </label>
-              <div className="relative">
-                <input
-                  type="number"
-                  step="0.1"
-                  min="0.05"
-                  max="100"
-                  value={marginRewardPct}
-                  onChange={e => setMarginRewardPct(Number(e.target.value))}
-                  className="w-full h-10 px-3 pr-7 rounded-xl bg-slate-50 dark:bg-[#0D101B] border border-slate-200 dark:border-[#242B42] text-sm font-semibold font-mono focus:outline-none focus:border-indigo-500"
-                />
-                <span className="absolute right-3 top-2.5 text-xs text-slate-400 font-bold">%</span>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Margin Reward (%)
+                </label>
+                <div className="relative">
+                  <input
+                    type="number"
+                    step="0.1"
+                    min="0.05"
+                    max="100"
+                    value={marginRewardPct}
+                    onChange={e => setMarginRewardPct(Number(e.target.value))}
+                    className="w-full h-10 px-3 pr-7 rounded-xl bg-slate-50 dark:bg-[#0D101B] border border-slate-200 dark:border-[#242B42] text-sm font-semibold font-mono focus:outline-none focus:border-indigo-500"
+                  />
+                  <span className="absolute right-3 top-2.5 text-xs text-slate-400 font-bold">%</span>
+                </div>
+                <p className="text-[10.5px] text-slate-500 dark:text-[#8B93B2] mt-1">
+                  Equity reward %
+                </p>
               </div>
-              <p className="text-[10.5px] text-slate-500 dark:text-[#8B93B2] mt-1">
-                Equity reward %
-              </p>
             </div>
-          </div>
+          ) : (
+            <div className="rounded-xl bg-slate-50 dark:bg-[#0D101B] border border-slate-200 dark:border-[#1E253B] p-3 text-xs text-slate-600 dark:text-slate-300 space-y-1">
+              <div className="font-semibold text-slate-800 dark:text-slate-100">
+                Lot Mode Exit Rules (No Equity Guard %)
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-[#8B93B2]">
+                Leg 1 targets +3 bricks TP, Leg 2 shifts to Breakeven and Stage-2 Trail, and active exits follow confirmed opposite bricks and enabled indicators.
+              </div>
+            </div>
+          )}
 
           {/* Account Max Margin Cap (USD) */}
           <div>

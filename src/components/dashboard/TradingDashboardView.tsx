@@ -597,9 +597,13 @@ export const TradingDashboardView: React.FC<TradingDashboardViewProps> = ({
                         </span>
                       </div>
                       <div className="flex items-center justify-between gap-1.5 min-w-0">
-                        <span className="text-slate-500 dark:text-[#7E88A8] shrink-0">SL / TP</span>
+                        <span className="text-slate-500 dark:text-[#7E88A8] shrink-0">
+                          {allocMode === 'margin' ? 'SL / TP' : 'Exit'}
+                        </span>
                         <span className="font-mono tabular-nums font-bold text-slate-800 dark:text-slate-200 truncate">
-                          {sym.config?.marginSlPct ?? 1}% / {sym.config?.marginRewardPct ?? 1}%
+                          {allocMode === 'margin'
+                            ? `${sym.config?.marginSlPct ?? 1}% / ${sym.config?.marginRewardPct ?? 1}%`
+                            : `+3B L1 · ${sym.config?.redExit ?? 1}R/${sym.config?.greenCover ?? 1}G`}
                         </span>
                       </div>
                     </div>
@@ -711,8 +715,9 @@ export const TradingDashboardView: React.FC<TradingDashboardViewProps> = ({
                     : `${autoConfirmSymbol.config?.lot1MarginPct ?? 0.5}% + ${autoConfirmSymbol.config?.lot2MarginPct ?? 0.5}% Margin`}
                 </div>
                 <div>
-                  Equity Guard: SL {autoConfirmSymbol.config?.marginSlPct ?? 1}% / TP{' '}
-                  {autoConfirmSymbol.config?.marginRewardPct ?? 1}%
+                  {autoConfirmSymbol.config?.allocationMode === 'margin'
+                    ? `Equity Guard: SL ${autoConfirmSymbol.config?.marginSlPct ?? 1}% / TP ${autoConfirmSymbol.config?.marginRewardPct ?? 1}%`
+                    : `Exit: +3B L1 TP · L2 BE/Trail · ${autoConfirmSymbol.config?.redExit ?? 1}R/${autoConfirmSymbol.config?.greenCover ?? 1}G Rev`}
                 </div>
                 <div>
                   Entry: {autoConfirmSymbol.config?.greenBuy ?? 2}G / {autoConfirmSymbol.config?.redSell ?? 2}R · ATR(
