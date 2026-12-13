@@ -13933,6 +13933,26 @@ async function applySymbolConfigUpdate(epic: any, config: any, modeChangedBy?: a
         }
       }
       addLog("SUCCESS", "Mode-Control", epic, `[AUTO MODE ENABLED] ${epic} switched to AUTO (modeVersion #${modeVersions[epic]}, immediate evaluation enabled${globalPaused ? ", NOTE: Global Pause active" : ""}).`);
+      if (getSymbolOwnerBroker(sym) === "EXNESS") {
+        const exAcct = getPrimaryExnessPortfolio();
+        if (exAcct && !exAcct.manuallyDisconnected) {
+          const creds = getExnessCredsForPortfolio(exAcct);
+          if (creds) {
+            await verifyAndSyncExnessAccount(creds).then(v => {
+              if (v.ok) {
+                exAcct.connected = true;
+                exAcct.exnessAccessPoint = v.accessPoint;
+              }
+            }).catch(() => {});
+          }
+        }
+        await syncExnessInstrumentsForAllConnected(true, true, false).catch(() => {});
+        if ((sym.bid || 0) <= 0 || (sym.ask || 0) <= 0) {
+          await fetchLiveMarketDataForSymbol(epic, true).catch(() => {});
+        }
+      } else if (getSymbolOwnerBroker(sym) === "DHAN") {
+        await syncPrimaryDhanBrokerState(true, true, false).catch(() => {});
+      }
       if (process.env.CANDIDATE_VERIFICATION_MODE !== "true" && !activeTestBrokerAdapter) {
         const wasSafetyHalted = emergencyStop || globalPaused;
         process.env.ENABLE_TRADING_WORKER = "true";
