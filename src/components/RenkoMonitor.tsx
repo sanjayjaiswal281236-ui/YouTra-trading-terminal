@@ -54,7 +54,7 @@ import { ZoomControlsDock } from './chart/ZoomControlsDock';
 import { ChartDrawingsOverlay } from './chart/ChartDrawingsOverlay';
 import { ScriptsDrawer } from './chart/ScriptsDrawer';
 import { IndicatorsPanel } from './chart/IndicatorsPanel';
-import { SupertrendOverlay } from './chart/SupertrendOverlay';
+import { RenkoCanvasChart } from './chart/RenkoCanvasChart';
 import { HilegaMilegaPane } from './chart/HilegaMilegaPane';
 import { AddInstrumentModal } from './chart/AddInstrumentModal';
 import {
@@ -526,11 +526,14 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
   >({});
   const [renkoPreviewData, setRenkoPreviewData] = useState<{
     epic: string;
+    timeframe: '5m' | '15m';
+    useHighLow: boolean;
     atrLen: number;
     atrDiv: number;
     atr23h: number;
     brickSize: number;
     bricks: RenkoBrick[];
+    formingBrick?: { open: number; close: number; direction: 1 | -1; progressPct: number } | null;
   } | null>(null);
   const [renkoPreviewLoading, setRenkoPreviewLoading] = useState<boolean>(false);
   const [renkoModalOpen, setRenkoModalOpen] = useState<boolean>(false);
@@ -620,8 +623,20 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
     setRenkoAtrDivDraft(String(activeRenkoPreviewCfg.atrDiv));
   }, [activeSymbol.epic, activeRenkoPreviewCfg.atrLen, activeRenkoPreviewCfg.atrDiv]);
 
+  const [renkoPreviewRefreshTick, setRenkoPreviewRefreshTick] = useState<number>(0);
+  const needsRenkoPreviewApi =
+    activeRenkoPreviewCfg.enabled || chartTimeframe === '5m' || useHighLow;
+
   useEffect(() => {
-    if (!activeRenkoPreviewCfg.enabled) {
+    if (!needsRenkoPreviewApi) return;
+    const id = setInterval(() => {
+      setRenkoPreviewRefreshTick(t => t + 1);
+    }, 8000);
+    return () => clearInterval(id);
+  }, [needsRenkoPreviewApi]);
+
+  useEffect(() => {
+    if (!needsRenkoPreviewApi) {
       setRenkoPreviewLoading(false);
       return;
     }
@@ -631,6 +646,8 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
       epic: activeSymbol.epic,
       atrLen: String(activeRenkoPreviewCfg.atrLen),
       atrDiv: String(activeRenkoPreviewCfg.atrDiv),
+      timeframe: chartTimeframe,
+      useHighLow: String(useHighLow),
     });
     apiFetch(`/api/chart/renko-preview?${qs.toString()}`)
       .then(r => (r.ok ? r.json() : null))
@@ -638,11 +655,14 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
         if (cancelled || !data || !data.ok) return;
         setRenkoPreviewData({
           epic: activeSymbol.epic,
+          timeframe: data.timeframe === '5m' ? '5m' : '15m',
+          useHighLow: Boolean(data.useHighLow),
           atrLen: data.atrLen,
           atrDiv: data.atrDiv,
           atr23h: Number(data.atr23h || 0),
           brickSize: Number(data.brickSize || 0),
           bricks: Array.isArray(data.bricks) ? data.bricks : [],
+          formingBrick: data.formingBrick || null,
         });
       })
       .catch(() => {})
@@ -654,11 +674,14 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
     };
   }, [
     activeSymbol.epic,
-    activeRenkoPreviewCfg.enabled,
+    needsRenkoPreviewApi,
+    chartTimeframe,
+    useHighLow,
     activeRenkoPreviewCfg.atrLen,
     activeRenkoPreviewCfg.atrDiv,
     activeSymbol.lastConfirmedCandleTs,
     activeSymbol.totalBricks,
+    renkoPreviewRefreshTick,
   ]);
 
   // TradingView-style Left Toolbar active tool & persisted per-epic chart drawings
@@ -1079,17 +1102,80 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
 
   const primaryAccount = portfolios[0];
 
-  // Confirmed bricks for chart rendering: uses read-only ATR preview bricks ONLY when Chart Renko Preview toggle is ON
+  // Confirmed bricks for chart rendering: uses preview bricks for 5m, H/L, or custom ATR preview mode
   const isRenkoPreviewActive = Boolean(
-    activeRenkoPreviewCfg.enabled &&
+    needsRenkoPreviewApi &&
       renkoPreviewData &&
       renkoPreviewData.epic === activeSymbol.epic &&
+      renkoPreviewData.timeframe === chartTimeframe &&
+      renkoPreviewData.useHighLow === useHighLow &&
       renkoPreviewData.bricks.length > 0
   );
   const allBricks = isRenkoPreviewActive
     ? renkoPreviewData!.bricks
     : activeSymbol.bricksHistory || [];
   const totalBricksCount = allBricks.length;
+  const chartBrickSize =
+    isRenkoPreviewActive && renkoPreviewData?.brickSize && renkoPreviewData.brickSize > 0
+      ? renkoPreviewData.brickSize
+      : activeSymbol.brickSize || activeSymbol.tick || 0.5;
+  const activeFormingBrick = useMemo(() => {
+    if (!isRenkoPreviewActive) return activeSymbol.formingBrick || null;
+    const lastBrick = allBricks[allBricks.length - 1];
+    const cmp = activeSymbol.cmp || 0;
+    if (!lastBrick || cmp <= 0 || chartBrickSize <= 0) {
+      return renkoPreviewData?.formingBrick || activeSymbol.formingBrick || null;
+    }
+    const lc = lastBrick.close;
+    if (lastBrick.direction === 1) {
+      if (cmp >= lc) {
+        return {
+          open: lc,
+          close: cmp,
+          direction: 1 as const,
+          progressPct: Math.min(99, Math.max(0, Math.round(((cmp - lc) / chartBrickSize) * 100))),
+        };
+      }
+      const revStart = lc - chartBrickSize;
+      if (cmp < revStart) {
+        return {
+          open: revStart,
+          close: cmp,
+          direction: -1 as const,
+          progressPct: Math.min(99, Math.max(0, Math.round(((revStart - cmp) / chartBrickSize) * 100))),
+        };
+      }
+      return renkoPreviewData?.formingBrick || {
+        open: lc,
+        close: cmp,
+        direction: -1 as const,
+        progressPct: Math.min(99, Math.max(0, Math.round(((lc - cmp) / (chartBrickSize * 2)) * 100))),
+      };
+    }
+    if (cmp <= lc) {
+      return {
+        open: lc,
+        close: cmp,
+        direction: -1 as const,
+        progressPct: Math.min(99, Math.max(0, Math.round(((lc - cmp) / chartBrickSize) * 100))),
+      };
+    }
+    const revStart = lc + chartBrickSize;
+    if (cmp > revStart) {
+      return {
+        open: revStart,
+        close: cmp,
+        direction: 1 as const,
+        progressPct: Math.min(99, Math.max(0, Math.round(((cmp - revStart) / chartBrickSize) * 100))),
+      };
+    }
+    return renkoPreviewData?.formingBrick || {
+      open: lc,
+      close: cmp,
+      direction: 1 as const,
+      progressPct: Math.min(99, Math.max(0, Math.round(((cmp - lc) / (chartBrickSize * 2)) * 100))),
+    };
+  }, [isRenkoPreviewActive, allBricks, activeSymbol.cmp, activeSymbol.formingBrick, chartBrickSize, renkoPreviewData]);
 
   const waveState = activeSymbol.waveState;
   const waveLifecycle = waveState?.state || 'WAITING_FOR_SIGNAL';
@@ -1353,8 +1439,8 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
   visibleBricks.forEach(b => {
     corePrices.push(b.open, b.close);
   });
-  if (activeSymbol.formingBrick && activePan === 0) {
-    corePrices.push(activeSymbol.formingBrick.open, activeSymbol.formingBrick.close);
+  if (activeFormingBrick && activePan === 0) {
+    corePrices.push(activeFormingBrick.open, activeFormingBrick.close);
   }
   if (activeSymbol.cmp > 0) corePrices.push(activeSymbol.cmp);
   if (corePrices.length === 0) {
@@ -2800,7 +2886,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
   };
 
   // Shared coordinate helpers between brick plot area, drawings, crosshair & zoom
-  const reserveFormingSlot = activePan === 0 && Boolean(activeSymbol.formingBrick) ? 1.4 : 0;
+  const reserveFormingSlot = activePan === 0 && Boolean(activeFormingBrick) ? 1.4 : 0;
   const plotSlotCount = Math.max(1, visibleBricks.length + reserveFormingSlot);
   const plotSlotWidthPct = 98 / plotSlotCount;
   const computedBrickWidthPct = Math.min(12, Math.max(0.22, plotSlotWidthPct * 0.84));
@@ -3495,25 +3581,20 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
   };
 
   return (
-    <div className="flex-1 min-h-0 w-full flex flex-col overflow-hidden space-y-2.5">
+    <div className="flex-1 min-h-0 w-full flex flex-col overflow-hidden gap-1.5">
       {/* =====================================================================
           WORKSPACE HEADER + BROKER-ISOLATED INSTRUMENT SWITCHER
          ===================================================================== */}
       {!chartFullscreen && !embedded && (
-        <div className="shrink-0 space-y-2 pt-0.5">
-          <div className="flex flex-wrap items-end justify-between gap-2">
-            <div className="min-w-0">
-              <div className="text-[10.5px] font-bold tracking-[0.14em] uppercase text-indigo-600 dark:text-[#818CF8]">
+        <div className="shrink-0 space-y-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0 flex items-baseline gap-2.5">
+              <span className="text-[10px] font-bold tracking-[0.14em] uppercase text-indigo-600 dark:text-[#818CF8]">
                 {getBrokerDisplayLabel(activeBroker).toUpperCase()} WORKSPACE
-              </div>
-              <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
-                <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight text-slate-950 dark:text-white leading-tight">
-                  Trading chart
-                </h1>
-                <p className="text-xs text-slate-500 dark:text-[#8B93B2] hidden sm:inline">
-                  Inspect the Renko chart and access your execution controls.
-                </p>
-              </div>
+              </span>
+              <h1 className="text-base sm:text-lg font-extrabold tracking-tight text-slate-950 dark:text-white leading-none">
+                Trading chart
+              </h1>
             </div>
 
             <div className="inline-flex p-0.5 rounded-xl bg-slate-100 dark:bg-[#131726] border border-slate-200/90 dark:border-[#242B42] shrink-0">
@@ -3522,7 +3603,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                   key={b}
                   type="button"
                   onClick={() => onChangeActiveBroker(b)}
-                  className={`h-7 px-3 rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap ${
+                  className={`h-6.5 px-2.5 rounded-lg text-[11px] font-bold transition cursor-pointer whitespace-nowrap ${
                     activeBroker === b
                       ? 'bg-white dark:bg-[#222842] text-slate-950 dark:text-white shadow-xs'
                       : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
@@ -3542,7 +3623,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
               return (
                 <div
                   key={epic}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1.5 whitespace-nowrap ${
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition flex items-center gap-1.5 whitespace-nowrap ${
                     isSelected
                       ? 'bg-indigo-600 text-white dark:bg-[#232946] dark:text-white dark:border dark:border-[#4F46E5]/55 shadow-xs'
                       : 'bg-white dark:bg-[#0D101B] text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-[#1D2336] hover:border-indigo-400/50'
@@ -3572,9 +3653,9 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
             <button
               type="button"
               onClick={() => setShowAddInstrumentModal(true)}
-              className="h-8 px-2.5 rounded-xl border border-dashed border-slate-300 dark:border-[#2A324D] bg-white dark:bg-[#0D101B] text-indigo-600 dark:text-[#818CF8] text-xs font-bold hover:border-indigo-500 flex items-center gap-1 whitespace-nowrap cursor-pointer"
+              className="h-7 px-2.5 rounded-lg border border-dashed border-slate-300 dark:border-[#2A324D] bg-white dark:bg-[#0D101B] text-indigo-600 dark:text-[#818CF8] text-[11px] font-bold hover:border-indigo-500 flex items-center gap-1 whitespace-nowrap cursor-pointer"
             >
-              <Plus className="w-3.5 h-3.5" />
+              <Plus className="w-3 h-3" />
               <span>Add</span>
             </button>
           </div>
@@ -3582,44 +3663,65 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
       )}
 
       {/* =====================================================================
-          MAIN OBSIDIAN-INDIGO RENKO CHART CARD (Matches Reference Layout)
+          MAIN OBSIDIAN-INDIGO RENKO CHART CARD (Fits Full Screen Crisp TradingView)
          ===================================================================== */}
       <div
         className={`${
           chartFullscreen
             ? 'fixed inset-0 z-50 bg-white dark:bg-[#0D101B] chart-fullscreen-safe flex flex-col overflow-hidden'
             : embedded
-            ? 'bg-white dark:bg-[#131726] border border-slate-200/90 dark:border-[#242B42] rounded-2xl shadow-xs flex-1 min-h-[440px] sm:min-h-[500px] flex flex-col overflow-hidden'
-            : 'bg-white dark:bg-[#0D101B] border border-slate-200 dark:border-[#1D2336] rounded-2xl shadow-sm dark:shadow-2xl flex-1 min-h-[540px] sm:min-h-[640px] lg:min-h-[720px] flex flex-col overflow-hidden'
+            ? 'bg-white dark:bg-[#131726] border border-slate-200/90 dark:border-[#242B42] rounded-2xl shadow-xs flex-1 min-h-[340px] flex flex-col overflow-hidden'
+            : 'bg-white dark:bg-[#0D101B] border border-slate-200 dark:border-[#1D2336] rounded-2xl shadow-sm dark:shadow-2xl flex-1 min-h-[280px] flex flex-col overflow-hidden'
         } transition-all duration-150`}
       >
-        {/* CARD TOP HEADER: INSTRUMENT DROPDOWN, UTILITY CONTROLS, RENKO PILL, INDICATORS, FULLSCREEN */}
-        <div className="bg-white dark:bg-[#0D101B] border-b border-slate-200/80 dark:border-[#1B2134] px-4 pt-3 pb-2.5 space-y-2 shrink-0 relative">
+        {/* CARD TOP HEADER: COMPACT TRADINGVIEW INSTRUMENT + PRICE + CONTROLS */}
+        <div className="bg-white dark:bg-[#0D101B] border-b border-slate-200/80 dark:border-[#1B2134] px-3 sm:px-4 py-1.5 space-y-1 shrink-0 relative">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            {/* Left: Instrument Selector Dropdown (Strictly Scoped to activeBroker) */}
-            <div className="relative">
+            {/* Left: Instrument Selector + Live Price Inline */}
+            <div className="relative flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0">
               <button
                 type="button"
                 onClick={() => setInstrumentMenuOpen(prev => !prev)}
-                className="flex items-center gap-2.5 text-left rounded-xl py-1 pr-2 hover:bg-slate-50 dark:hover:bg-[#141827] transition cursor-pointer"
+                className="flex items-center gap-2 text-left rounded-xl py-0.5 pr-1.5 hover:bg-slate-50 dark:hover:bg-[#141827] transition cursor-pointer"
               >
                 <span
-                  className={`w-9 h-9 rounded-full border flex items-center justify-center text-sm font-extrabold shrink-0 ${chartMonogram.bgClass}`}
+                  className={`w-7 h-7 rounded-full border flex items-center justify-center text-xs font-extrabold shrink-0 ${chartMonogram.bgClass}`}
                 >
                   {chartMonogram.glyph}
                 </span>
                 <div className="min-w-0">
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-sm sm:text-[15px] font-extrabold tracking-tight text-slate-950 dark:text-white truncate">
+                  <div className="flex items-center gap-1">
+                    <span className="text-sm font-extrabold tracking-tight text-slate-950 dark:text-white truncate">
                       {chartNames.primary}
                     </span>
                     <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                   </div>
-                  <div className="text-[11px] font-medium text-slate-500 dark:text-[#8B93B2] truncate max-w-[180px] sm:max-w-[260px]">
+                  <div className="text-[10.5px] font-medium text-slate-500 dark:text-[#8B93B2] truncate max-w-[140px] sm:max-w-[200px]">
                     {chartNames.secondary}
                   </div>
                 </div>
               </button>
+
+              <div className="flex items-center gap-2 border-l border-slate-200 dark:border-[#1F2538] pl-2.5">
+                <span className="text-lg sm:text-xl font-extrabold tracking-tight tabular-nums text-slate-950 dark:text-white leading-none">
+                  {activeSymbol.cmp > 0
+                    ? `${activeBrokerCurrencySym}${fmtPrice(activeSymbol.cmp, activeSymbol.tick)}`
+                    : `${activeBrokerCurrencySym}0.00`}
+                </span>
+                <span
+                  className={`px-1.5 py-0.5 rounded text-[11px] font-bold tabular-nums ${
+                    heroChangePct >= 0
+                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-[#132924] dark:text-[#34D399] dark:border-[#1E463B]'
+                      : 'bg-rose-50 text-rose-700 border border-rose-200 dark:bg-[#311722] dark:text-[#FB7185] dark:border-[#532234]'
+                  }`}
+                >
+                  {heroChangePct >= 0 ? '+' : ''}
+                  {heroChangePct.toFixed(2)}%
+                </span>
+                <span className="text-[11px] font-medium text-slate-500 dark:text-[#8B93B2] tabular-nums hidden md:inline">
+                  Brick {fmtPrice(chartBrickSize, activeSymbol.tick)}
+                </span>
+              </div>
 
               {instrumentMenuOpen && (
                 <>
@@ -3694,7 +3796,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                 <button
                   type="button"
                   onClick={() => setChartTimeframe('5m')}
-                  className={`px-2 py-1 rounded-md transition cursor-pointer ${
+                  className={`px-2 py-0.5 rounded-md transition cursor-pointer ${
                     chartTimeframe === '5m'
                       ? 'bg-white dark:bg-[#232946] text-slate-950 dark:text-white shadow-2xs'
                       : 'text-slate-500 hover:text-slate-900 dark:text-slate-400'
@@ -3705,7 +3807,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                 <button
                   type="button"
                   onClick={() => setChartTimeframe('15m')}
-                  className={`px-2 py-1 rounded-md transition cursor-pointer ${
+                  className={`px-2 py-0.5 rounded-md transition cursor-pointer ${
                     chartTimeframe === '15m'
                       ? 'bg-white dark:bg-[#232946] text-slate-950 dark:text-white shadow-2xs'
                       : 'text-slate-500 hover:text-slate-900 dark:text-slate-400'
@@ -3718,7 +3820,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
               <button
                 type="button"
                 onClick={() => setUseHighLow(prev => !prev)}
-                className="h-8 px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-[#131726] dark:hover:bg-[#1B2136] border border-slate-200/80 dark:border-[#232A40] text-[11px] font-bold text-slate-700 dark:text-slate-300 transition cursor-pointer whitespace-nowrap hidden sm:inline-flex items-center"
+                className="h-7 px-2 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-[#131726] dark:hover:bg-[#1B2136] border border-slate-200/80 dark:border-[#232A40] text-[11px] font-bold text-slate-700 dark:text-slate-300 transition cursor-pointer whitespace-nowrap hidden sm:inline-flex items-center"
               >
                 H/L: {useHighLow ? 'YES' : 'Close'}
               </button>
@@ -3726,7 +3828,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
               <button
                 type="button"
                 onClick={() => setShowLevels(prev => !prev)}
-                className={`h-8 px-2.5 rounded-lg border text-[11px] font-bold transition cursor-pointer whitespace-nowrap ${
+                className={`h-7 px-2 rounded-lg border text-[11px] font-bold transition cursor-pointer whitespace-nowrap ${
                   showLevels
                     ? 'bg-amber-500 hover:bg-amber-600 border-amber-500 text-white'
                     : 'bg-slate-100 hover:bg-slate-200 dark:bg-[#131726] dark:hover:bg-[#1B2136] border-slate-200/80 dark:border-[#232A40] text-slate-700 dark:text-slate-300'
@@ -3747,7 +3849,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                     setActiveTool('crosshair');
                   }
                 }}
-                className={`h-8 px-2.5 rounded-lg border text-[11px] font-bold transition cursor-pointer whitespace-nowrap hidden md:inline-flex items-center ${
+                className={`h-7 px-2 rounded-lg border text-[11px] font-bold transition cursor-pointer whitespace-nowrap hidden md:inline-flex items-center ${
                   crosshairEnabled
                     ? 'bg-indigo-50 dark:bg-[#232744] text-indigo-700 dark:text-[#A5B4FC] border-indigo-300 dark:border-[#4F46E5]/55'
                     : 'bg-slate-100 dark:bg-[#131726] text-slate-700 dark:text-slate-300 border-slate-200/80 dark:border-[#232A40]'
@@ -3761,7 +3863,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                   type="button"
                   onClick={handleZoomOut}
                   disabled={clampedVisible >= totalBricksCount}
-                  className="h-7 w-7 rounded-md flex items-center justify-center font-bold text-slate-700 dark:text-slate-300 hover:bg-white dark:hover:bg-[#232946] transition cursor-pointer disabled:opacity-40"
+                  className="h-6 w-6 rounded-md flex items-center justify-center font-bold text-slate-700 dark:text-slate-300 hover:bg-white dark:hover:bg-[#232946] transition cursor-pointer disabled:opacity-40"
                   title="Zoom Out"
                 >
                   −
@@ -3770,7 +3872,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                   type="button"
                   onClick={handleZoomIn}
                   disabled={clampedVisible <= 10}
-                  className="h-7 w-7 rounded-md flex items-center justify-center font-bold text-slate-700 dark:text-slate-300 hover:bg-white dark:hover:bg-[#232946] transition cursor-pointer disabled:opacity-40"
+                  className="h-6 w-6 rounded-md flex items-center justify-center font-bold text-slate-700 dark:text-slate-300 hover:bg-white dark:hover:bg-[#232946] transition cursor-pointer disabled:opacity-40"
                   title="Zoom In"
                 >
                   +
@@ -3781,7 +3883,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                 type="button"
                 onClick={openChartRenkoModal}
                 title="Renko Brick Preview & ATR Settings"
-                className="h-8 px-3 rounded-lg border border-indigo-300 dark:border-[#39416B] bg-indigo-50 hover:bg-indigo-100 dark:bg-[#191E36] dark:hover:bg-[#232A4A] text-indigo-700 dark:text-[#A5B4FC] text-[11px] font-extrabold tracking-wider uppercase cursor-pointer"
+                className="h-7 px-2.5 rounded-lg border border-indigo-300 dark:border-[#39416B] bg-indigo-50 hover:bg-indigo-100 dark:bg-[#191E36] dark:hover:bg-[#232A4A] text-indigo-700 dark:text-[#A5B4FC] text-[10.5px] font-extrabold tracking-wider uppercase cursor-pointer"
               >
                 RENKO
               </button>
@@ -3791,7 +3893,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                 onClick={() => setShowIndicatorsMenu(prev => !prev)}
                 title={`Indicators (${activeIndicatorsCount} Active)`}
                 aria-label="Chart Indicators"
-                className="h-8 px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-[#131726] dark:hover:bg-[#1B2136] border border-slate-200/80 dark:border-[#232A40] text-slate-700 dark:text-slate-300 flex items-center gap-1.5 transition cursor-pointer"
+                className="h-7 px-2 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-[#131726] dark:hover:bg-[#1B2136] border border-slate-200/80 dark:border-[#232A40] text-slate-700 dark:text-slate-300 flex items-center gap-1 transition cursor-pointer"
               >
                 <SlidersHorizontal className="w-3.5 h-3.5 text-indigo-600 dark:text-[#818CF8]" />
                 <span className="text-[11px] font-bold hidden sm:inline">({activeIndicatorsCount})</span>
@@ -3802,50 +3904,14 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                 onClick={() => setChartFullscreen(prev => !prev)}
                 title={chartFullscreen ? 'Exit Full Screen' : 'Full Screen'}
                 aria-label={chartFullscreen ? 'Exit Full Screen' : 'Full Screen'}
-                className="h-8 w-8 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-[#131726] dark:hover:bg-[#1B2136] border border-slate-200/80 dark:border-[#232A40] text-slate-700 dark:text-slate-300 flex items-center justify-center transition cursor-pointer"
+                className="h-7 w-7 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-[#131726] dark:hover:bg-[#1B2136] border border-slate-200/80 dark:border-[#232A40] text-slate-700 dark:text-slate-300 flex items-center justify-center transition cursor-pointer"
               >
                 {chartFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
               </button>
             </div>
           </div>
 
-          {/* Hero Price + % Change + Brick Size Row */}
-          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
-            <div className="flex flex-wrap items-center gap-2.5">
-              <span className="text-2xl sm:text-[28px] font-extrabold tracking-tight tabular-nums text-slate-950 dark:text-white leading-none">
-                {activeSymbol.cmp > 0
-                  ? `${activeBrokerCurrencySym}${fmtPrice(activeSymbol.cmp, activeSymbol.tick)}`
-                  : `${activeBrokerCurrencySym}0.00`}
-              </span>
-              <span
-                className={`px-2 py-0.5 rounded-md text-xs font-bold tabular-nums ${
-                  heroChangePct >= 0
-                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-[#132924] dark:text-[#34D399] dark:border-[#1E463B]'
-                    : 'bg-rose-50 text-rose-700 border border-rose-200 dark:bg-[#311722] dark:text-[#FB7185] dark:border-[#532234]'
-                }`}
-              >
-                {heroChangePct >= 0 ? '+' : ''}
-                {heroChangePct.toFixed(2)}%
-              </span>
-              <span className="text-xs font-medium text-slate-500 dark:text-[#8B93B2] tabular-nums">
-                Brick size {fmtPrice(activeSymbol.brickSize, activeSymbol.tick)}
-              </span>
-            </div>
-
-            <div className="flex items-center gap-2">
-              <span
-                className={`px-2 py-0.5 rounded-md text-[10.5px] font-extrabold tracking-wide ${
-                  isAuto
-                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-300 dark:bg-emerald-950/60 dark:text-emerald-400 dark:border-emerald-500/40'
-                    : 'bg-slate-100 text-slate-700 border border-slate-200 dark:bg-[#171C2E] dark:text-slate-300 dark:border-[#262E48]'
-                }`}
-              >
-                {isAuto ? 'AUTO · 3B TP · TRAIL' : 'MANUAL'}
-              </span>
-            </div>
-          </div>
-
-          {/* Quiet Indicator Legend Sub-Row */}
+          {/* Compact Quiet Indicator Legend + Mode Sub-Row */}
           <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
             <div className="flex items-center gap-3">
               <span className="inline-flex items-center gap-1.5 text-indigo-600 dark:text-[#818CF8] font-medium tabular-nums">
@@ -3859,12 +3925,26 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                   HM({activeSymbol.config.hmRsiLen ?? 9}, {activeSymbol.config.hmWmaLen ?? 21}, {activeSymbol.config.hmEmaLen ?? 3})
                 </span>
               )}
+              <span className="text-[10.5px] font-medium text-slate-400 dark:text-[#6E7796] tabular-nums md:hidden">
+                Brick {fmtPrice(chartBrickSize, activeSymbol.tick)}
+              </span>
             </div>
-            <span className="text-[11px] font-medium text-slate-400 dark:text-[#6E7796] tabular-nums">
-              {hoveredBrick
-                ? `#${hoveredBrick.index} · O ${fmtPrice(hoveredBrick.open, activeSymbol.tick)} · C ${fmtPrice(hoveredBrick.close, activeSymbol.tick)}`
-                : `Bricks ${visibleBricks.length}/${totalBricksCount}`}
-            </span>
+            <div className="flex items-center gap-2.5">
+              <span className="text-[10.5px] font-medium text-slate-400 dark:text-[#6E7796] tabular-nums">
+                {hoveredBrick
+                  ? `#${hoveredBrick.index} · O ${fmtPrice(hoveredBrick.open, activeSymbol.tick)} · C ${fmtPrice(hoveredBrick.close, activeSymbol.tick)}`
+                  : `Bricks ${visibleBricks.length}/${totalBricksCount}`}
+              </span>
+              <span
+                className={`px-2 py-0.25 rounded text-[10px] font-extrabold tracking-wide ${
+                  isAuto
+                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-300 dark:bg-emerald-950/60 dark:text-emerald-400 dark:border-emerald-500/40'
+                    : 'bg-slate-100 text-slate-700 border border-slate-200 dark:bg-[#171C2E] dark:text-slate-300 dark:border-[#262E48]'
+                }`}
+              >
+                {isAuto ? 'AUTO · 3B TP · TRAIL' : 'MANUAL'}
+              </span>
+            </div>
           </div>
 
           <IndicatorsPanel
@@ -4349,7 +4429,7 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
             )}
 
             {/* Middle Row: TradingView-Style Left Toolbar + Interactive Plot Canvas */}
-            <div className="flex-1 flex min-h-[320px] sm:min-h-[410px] lg:min-h-[470px] relative">
+            <div className="flex-1 flex min-h-[190px] sm:min-h-[220px] relative">
               <LeftChartToolbar
                 activeTool={activeTool}
                 onSelectTool={tool => {
@@ -4891,60 +4971,35 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                 )}
 
                 {/* Unobstructed canvas surface (No cluttering top-left overlay unless hovered/crosshair) */}
-                {/* PLOT AREA + GRID + OVERLAP-FREE RENKO BRICKS */}
+                {/* PLOT AREA + HIGH-RESOLUTION HIDPI TRADINGVIEW CANVAS (Bricks + Grid + Supertrend + Forming Brick) */}
                 <div
                   ref={plotAreaRef}
                   className="absolute inset-y-0 left-0 right-20 sm:right-24 pointer-events-none border-r border-slate-200 dark:border-[#1B2134] overflow-hidden"
                 >
-                  {/* Crisp 1px Horizontal Price Grid Lines */}
-                  {yGridTicks.map((t, idx) => (
-                    <div
-                      key={idx}
-                      style={{ top: `${t.yPct}%` }}
-                      className="absolute left-0 right-0 border-b border-slate-200/80 dark:border-[#181E30]"
-                    />
-                  ))}
-
-                  {/* Vertical Brick Grid Columns (Pixel-distance aligned with bottom X-axis ruler) */}
-                  {(() => {
-                    const minGapPx = plotWidthPx < 480 ? 88 : 96;
-                    let lastPx = -Infinity;
-                    return visibleBricks.map(b => {
-                      const cx = brickIndexToPlotXPct(b.index);
-                      if (cx < 3 || cx > 97) return null;
-                      const xPx = (cx / 100) * plotWidthPx;
-                      if (xPx - lastPx < minGapPx) return null;
-                      lastPx = xPx;
-                      return (
-                        <div
-                          key={`vgrid-${b.index}`}
-                          style={{ left: `${cx}%` }}
-                          className="absolute top-0 bottom-0 border-l border-slate-200/70 dark:border-[#181E30]"
-                        />
-                      );
-                    });
-                  })()}
-
-                  {/* Crisp Precision Step Connector Line */}
-                  {visibleBricks.length > 1 && (
-                    <svg
-                      viewBox="0 0 100 100"
-                      preserveAspectRatio="none"
-                      shapeRendering="geometricPrecision"
-                      className="absolute inset-0 w-full h-full pointer-events-none z-5 overflow-visible"
-                    >
-                      <polyline
-                        fill="none"
-                        stroke="rgba(148, 163, 184, 0.22)"
-                        strokeWidth="1.25"
-                        vectorEffect="non-scaling-stroke"
-                        strokeDasharray="2 2"
-                        points={visibleBricks
-                          .map(b => `${brickIndexToPlotXPct(b.index).toFixed(2)},${priceToYPercent(b.close).toFixed(2)}`)
-                          .join(' ')}
-                      />
-                    </svg>
-                  )}
+                  <RenkoCanvasChart
+                    visibleBricks={visibleBricks}
+                    formingBrick={activeFormingBrick}
+                    showFormingBrick={activePan === 0}
+                    brickRunMeta={brickRunMeta}
+                    hilegaMilegaMap={hilegaMilegaMap}
+                    hilegaMilegaEnabled={indicatorsState.hilegaMilega.enabled}
+                    supertrendMap={supertrendMap}
+                    supertrendEnabled={indicatorsState.supertrend.enabled}
+                    yGridTicks={yGridTicks}
+                    plotSlotWidthPct={plotSlotWidthPct}
+                    computedBrickWidthPct={computedBrickWidthPct}
+                    isDenseBricks={isDenseBricks}
+                    chartDimension={chartDimension}
+                    showSignalLabels={showSignalLabels}
+                    isWaveActive={isWaveActive}
+                    activePan={activePan}
+                    hoveredBrickIdx={hoveredBrickIdx}
+                    newlyConfirmedIdx={newlyConfirmedIdx}
+                    cmp={activeSymbol.cmp}
+                    brickIndexToPlotXPct={brickIndexToPlotXPct}
+                    priceToYPercent={priceToYPercent}
+                    plotWidthPx={plotWidthPx}
+                  />
 
                   {visibleBricks.length === 0 && (
                     <div className="absolute inset-0 flex items-center justify-center z-20 pointer-events-none px-4">
@@ -4956,165 +5011,33 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                         </div>
                         <div className="text-[11px] text-slate-500 dark:text-[#7E88A8] mt-1">
                           {activeSymbol.cmp > 0
-                            ? `Waiting for confirmed Renko bricks (Brick $${fmtPrice(bs, activeSymbol.tick)})`
+                            ? `Waiting for confirmed Renko bricks (Brick $${fmtPrice(chartBrickSize, activeSymbol.tick)})`
                             : 'Fetching live broker candles and market feed'}
                         </div>
                       </div>
                     </div>
                   )}
 
-                  {/* Overlap-Free Renko Bricks (Supports 10 to 500+ Bricks Simultaneously) */}
-                  {visibleBricks.map((brick, i) => {
-                    const slotCenterPct = 1 + (i + 0.5) * plotSlotWidthPct;
-                    const slotLeftPct = slotCenterPct - computedBrickWidthPct / 2;
-                    const topVal = Math.max(brick.open, brick.close);
-                    const botVal = Math.min(brick.open, brick.close);
-                    const topPct = priceToYPercent(topVal);
-                    const botPct = priceToYPercent(botVal);
-                    const heightPct = Math.max(1.2, botPct - topPct);
-                    const isGreen = brick.direction === 1;
-                    const isHovered = hoveredBrickIdx === brick.index;
-                    const isLatestBrick = i === visibleBricks.length - 1 && activePan === 0;
-
-                    const meta = brickRunMeta[brick.index] || {
-                      runCount: 1,
-                      isReversal: false,
-                      signalType: null,
-                    };
-
-                    const showBrickSignal =
-                      showSignalLabels && meta.signalType && (!isWaveActive || isLatestBrick);
-
-                    const isNewlyConfirmed =
-                      newlyConfirmedIdx !== null &&
-                      newlyConfirmedIdx !== undefined &&
-                      brick.index === newlyConfirmedIdx;
-
-                    const hmPoint = indicatorsState.hilegaMilega.enabled
-                      ? hilegaMilegaMap.get(brick.index)
-                      : undefined;
-                    const hmCrossover = hmPoint?.crossover ?? null;
-                    const isHmCrossover = hmCrossover !== null;
-
-                    const is3D = chartDimension === '3d';
-                    const brickThemeClass = is3D
-                      ? isHmCrossover
-                        ? 'renko-brick-3d renko-brick-3d-crossover'
-                        : isGreen
-                        ? 'renko-brick-3d renko-brick-3d-bull'
-                        : 'renko-brick-3d renko-brick-3d-bear'
-                      : isHmCrossover
-                      ? 'renko-brick-2d renko-brick-2d-crossover'
-                      : isGreen
-                      ? 'renko-brick-2d renko-brick-2d-bull'
-                      : 'renko-brick-2d renko-brick-2d-bear';
-
+                  {/* Quiet Inline Supertrend Readout Corner Pill */}
+                  {indicatorsState.supertrend.enabled && visibleBricks.length > 0 && (() => {
+                    const refIdx = hoveredBrickIdx !== null ? hoveredBrickIdx : visibleBricks[visibleBricks.length - 1]?.index ?? null;
+                    const activeSt = refIdx !== null ? supertrendMap.get(refIdx) || null : null;
+                    if (!activeSt || activeSt.value === null) return null;
                     return (
-                      <div
-                        key={brick.index}
-                        onMouseEnter={() => setHoveredBrickIdx(brick.index)}
-                        title={
-                          isHmCrossover
-                            ? `HM ${hmCrossover === 'BULL' ? 'Bullish' : 'Bearish'} Crossover · #${brick.index} (${brick.time})`
-                            : undefined
-                        }
-                        style={{
-                          left: `${slotLeftPct}%`,
-                          top: `${topPct}%`,
-                          height: `${heightPct}%`,
-                          width: `${computedBrickWidthPct}%`,
-                          zIndex: isHovered ? 45 : 12 + (i % 10),
-                        }}
-                        className={`${brickThemeClass} ${isDenseBricks ? 'renko-brick-dense' : ''} group ${
-                          meta.isReversal && !isDenseBricks ? 'renko-brick-reversal' : ''
-                        } ${isNewlyConfirmed ? 'animate-brick-confirmed' : ''} ${
-                          isLatestBrick ? 'ring-1 ring-amber-400/90' : ''
-                        } ${isHovered ? 'ring-2 ring-white brightness-125' : ''}`}
-                      >
-                        {showBrickSignal && (
-                          <div
-                            className={`absolute left-1/2 -translate-x-1/2 ${
-                              meta.signalType === 'BUY' ? '-top-6' : '-bottom-6'
-                            } z-30 pointer-events-none flex flex-col items-center`}
-                          >
-                            <span
-                              className={`px-2 py-0.5 rounded text-[10px] font-sans font-extrabold whitespace-nowrap shadow border ${
-                                meta.signalType === 'BUY'
-                                  ? 'bg-emerald-500 text-slate-950 border-emerald-200'
-                                  : 'bg-rose-500 text-white border-rose-200'
-                              }`}
-                            >
-                              {meta.signalType === 'BUY' ? '▲ BUY 1' : '▼ SELL 1'}
-                            </span>
-                          </div>
-                        )}
-
-                        {showSignalLabels && meta.isReversal && !showBrickSignal && !isDenseBricks && (
-                          <span
-                            className={`absolute left-1/2 -translate-x-1/2 ${
-                              isGreen ? '-bottom-4 text-emerald-700 dark:text-emerald-300' : '-top-4 text-rose-700 dark:text-rose-300'
-                            } text-[10px] font-sans font-extrabold pointer-events-none`}
-                          >
-                            {isGreen ? '▲REV' : '▼REV'}
-                          </span>
-                        )}
+                      <div className="hidden sm:flex absolute top-2 left-2.5 z-18 items-center gap-2 text-[10.5px] font-sans tabular-nums text-slate-700 dark:text-slate-300 bg-white/90 dark:bg-[#0D101B]/85 border border-slate-200 dark:border-[#242B42] px-2 py-0.5 rounded-md shadow-xs">
+                        <span className="text-indigo-600 dark:text-[#818CF8] font-medium">
+                          Supertrend ({indicatorsState.supertrend.atrLength}, {indicatorsState.supertrend.factor})
+                        </span>
+                        <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">
+                          ·
+                        </span>
+                        <span className={activeSt.direction === 1 ? 'text-indigo-600 dark:text-[#A5B4FC] font-semibold' : 'text-rose-600 dark:text-rose-400 font-semibold'}>
+                          {activeSt.direction === 1 ? 'Bull' : 'Bear'} ${fmtPrice(activeSt.value, activeSymbol.tick)}
+                        </span>
                       </div>
                     );
-                  })}
-
-                  {/* Forming Renko Brick */}
-                  {activePan === 0 && activeSymbol.formingBrick && visibleBricks.length > 0 && (
-                    (() => {
-                      const fb = activeSymbol.formingBrick;
-                      const slotCenterPct = 1 + (visibleBricks.length + 0.5) * plotSlotWidthPct;
-                      const slotLeftPct = slotCenterPct - computedBrickWidthPct / 2;
-                      const topVal = Math.max(fb.open, fb.close);
-                      const botVal = Math.min(fb.open, fb.close);
-                      const topPct = priceToYPercent(topVal);
-                      const botPct = priceToYPercent(botVal);
-                      const heightPct = Math.max(1.5, botPct - topPct);
-                      const isFormingGreen = fb.direction === 1;
-
-                      return (
-                        <div
-                          style={{
-                            left: `${Math.min(97.5, slotLeftPct)}%`,
-                            top: `${topPct}%`,
-                            height: `${heightPct}%`,
-                            width: `${computedBrickWidthPct}%`,
-                            zIndex: 35,
-                          }}
-                          className={`absolute rounded-sm border border-dashed transition-all ${
-                            isFormingGreen
-                              ? 'bg-emerald-500/20 dark:bg-emerald-500/25 border-emerald-600 dark:border-emerald-300/90'
-                              : 'bg-rose-500/20 dark:bg-rose-500/25 border-rose-600 dark:border-rose-300/90'
-                          }`}
-                        >
-                          {!isDenseBricks && (
-                            <span className="absolute -top-5 left-1/2 -translate-x-1/2 px-1.5 rounded bg-amber-100 dark:bg-amber-500/25 border border-amber-400 dark:border-amber-400/60 text-amber-800 dark:text-amber-200 font-sans text-[10px] font-bold whitespace-nowrap tabular-nums">
-                              {fb.progressPct}%
-                            </span>
-                          )}
-                        </div>
-                      );
-                    })()
-                  )}
+                  })()}
                 </div>
-
-                {/* Supertrend Visual Chart Overlay (when toggled ON in Indicators menu) */}
-                {indicatorsState.supertrend.enabled && (
-                  <SupertrendOverlay
-                    visibleBricks={visibleBricks}
-                    supertrendMap={supertrendMap}
-                    brickIndexToPlotXPct={brickIndexToPlotXPct}
-                    priceToYPercent={priceToYPercent}
-                    atrLength={indicatorsState.supertrend.atrLength}
-                    factor={indicatorsState.supertrend.factor}
-                    fmtPrice={fmtPrice}
-                    tick={activeSymbol.tick}
-                    hoveredBrickIdx={hoveredBrickIdx}
-                  />
-                )}
 
                 {/* User Drawings & Measurement Layer */}
                 <ChartDrawingsOverlay
@@ -5371,26 +5294,22 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
                           </div>
                         </div>
                       ) : (
-                        lvl.trueYPct >= 1 && lvl.trueYPct <= 99 && (
+                        !lvl.isCmp && lvl.trueYPct >= 1 && lvl.trueYPct <= 99 && (
                           <div
                             style={{ top: `${lvl.trueYPct}%` }}
-                            className={`absolute left-2 right-20 sm:right-24 ${lvl.lineClass} ${
-                              lvl.isCmp ? 'z-20' : 'z-15'
-                            } pointer-events-none flex items-center`}
+                            className={`absolute left-2 right-20 sm:right-24 ${lvl.lineClass} z-15 pointer-events-none flex items-center`}
                           >
-                            {!lvl.isCmp && (
-                              <span
-                                className={`ml-2 -translate-y-1/2 px-2 py-0.5 rounded text-[10px] sm:text-[10.5px] font-sans font-extrabold whitespace-nowrap tabular-nums shadow ${
-                                  lvl.id === 'high23h'
-                                    ? 'bg-fuchsia-50/95 dark:bg-fuchsia-950/95 text-fuchsia-700 dark:text-fuchsia-100 border border-fuchsia-300 dark:border-fuchsia-400/75'
-                                    : lvl.id === 'low23h'
-                                    ? 'bg-sky-50/95 dark:bg-sky-950/95 text-sky-700 dark:text-sky-100 border border-sky-300 dark:border-sky-400/75'
-                                    : lvl.badgeClass || 'bg-white/95 dark:bg-slate-900/90 text-gray-900 dark:text-white border border-gray-300 dark:border-slate-600'
-                                }`}
-                              >
-                                {lvl.label}
-                              </span>
-                            )}
+                            <span
+                              className={`ml-2 -translate-y-1/2 px-2 py-0.5 rounded text-[10px] sm:text-[10.5px] font-sans font-extrabold whitespace-nowrap tabular-nums shadow ${
+                                lvl.id === 'high23h'
+                                  ? 'bg-fuchsia-50/95 dark:bg-fuchsia-950/95 text-fuchsia-700 dark:text-fuchsia-100 border border-fuchsia-300 dark:border-fuchsia-400/75'
+                                  : lvl.id === 'low23h'
+                                  ? 'bg-sky-50/95 dark:bg-sky-950/95 text-sky-700 dark:text-sky-100 border border-sky-300 dark:border-sky-400/75'
+                                  : lvl.badgeClass || 'bg-white/95 dark:bg-slate-900/90 text-gray-900 dark:text-white border border-gray-300 dark:border-slate-600'
+                              }`}
+                            >
+                              {lvl.label}
+                            </span>
                           </div>
                         )
                       )}
@@ -6348,18 +6267,18 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
 
       {/* BOTTOM 3-PART EXECUTION DOCK (Matches Reference: Sell market | Panel | Buy market) */}
       {!chartFullscreen && !embedded && (
-        <div className="shrink-0 flex items-stretch gap-2.5 pt-0.5">
+        <div className="shrink-0 flex items-stretch gap-2">
           <button
             type="button"
             disabled={submittingManualOrder || emergencyStop}
             onClick={() => void submitChartLimitOrderDirect('SELL', undefined, 'MARKET', dockLot1)}
             title={`Instant SELL MARKET (${dockLot1} Lots)`}
-            className="flex-1 py-2 px-3 rounded-xl border border-rose-300 bg-rose-50 hover:bg-rose-100 dark:border-[#6B2639] dark:bg-[#22121B] dark:hover:bg-[#2D1723] text-center transition cursor-pointer disabled:opacity-50"
+            className="flex-1 py-1.5 px-3 rounded-xl border border-rose-300 bg-rose-50 hover:bg-rose-100 dark:border-[#6B2639] dark:bg-[#22121B] dark:hover:bg-[#2D1723] text-center transition cursor-pointer disabled:opacity-50"
           >
-            <div className="text-[11.5px] font-bold text-rose-700 dark:text-[#FB7185]">
+            <div className="text-[11px] font-bold text-rose-700 dark:text-[#FB7185] leading-tight">
               Sell market
             </div>
-            <div className="text-xs font-extrabold tabular-nums text-rose-800 dark:text-[#FDA4AF] mt-0.5">
+            <div className="text-xs font-extrabold tabular-nums text-rose-800 dark:text-[#FDA4AF] mt-0.5 leading-tight">
               {fmtPrice(activeSymbol.bid || activeSymbol.cmp, activeSymbol.tick)}
             </div>
           </button>
@@ -6388,12 +6307,12 @@ const RenkoMonitorWorkspace: React.FC<RenkoMonitorWorkspaceProps> = ({
             disabled={submittingManualOrder || emergencyStop}
             onClick={() => void submitChartLimitOrderDirect('BUY', undefined, 'MARKET', dockLot1)}
             title={`Instant BUY MARKET (${dockLot1} Lots)`}
-            className="flex-1 py-2 px-3 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 dark:border-[#1E5643] dark:bg-[#10241F] dark:hover:bg-[#153029] text-center transition cursor-pointer disabled:opacity-50"
+            className="flex-1 py-1.5 px-3 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 dark:border-[#1E5643] dark:bg-[#10241F] dark:hover:bg-[#153029] text-center transition cursor-pointer disabled:opacity-50"
           >
-            <div className="text-[11.5px] font-bold text-emerald-700 dark:text-[#34D399]">
+            <div className="text-[11px] font-bold text-emerald-700 dark:text-[#34D399] leading-tight">
               Buy market
             </div>
-            <div className="text-xs font-extrabold tabular-nums text-emerald-800 dark:text-[#6EE7B7] mt-0.5">
+            <div className="text-xs font-extrabold tabular-nums text-emerald-800 dark:text-[#6EE7B7] mt-0.5 leading-tight">
               {fmtPrice(activeSymbol.ask || activeSymbol.cmp, activeSymbol.tick)}
             </div>
           </button>

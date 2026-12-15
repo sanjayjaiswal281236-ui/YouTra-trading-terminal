@@ -904,6 +904,10 @@ function hasConnectedPrimaryCapitalPortfolio() {
 function getPrimaryExnessPortfolio() {
   return portfolios.find((p: any) => p.brokerType === "EXNESS" && !p.manuallyDisconnected && p.connected && Boolean(getExnessCredsForPortfolio(p))) || portfolios.find((p: any) => p.brokerType === "EXNESS" && !p.manuallyDisconnected && Boolean(getExnessCredsForPortfolio(p))) || portfolios.find((p: any) => p.brokerType === "EXNESS" && !p.manuallyDisconnected) || null;
 }
+function hasConnectablePrimaryExnessPortfolio() {
+  const ex = getPrimaryExnessPortfolio();
+  return Boolean(ex && !ex.manuallyDisconnected && getExnessCredsForPortfolio(ex));
+}
 function getPrimaryDhanPortfolio() {
   return portfolios.find((p: any) => p.brokerType === "DHAN" && !p.manuallyDisconnected && p.connected && Boolean(getDhanCredsForPortfolio(p))) || portfolios.find((p: any) => p.brokerType === "DHAN" && !p.manuallyDisconnected && Boolean(getDhanCredsForPortfolio(p))) || portfolios.find((p: any) => p.brokerType === "DHAN" && !p.manuallyDisconnected) || null;
 }
@@ -11595,6 +11599,7 @@ function resolveAppEpicFromExnessInstrument(exInstrument: any) {
   return null;
 }
 const lastExnessCandleWarnTs: Record<string, number> = {};
+const lastExnessLiveM1QuoteTs: Record<string, number> = {};
 async function syncExnessCandlesAndQuoteForSymbol(creds: any, epic: any, exInstrument: any, cond: any, forceFull = false, forceBoundary = false) {
   const sym = symbolsState[epic];
   if (!sym) return false;
@@ -11608,156 +11613,194 @@ async function syncExnessCandlesAndQuoteForSymbol(creds: any, epic: any, exInstr
     return candleCacheSource[epic] === "EXNESS";
   }
   const existingBars = candleCache[epic] || [];
+  const isSelectedChartEpic = epic === selectedEpicState;
   const hasRecentGap = candleCacheSource[epic] === "EXNESS" && hasUnexpectedRecentCandleGap(epic, existingBars);
   const needsBackfill = candleCacheSource[epic] === "EXNESS" && (existingBars.length < 180 || hasRecentGap) && nowMs - (lastExnessFullBackfillAttemptTs[epic] || 0) >= (hasRecentGap ? 9e4 : 6e5);
   const isInitialLoad = forceFull || candleCacheSource[epic] !== "EXNESS" || existingBars.length < 40 || needsBackfill;
   const lastFetch = lastExnessCandleFetchTs[epic] || 0;
-  if (!isInitialLoad && !shouldBypassCandleFetchCooldown(epic, lastFetch, 25e3, nowMs, forceBoundary)) {
+  const m15CooldownMs = isSelectedChartEpic ? 15e3 : 30e3;
+  const m15Due = isInitialLoad || shouldBypassCandleFetchCooldown(epic, lastFetch, m15CooldownMs, nowMs, forceBoundary);
+  const lastM1Quote = lastExnessLiveM1QuoteTs[epic] || 0;
+  const liveQuoteDue = isInitialLoad || (isSelectedChartEpic && nowMs - lastM1Quote >= 6e3);
+  if (!m15Due && !liveQuoteDue) {
     return candleCacheSource[epic] === "EXNESS";
   }
   try {
-    const count = isInitialLoad ? 640 : 20;
-    if (isInitialLoad) {
-      lastExnessFullBackfillAttemptTs[epic] = nowMs;
+    let bidRes: any = { ok: false, candles: [] };
+    if (m15Due) {
+      const count = isInitialLoad ? 540 : 20;
+      if (isInitialLoad) {
+        lastExnessFullBackfillAttemptTs[epic] = nowMs;
+      }
+      bidRes = await getExnessCandles(creds, { instrument: exInstrument, timeframe: "M15", count, priceType: "bid" });
+      if (!bidRes.ok || bidRes.candles.length === 0) {
+        if (nowMs - (lastExnessCandleWarnTs[epic] || 0) >= 6e4) {
+          lastExnessCandleWarnTs[epic] = nowMs;
+          addLog("WARN", "EXNESS-CANDLES", epic, `Exness candle sync failed for ${exInstrument} (status=${bidRes.status || 0}, error=${bidRes.error || "empty candles"}).${sym.yahooTicker ? ` Falling back to Yahoo ${sym.yahooTicker}.` : ""}`);
+        }
+        if (((candleCache[epic]?.length || 0) === 0 || sym.cmp <= 0) && sym.yahooTicker) {
+          await fetchLiveMarketDataForSymbol(epic, forceBoundary);
+        }
+        return candleCacheSource[epic] === "EXNESS";
+      }
+      lastExnessCandleFetchTs[epic] = nowMs;
     }
-    const shouldFetchAskSpread = isInitialLoad || !sym.spread || nowMs - (lastExnessAskFetchTs[epic] || 0) >= 18e4;
-    const bidRes: any = await getExnessCandles(creds, { instrument: exInstrument, timeframe: "M15", count, priceType: "bid" });
-    const askRes: any = shouldFetchAskSpread && getExnessRateLimitRemainingMs() === 0 ? await getExnessCandles(creds, { instrument: exInstrument, timeframe: "M1", count: 3, priceType: "ask" }).catch(() => ({ ok: false, error: "" })) : { ok: false, error: "" };
-    if (askRes.ok) {
+
+    // Fast live intra-bar quote refresh via M1 candles for active chart (and spread refresh)
+    const shouldFetchM1Bid = liveQuoteDue && getExnessRateLimitRemainingMs() === 0;
+    const askCooldownMs = isSelectedChartEpic ? 6e4 : 18e4;
+    const shouldFetchAskSpread = isInitialLoad || !sym.spread || nowMs - (lastExnessAskFetchTs[epic] || 0) >= askCooldownMs;
+    const m1BidRes: any = shouldFetchM1Bid
+      ? await getExnessCandles(creds, { instrument: exInstrument, timeframe: "M1", count: 2, priceType: "bid" }).catch(() => ({ ok: false, candles: [] }))
+      : { ok: false, candles: [] };
+    if (m1BidRes.ok && m1BidRes.candles.length > 0) {
+      lastExnessLiveM1QuoteTs[epic] = nowMs;
+    }
+    const askRes: any = shouldFetchAskSpread && getExnessRateLimitRemainingMs() === 0
+      ? await getExnessCandles(creds, { instrument: exInstrument, timeframe: "M1", count: 2, priceType: "ask" }).catch(() => ({ ok: false, error: "" }))
+      : { ok: false, error: "" };
+    if (askRes.ok && askRes.candles?.length > 0) {
       lastExnessAskFetchTs[epic] = nowMs;
     }
-    if (!bidRes.ok || bidRes.candles.length === 0) {
-      if (nowMs - (lastExnessCandleWarnTs[epic] || 0) >= 6e4) {
-        lastExnessCandleWarnTs[epic] = nowMs;
-        addLog("WARN", "EXNESS-CANDLES", epic, `Exness candle sync failed for ${exInstrument} (status=${bidRes.status || 0}, error=${bidRes.error || "empty candles"}).${sym.yahooTicker ? ` Falling back to Yahoo ${sym.yahooTicker}.` : ""}`);
+
+    if (m15Due && bidRes.ok && bidRes.candles.length > 0) {
+      const snapExnessBarTsSec = (msVal: any) => {
+        const rawSec = Math.floor(Number(msVal || 0) / 1e3);
+        if (!Number.isFinite(rawSec) || rawSec <= 0) return 0;
+        const rem = rawSec % BAR_INTERVAL_SEC;
+        if (rem === 0) return rawSec;
+        if (rem <= 30) return rawSec - rem;
+        if (rem >= BAR_INTERVAL_SEC - 30) return rawSec + (BAR_INTERVAL_SEC - rem);
+        return Math.floor(rawSec / BAR_INTERVAL_SEC) * BAR_INTERVAL_SEC;
+      };
+      const dedupMap = /* @__PURE__ */ new Map();
+      for (let idx = 0; idx < bidRes.candles.length; idx++) {
+        const c = bidRes.candles[idx];
+        const tsSec = snapExnessBarTsSec(c.timestamp);
+        if (tsSec <= 0) continue;
+        dedupMap.set(tsSec, { timestamp: tsSec, open: c.open, high: c.high, low: c.low, close: c.close, confirmed: false });
       }
-      if (((candleCache[epic]?.length || 0) === 0 || sym.cmp <= 0) && sym.yahooTicker) {
-        await fetchLiveMarketDataForSymbol(epic, forceBoundary);
-      }
-      return candleCacheSource[epic] === "EXNESS";
-    }
-    lastExnessCandleFetchTs[epic] = nowMs;
-    const snapExnessBarTsSec = (msVal: any) => {
-      const rawSec = Math.floor(Number(msVal || 0) / 1e3);
-      if (!Number.isFinite(rawSec) || rawSec <= 0) return 0;
-      const rem = rawSec % BAR_INTERVAL_SEC;
-      if (rem === 0) return rawSec;
-      if (rem <= 30) return rawSec - rem;
-      if (rem >= BAR_INTERVAL_SEC - 30) return rawSec + (BAR_INTERVAL_SEC - rem);
-      return Math.floor(rawSec / BAR_INTERVAL_SEC) * BAR_INTERVAL_SEC;
-    };
-    const dedupMap = /* @__PURE__ */ new Map();
-    for (let idx = 0; idx < bidRes.candles.length; idx++) {
-      const c = bidRes.candles[idx];
-      const tsSec = snapExnessBarTsSec(c.timestamp);
-      if (tsSec <= 0) continue;
-      dedupMap.set(tsSec, { timestamp: tsSec, open: c.open, high: c.high, low: c.low, close: c.close, confirmed: false });
-    }
-    const sortedSnappedBars = Array.from(dedupMap.values()).sort((a: any, b: any) => a.timestamp - b.timestamp);
-    const parsedBars = sortedSnappedBars.map((b: any, idx: any) => ({
-      ...b,
-      confirmed: isCandleBarConfirmed(b.timestamp, idx === sortedSnappedBars.length - 1, nowSec)
-    }));
-    if (isInitialLoad) {
-      const switchedFromOther = candleCacheSource[epic] !== "EXNESS";
-      const existingLatestTs = !switchedFromOther && existingBars.length > 0 ? existingBars[existingBars.length - 1].timestamp : 0;
-      const newLatestTs = parsedBars.length > 0 ? parsedBars[parsedBars.length - 1].timestamp : 0;
-      if (switchedFromOther) {
-        candleCache[epic] = parsedBars.slice(-2e3);
-        candleCacheSource[epic] = "EXNESS";
-        if (!(waveStates[epic]?.waveId && waveStates[epic]?.frozenBrickSize > 0)) {
-          sym.brickSize = 0;
-        }
-        lastEvaluatedConfirmedBrickIdx[epic] = 0;
-      } else if (newLatestTs >= existingLatestTs - BAR_INTERVAL_SEC) {
-        const mergedByTs = new Map<number, any>();
-        for (const bar of existingBars) {
-          mergedByTs.set(bar.timestamp, bar);
-        }
-        for (const bar of parsedBars) {
-          const prev = mergedByTs.get(bar.timestamp);
-          if (!prev || !prev.confirmed || bar.timestamp >= newLatestTs - BAR_INTERVAL_SEC) {
+      const sortedSnappedBars = Array.from(dedupMap.values()).sort((a: any, b: any) => a.timestamp - b.timestamp);
+      const parsedBars = sortedSnappedBars.map((b: any, idx: any) => ({
+        ...b,
+        confirmed: isCandleBarConfirmed(b.timestamp, idx === sortedSnappedBars.length - 1, nowSec)
+      }));
+      if (isInitialLoad) {
+        const switchedFromOther = candleCacheSource[epic] !== "EXNESS";
+        const existingLatestTs = !switchedFromOther && existingBars.length > 0 ? existingBars[existingBars.length - 1].timestamp : 0;
+        const newLatestTs = parsedBars.length > 0 ? parsedBars[parsedBars.length - 1].timestamp : 0;
+        if (switchedFromOther || existingLatestTs <= 0 || existingBars.length < 40 || newLatestTs < existingLatestTs - BAR_INTERVAL_SEC) {
+          candleCache[epic] = parsedBars.slice(-2e3);
+          candleCacheSource[epic] = "EXNESS";
+          if (!(waveStates[epic]?.waveId && waveStates[epic]?.frozenBrickSize > 0)) {
+            sym.brickSize = 0;
+          }
+          lastEvaluatedConfirmedBrickIdx[epic] = 0;
+        } else {
+          const mergedByTs = new Map<number, any>();
+          for (const bar of existingBars) {
             mergedByTs.set(bar.timestamp, bar);
           }
-        }
-        candleCache[epic] = Array.from(mergedByTs.values()).sort((a: any, b: any) => a.timestamp - b.timestamp).slice(-2e3);
-        candleCacheSource[epic] = "EXNESS";
-      }
-    } else {
-      const existing = candleCache[epic];
-      const latestTs = parsedBars[parsedBars.length - 1].timestamp;
-      for (const bar of parsedBars) {
-        const barConfirmed = isCandleBarConfirmed(bar.timestamp, bar.timestamp >= latestTs, nowSec);
-        const idx = existing.findIndex((c: any) => c.timestamp === bar.timestamp);
-        if (idx >= 0) {
-          if (!existing[idx].confirmed) {
-            existing[idx] = { ...bar, confirmed: barConfirmed };
-          }
-        } else {
-          existing.push({ ...bar, confirmed: barConfirmed });
-        }
-      }
-      existing.sort((a: any, b: any) => a.timestamp - b.timestamp);
-      if (existing.length > 2e3) {
-        candleCache[epic] = existing.slice(-2e3);
-      }
-    }
-    updateFetched15mBucketAfterSync(epic, nowMs);
-    if ((candleCache[epic]?.length || 0) < 40 && sym.yahooTicker && nowMs - (lastYahooCandleFetchTs[epic] || 0) >= 6e5) {
-      try {
-        lastYahooCandleFetchTs[epic] = nowMs;
-        const yUrl = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym.yahooTicker)}?interval=15m&range=60d`;
-        const yRes = await fetch(yUrl, { headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36" } });
-        if (yRes.ok) {
-          const yData = await yRes.json();
-          const yResult = yData?.chart?.result?.[0];
-          const yQuote = yResult?.indicators?.quote?.[0] || {};
-          const yBars = normalizeYahoo15mCandles(
-            yResult?.timestamp || [],
-            yQuote.open || [],
-            yQuote.high || [],
-            yQuote.low || [],
-            yQuote.close || [],
-            nowSec
-          );
-          if (yBars.length > 0) {
-            const earliestExTs = candleCache[epic]?.[0]?.timestamp || Number.MAX_SAFE_INTEGER;
-            const olderSeed = yBars.filter((b: any) => b.timestamp < earliestExTs && b.confirmed !== false);
-            if (olderSeed.length > 0) {
-              candleCache[epic] = [...olderSeed, ...(candleCache[epic] || [])].slice(-2e3);
+          for (const bar of parsedBars) {
+            const prev = mergedByTs.get(bar.timestamp);
+            if (!prev || !prev.confirmed || bar.timestamp >= newLatestTs - BAR_INTERVAL_SEC) {
+              mergedByTs.set(bar.timestamp, bar);
             }
           }
+          candleCache[epic] = Array.from(mergedByTs.values()).sort((a: any, b: any) => a.timestamp - b.timestamp).slice(-2e3);
+          candleCacheSource[epic] = "EXNESS";
         }
-      } catch {
+      } else {
+        const existing = candleCache[epic];
+        const latestTs = parsedBars[parsedBars.length - 1].timestamp;
+        for (const bar of parsedBars) {
+          const barConfirmed = isCandleBarConfirmed(bar.timestamp, bar.timestamp >= latestTs, nowSec);
+          const idx = existing.findIndex((c: any) => c.timestamp === bar.timestamp);
+          if (idx >= 0) {
+            if (!existing[idx].confirmed) {
+              existing[idx] = { ...bar, confirmed: barConfirmed };
+            }
+          } else {
+            existing.push({ ...bar, confirmed: barConfirmed });
+          }
+        }
+        // Promote any trailing unconfirmed bars whose 15m close boundary has cleanly passed
+        for (let idx = Math.max(0, existing.length - 8); idx < existing.length; idx++) {
+          const eb = existing[idx];
+          if (!eb.confirmed && eb.timestamp < latestTs && isLiveBarConfirmed(eb.timestamp, nowSec)) {
+            existing[idx] = { ...eb, confirmed: true };
+          }
+        }
+        existing.sort((a: any, b: any) => a.timestamp - b.timestamp);
+        if (existing.length > 2e3) {
+          candleCache[epic] = existing.slice(-2e3);
+        }
+      }
+      updateFetched15mBucketAfterSync(epic, nowMs);
+      if ((candleCache[epic]?.length || 0) < 40 && sym.yahooTicker && nowMs - (lastYahooCandleFetchTs[epic] || 0) >= 6e5) {
+        try {
+          lastYahooCandleFetchTs[epic] = nowMs;
+          const yUrl = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym.yahooTicker)}?interval=15m&range=60d`;
+          const yRes = await fetch(yUrl, { headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36" } });
+          if (yRes.ok) {
+            const yData = await yRes.json();
+            const yResult = yData?.chart?.result?.[0];
+            const yQuote = yResult?.indicators?.quote?.[0] || {};
+            const yBars = normalizeYahoo15mCandles(
+              yResult?.timestamp || [],
+              yQuote.open || [],
+              yQuote.high || [],
+              yQuote.low || [],
+              yQuote.close || [],
+              nowSec
+            );
+            if (yBars.length > 0) {
+              const earliestExTs = candleCache[epic]?.[0]?.timestamp || Number.MAX_SAFE_INTEGER;
+              const olderSeed = yBars.filter((b: any) => b.timestamp < earliestExTs && b.confirmed !== false);
+              if (olderSeed.length > 0) {
+                candleCache[epic] = [...olderSeed, ...(candleCache[epic] || [])].slice(-2e3);
+              }
+            }
+          }
+        } catch {
+        }
       }
     }
-    const latestBidBar = bidRes.candles[bidRes.candles.length - 1];
-    const latestAskPrice = askRes.ok && askRes.candles.length > 0 ? askRes.candles[askRes.candles.length - 1].close : 0;
-    const tick = cond.pointDigits >= 0 ? Number((10 ** -cond.pointDigits).toFixed(Math.min(8, cond.pointDigits))) : sym.tick;
-    if (tick > 0 && sym.isCustom) {
-      sym.tick = tick;
-    }
-    const liveBid = rnd(latestBidBar.close, sym.tick);
-    const prevRealSpread = Number.isFinite(sym.spread) && sym.spread > sym.tick ? sym.spread : 0;
-    const estSpread = Math.max(sym.tick, latestAskPrice > liveBid ? latestAskPrice - liveBid : prevRealSpread || sym.tick * 2);
-    const liveAsk = rnd(latestAskPrice > liveBid ? latestAskPrice : liveBid + estSpread, sym.tick);
-    const liveCmp = rnd((liveBid + liveAsk) / 2, sym.tick);
-    sym.bid = liveBid;
-    sym.ask = liveAsk;
-    sym.cmp = liveCmp;
-    sym.spread = rnd(Math.max(sym.tick, liveAsk - liveBid), sym.tick);
-    sym.dataSource = "EXNESS";
-    sym.dataSourceLabel = "EXNESS LIVE DATA";
-    capitalQuoteTimestamps[epic] = nowMs;
-    const cacheArr = candleCache[epic];
-    if (cacheArr.length > 2) {
-      const refIdx = Math.max(0, cacheArr.length - 96);
-      const refPx = cacheArr[refIdx]?.close || liveCmp;
-      if (refPx > 0) {
-        sym.change24h = Number(((liveCmp - refPx) / refPx * 100).toFixed(2));
+
+    const latestM15Bar = bidRes.ok && bidRes.candles.length > 0 ? bidRes.candles[bidRes.candles.length - 1] : null;
+    const latestM1Bar = m1BidRes.ok && m1BidRes.candles.length > 0 ? m1BidRes.candles[m1BidRes.candles.length - 1] : null;
+    const rawBidClose =
+      latestM1Bar && (!latestM15Bar || latestM1Bar.timestamp >= latestM15Bar.timestamp)
+        ? latestM1Bar.close
+        : latestM15Bar?.close || (sym.bid > 0 ? sym.bid : 0);
+    if (rawBidClose > 0) {
+      const latestAskPrice = askRes.ok && askRes.candles?.length > 0 ? askRes.candles[askRes.candles.length - 1].close : 0;
+      const tick = cond.pointDigits >= 0 ? Number((10 ** -cond.pointDigits).toFixed(Math.min(8, cond.pointDigits))) : sym.tick;
+      if (tick > 0 && sym.isCustom) {
+        sym.tick = tick;
+      }
+      const liveBid = rnd(rawBidClose, sym.tick);
+      const prevRealSpread = Number.isFinite(sym.spread) && sym.spread > sym.tick ? sym.spread : 0;
+      const estSpread = Math.max(sym.tick, latestAskPrice > liveBid ? latestAskPrice - liveBid : prevRealSpread || sym.tick * 2);
+      const liveAsk = rnd(latestAskPrice > liveBid ? latestAskPrice : liveBid + estSpread, sym.tick);
+      const liveCmp = rnd((liveBid + liveAsk) / 2, sym.tick);
+      sym.bid = liveBid;
+      sym.ask = liveAsk;
+      sym.cmp = liveCmp;
+      sym.spread = rnd(Math.max(sym.tick, liveAsk - liveBid), sym.tick);
+      sym.dataSource = "EXNESS";
+      sym.dataSourceLabel = "EXNESS LIVE DATA";
+      capitalQuoteTimestamps[epic] = nowMs;
+      const cacheArr = candleCache[epic];
+      if (cacheArr.length > 2) {
+        const refIdx = Math.max(0, cacheArr.length - 96);
+        const refPx = cacheArr[refIdx]?.close || liveCmp;
+        if (refPx > 0) {
+          sym.change24h = Number(((liveCmp - refPx) / refPx * 100).toFixed(2));
+        }
       }
     }
-    return true;
+    return candleCacheSource[epic] === "EXNESS" || (candleCache[epic]?.length || 0) > 0;
   } catch (err: any) {
     if (nowMs - (lastExnessCandleWarnTs[epic] || 0) >= 6e4) {
       lastExnessCandleWarnTs[epic] = nowMs;
@@ -11924,10 +11967,15 @@ async function syncPrimaryExnessBrokerState(forceCandles = false, forceBoundary 
       }
       const updatedCreds = getExnessCredsForPortfolio(exAcct) || creds;
       const allEpics = getActiveEpics().filter((ep: any) => getSymbolOwnerBroker(ep) === "EXNESS").sort((a: any, b: any) => {
+        const aSelected = a === selectedEpicState ? 0 : 1;
+        const bSelected = b === selectedEpicState ? 0 : 1;
+        if (aSelected !== bSelected) return aSelected - bSelected;
         const aMissing = (symbolsState[a]?.cmp || 0) <= 0 || (candleCache[a]?.length || 0) === 0 ? 0 : 1;
         const bMissing = (symbolsState[b]?.cmp || 0) <= 0 || (candleCache[b]?.length || 0) === 0 ? 0 : 1;
-        return aMissing - bMissing;
+        if (aMissing !== bMissing) return aMissing - bMissing;
+        return (lastExnessCandleFetchTs[a] || 0) - (lastExnessCandleFetchTs[b] || 0);
       });
+      let initialBackfillsDone = 0;
       for (let idxEp = 0; idxEp < allEpics.length; idxEp++) {
         const ep = allEpics[idxEp];
         try {
@@ -11938,6 +11986,10 @@ async function syncPrimaryExnessBrokerState(forceCandles = false, forceBoundary 
             if (((candleCache[ep]?.length || 0) === 0 || sym.cmp <= 0) && sym.yahooTicker) {
               await fetchLiveMarketDataForSymbol(ep, forceBoundary);
             }
+            continue;
+          }
+          const isColdNeed = candleCacheSource[ep] !== "EXNESS" || (candleCache[ep]?.length || 0) < 40;
+          if (isColdNeed && ep !== selectedEpicState && initialBackfillsDone >= 2 && !forceCandles) {
             continue;
           }
           const prevFetchTs = lastExnessCandleFetchTs[ep] || 0;
@@ -11958,6 +12010,9 @@ async function syncPrimaryExnessBrokerState(forceCandles = false, forceBoundary 
           sym.dealSizeIncrement = specs.minSizeIncrement;
           sym.maxDealSize = specs.maxDealSize;
           const candleOk = await syncExnessCandlesAndQuoteForSymbol(updatedCreds, ep, mapped.instrument, cond, forceCandles, forceBoundary);
+          if (isColdNeed && (lastExnessCandleFetchTs[ep] || 0) > prevFetchTs) {
+            initialBackfillsDone += 1;
+          }
           if (sym.bid > 0 && sym.ask > 0) {
             const liveSpread = rnd(Math.max(sym.tick, sym.ask - sym.bid), sym.tick);
             sym.spread = liveSpread;
@@ -11974,7 +12029,7 @@ async function syncPrimaryExnessBrokerState(forceCandles = false, forceBoundary 
             }
           }
           if ((lastExnessCandleFetchTs[ep] || 0) > prevFetchTs && idxEp < allEpics.length - 1) {
-            await new Promise((resolve: any) => setTimeout(resolve, 220));
+            await new Promise((resolve: any) => setTimeout(resolve, 260));
           }
         } catch {
         }
@@ -12117,11 +12172,16 @@ async function syncExnessInstrumentsForAllConnected(forceCandles = false, forceB
       const creds = getExnessCredsForPortfolio(exAcct);
       if (!creds) return;
       const exEpics = getActiveEpics().filter((ep: any) => getSymbolOwnerBroker(ep) === "EXNESS").sort((a: any, b: any) => {
+        const aSelected = a === selectedEpicState ? 0 : 1;
+        const bSelected = b === selectedEpicState ? 0 : 1;
+        if (aSelected !== bSelected) return aSelected - bSelected;
         const aMissing = (symbolsState[a]?.cmp || 0) <= 0 || (candleCache[a]?.length || 0) === 0 ? 0 : 1;
         const bMissing = (symbolsState[b]?.cmp || 0) <= 0 || (candleCache[b]?.length || 0) === 0 ? 0 : 1;
-        return aMissing - bMissing;
+        if (aMissing !== bMissing) return aMissing - bMissing;
+        return (lastExnessCandleFetchTs[a] || 0) - (lastExnessCandleFetchTs[b] || 0);
       });
       if (exEpics.length === 0) return;
+      let initialBackfillsDone = 0;
       for (let idxEp = 0; idxEp < exEpics.length; idxEp++) {
         const ep = exEpics[idxEp];
         try {
@@ -12132,6 +12192,10 @@ async function syncExnessInstrumentsForAllConnected(forceCandles = false, forceB
             if (((candleCache[ep]?.length || 0) === 0 || sym.cmp <= 0) && sym.yahooTicker) {
               await fetchLiveMarketDataForSymbol(ep, forceBoundary);
             }
+            continue;
+          }
+          const isColdNeed = candleCacheSource[ep] !== "EXNESS" || (candleCache[ep]?.length || 0) < 40;
+          if (isColdNeed && ep !== selectedEpicState && initialBackfillsDone >= 2 && !forceCandles) {
             continue;
           }
           const prevFetchTs = lastExnessCandleFetchTs[ep] || 0;
@@ -12152,6 +12216,9 @@ async function syncExnessInstrumentsForAllConnected(forceCandles = false, forceB
           sym.dealSizeIncrement = specs.minSizeIncrement;
           sym.maxDealSize = specs.maxDealSize;
           const candleOk = await syncExnessCandlesAndQuoteForSymbol(creds, ep, mapped.instrument, cond, forceCandles, forceBoundary);
+          if (isColdNeed && (lastExnessCandleFetchTs[ep] || 0) > prevFetchTs) {
+            initialBackfillsDone += 1;
+          }
           if (sym.bid > 0 && sym.ask > 0) {
             const liveSpread = rnd(Math.max(sym.tick, sym.ask - sym.bid), sym.tick);
             sym.spread = liveSpread;
@@ -12168,7 +12235,7 @@ async function syncExnessInstrumentsForAllConnected(forceCandles = false, forceB
             }
           }
           if ((lastExnessCandleFetchTs[ep] || 0) > prevFetchTs && idxEp < exEpics.length - 1) {
-            await new Promise((resolve: any) => setTimeout(resolve, 220));
+            await new Promise((resolve: any) => setTimeout(resolve, 260));
           }
         } catch {
         }
@@ -12262,7 +12329,7 @@ async function syncAllLiveMarkets(options?: any) {
           });
         }
       } else {
-        if (getPrimaryExnessPortfolio()?.connected) {
+        if (hasConnectablePrimaryExnessPortfolio()) {
           await syncExnessInstrumentsForAllConnected(false, forceBoundary);
         }
         const dhanSynced = await syncPrimaryDhanBrokerState(false, forceBoundary);
@@ -12401,8 +12468,12 @@ function isTradingWorkerEnabled() {
 }
 async function ensureBrokerConnectedSelfHeal() {
   if (activeTestBrokerAdapter || isShuttingDown) return true;
+  if (hasConnectablePrimaryExnessPortfolio() && !getPrimaryExnessPortfolio()?.connected) {
+    void syncSecondaryMemberAccounts(true).catch(() => {
+    });
+  }
   const acct = getPrimaryCapitalPortfolio();
-  if (!acct) return false;
+  if (!acct) return hasConnectablePrimaryExnessPortfolio();
   if (acct.connected && authStatus === "CONNECTED" && acct.cst && acct.securityToken) {
     brokerReconnectAttemptCount = 0;
     return true;
@@ -13076,7 +13147,7 @@ class ReadOnlyCapitalMarketDataService {
     }
     const runReadOnlyMultiBrokerSync = async (forceBoundary = false) => {
       await this.syncOnce({ forceBoundary }).catch(() => false);
-      if (getPrimaryExnessPortfolio()?.connected) {
+      if (hasConnectablePrimaryExnessPortfolio()) {
         if (!hasConnectedPrimaryCapitalPortfolio()) {
           await syncPrimaryExnessBrokerState(false, forceBoundary, true).catch(() => false);
         } else {
@@ -13767,26 +13838,30 @@ class ManualCapitalExecutionService {
 const manualCapitalExecutionService = new ManualCapitalExecutionService();
 app.get("/api/bot/status", (req: any, res: any) => {
   try {
+    const reqSelectedEpic = String(req.query?.selectedEpic || "").trim().toUpperCase();
+    if (reqSelectedEpic && symbolsState[reqSelectedEpic] && selectedEpicState !== reqSelectedEpic) {
+      selectedEpicState = reqSelectedEpic;
+    }
     const autonomousWorkerSyncActive = isTradingWorkerEnabled() && !emergencyStop && !globalPaused && isLeaderWorker && durableTradingStateHydrated;
     const hasMissingExnessFeeds = getActiveEpics().some((ep: any) => getSymbolOwnerBroker(ep) === "EXNESS" && ((symbolsState[ep]?.cmp || 0) <= 0 || (candleCache[ep]?.length || 0) === 0));
     if (!autonomousWorkerSyncActive && !activeTestBrokerAdapter && !isShuttingDown && !isReadOnlyMarketPollingDisabled()) {
       const capConnected = authStatus === "CONNECTED" && hasConnectedPrimaryCapitalPortfolio();
       if (capConnected) {
         void manualCapitalExecutionService.syncManualPositionsAndOrders();
-        if (getPrimaryExnessPortfolio()?.connected) {
+        if (hasConnectablePrimaryExnessPortfolio()) {
           void syncExnessInstrumentsForAllConnected(false, false, true).catch(() => {
           });
         }
-      } else if (getPrimaryExnessPortfolio()?.connected) {
+      } else if (hasConnectablePrimaryExnessPortfolio()) {
         void syncPrimaryExnessBrokerState(false, false, true);
       } else if (getPrimaryDhanPortfolio()?.connected) {
         void syncPrimaryDhanBrokerState(false, false, true);
       }
-      if (getPrimaryDhanPortfolio()?.connected && (capConnected || getPrimaryExnessPortfolio()?.connected)) {
+      if (getPrimaryDhanPortfolio()?.connected && (capConnected || hasConnectablePrimaryExnessPortfolio())) {
         void syncDhanInstrumentsForAllConnected(false, false, true).catch(() => {
         });
       }
-    } else if (hasMissingExnessFeeds && getPrimaryExnessPortfolio()?.connected && !activeTestBrokerAdapter && !isShuttingDown && !isReadOnlyMarketPollingDisabled()) {
+    } else if (hasMissingExnessFeeds && hasConnectablePrimaryExnessPortfolio() && !activeTestBrokerAdapter && !isShuttingDown && !isReadOnlyMarketPollingDisabled()) {
       void syncExnessInstrumentsForAllConnected(false, false, true).catch(() => {
       });
     }
@@ -13797,12 +13872,12 @@ app.get("/api/bot/status", (req: any, res: any) => {
     const nowMs = Date.now();
     for (const ep of Object.keys(symbolsState)) {
       const src = candleCacheSource[ep];
-      const isGenuineLiveCapital = src === "CAPITAL" && Boolean(getPrimaryCapitalPortfolio()?.connected || authStatus === "CONNECTED");
-      const isGenuineLiveExness = src === "EXNESS" && Boolean(getPrimaryExnessPortfolio()?.connected || authStatus === "CONNECTED");
-      const isGenuineLiveDhan = src === "DHAN" && Boolean(getPrimaryDhanPortfolio()?.connected);
       const quoteTs = capitalQuoteTimestamps[ep] || 0;
       const quoteAgeMs = quoteTs > 0 ? nowMs - quoteTs : Number.POSITIVE_INFINITY;
       const isQuoteFresh = quoteTs > 0 && quoteAgeMs <= LIVE_QUOTE_STALE_THRESHOLD_MS;
+      const isGenuineLiveCapital = src === "CAPITAL" && Boolean(getPrimaryCapitalPortfolio()?.connected || authStatus === "CONNECTED");
+      const isGenuineLiveExness = src === "EXNESS" && Boolean(getPrimaryExnessPortfolio()?.connected || (hasConnectablePrimaryExnessPortfolio() && isQuoteFresh) || authStatus === "CONNECTED");
+      const isGenuineLiveDhan = src === "DHAN" && Boolean(getPrimaryDhanPortfolio()?.connected);
       const resolvedDataSource = isGenuineLiveCapital ? "CAPITAL" : isGenuineLiveExness ? "EXNESS" : isGenuineLiveDhan ? "DHAN" : src === "YAHOO" ? "YAHOO" : src === "CACHED_SEED" || (src === "CAPITAL" || src === "EXNESS" || src === "DHAN") && candleCache[ep].length > 0 ? "CACHED_SEED" : "NONE";
       symbolsState[ep].ownerBroker = getSymbolOwnerBroker(symbolsState[ep]);
       symbolsState[ep].waveState = waveStates[ep];
@@ -14057,7 +14132,8 @@ app.post("/api/bot/symbol-config", async (req: any, res: any) => {
   }
   res.json({ success: true, running: !emergencyStop && !globalPaused, globalPaused, symbol: result.sym, waveState: waveStates[epic], manualWaveState: manualWaveStates[epic], modeVersion: modeVersions[epic], positions });
 });
-app.get("/api/chart/renko-preview", (req: any, res: any) => {
+const chart5mCandlePreviewCache: Record<string, { fetchedAtMs: number; candles: any[] }> = {};
+app.get("/api/chart/renko-preview", async (req: any, res: any) => {
   const epic = String(req.query.epic || "").trim();
   const sym = symbolsState[epic];
   if (!sym) {
@@ -14067,12 +14143,103 @@ app.get("/api/chart/renko-preview", (req: any, res: any) => {
   const rawAtrDiv = Number(req.query.atrDiv);
   const safeAtrLen = Number.isFinite(rawAtrLen) ? Math.max(1, Math.min(50, Math.round(rawAtrLen))) : Math.max(1, sym.config.atrLen || 5);
   const safeAtrDiv = Number.isFinite(rawAtrDiv) ? Math.max(0.5, Math.min(50, Number(rawAtrDiv.toFixed(2)))) : Math.max(0.5, sym.config.atrDiv || 5);
-  const rawCandles = candleCache[epic] || [];
-  const finalizedCandles = rawCandles.length > 1 && rawCandles[rawCandles.length - 1].confirmed === false ? rawCandles.slice(0, -1).filter((c: any) => c.confirmed !== false) : rawCandles.filter((c: any) => c.confirmed !== false);
-  if (!finalizedCandles.length) {
-    return res.json({ ok: true, epic, atrLen: safeAtrLen, atrDiv: safeAtrDiv, atr23h: sym.atr23h, brickSize: sym.brickSize, bricks: sym.bricksHistory || [], trend: sym.trend, greenRun: sym.greenRun, redRun: sym.redRun, lastClose: sym.lastClose });
+  const rawTf = String(req.query.timeframe || "15m").trim().toLowerCase();
+  const timeframe: "5m" | "15m" = rawTf === "5m" ? "5m" : "15m";
+  const useHighLow = String(req.query.useHighLow || "false").trim().toLowerCase() === "true";
+
+  let sourceCandles = candleCache[epic] || [];
+  let intervalSec = BAR_INTERVAL_SEC;
+  let intervalMin = 15;
+
+  if (timeframe === "5m") {
+    intervalSec = 300;
+    intervalMin = 5;
+    const nowMs = Date.now();
+    const nowSec = Math.floor(nowMs / 1e3);
+    const cached5m = chart5mCandlePreviewCache[epic];
+    if (cached5m && nowMs - cached5m.fetchedAtMs < 20e3 && cached5m.candles.length > 0) {
+      sourceCandles = cached5m.candles;
+    } else {
+      let fetched5m: any[] = [];
+      const ownerBroker = getSymbolOwnerBroker(sym);
+      if (ownerBroker === "EXNESS" && getExnessRateLimitRemainingMs(nowMs) === 0) {
+        const exAcct = getPrimaryExnessPortfolio();
+        const creds = exAcct ? getExnessCredsForPortfolio(exAcct) : null;
+        if (creds) {
+          const targetInst = sym.brokerEpic || BROKER_EPIC_MAP[epic] || epic;
+          const mapped = await resolveExnessInstrumentForOrder(creds, epic, targetInst).catch(() => ({ supported: false, instrument: targetInst }));
+          if (mapped.supported) {
+            const c5 = await getExnessCandles(creds, { instrument: mapped.instrument, timeframe: "M5", count: 420, priceType: "bid" }).catch(() => ({ ok: false, candles: [] as any[] }));
+            if (c5.ok && c5.candles.length > 0) {
+              fetched5m = c5.candles.map((c: any, idx: number, arr: any[]) => {
+                const ts = Math.floor(Math.floor(Number(c.timestamp || 0) / 1e3) / 300) * 300;
+                const isLast = idx === arr.length - 1;
+                return { timestamp: ts, open: c.open, high: c.high, low: c.low, close: c.close, confirmed: ts > 0 && ts + 300 <= (isLast ? nowSec - 2 : nowSec) };
+              }).filter((c: any) => c.timestamp > 0);
+            }
+          }
+        }
+      } else if (ownerBroker === "CAPITAL_COM") {
+        const capAcct = getPrimaryCapitalPortfolio();
+        if (capAcct?.cst && capAcct?.securityToken) {
+          const brokerEpic = BROKER_EPIC_MAP[epic] || epic;
+          const capRes = await readOnlyCapitalFetch(capAcct, `/prices/${brokerEpic}?resolution=MINUTE_5&max=600`, { method: "GET" }).catch(() => ({ ok: false, data: null }));
+          if (capRes.ok && Array.isArray(capRes.data?.prices)) {
+            fetched5m = capRes.data.prices.map((p: any, idx: number, arr: any[]) => {
+              const tStr = p.snapshotTimeUTC || p.snapshotTime;
+              const ts = tStr ? Math.floor(new Date(tStr.endsWith("Z") ? tStr : `${tStr}Z`).getTime() / 1e3) : 0;
+              const o = rnd((Number(p.openPrice?.bid || 0) + Number(p.openPrice?.ask || 0)) / 2, sym.tick);
+              const h = rnd((Number(p.highPrice?.bid || 0) + Number(p.highPrice?.ask || 0)) / 2, sym.tick);
+              const l = rnd((Number(p.lowPrice?.bid || 0) + Number(p.lowPrice?.ask || 0)) / 2, sym.tick);
+              const c = rnd((Number(p.closePrice?.bid || 0) + Number(p.closePrice?.ask || 0)) / 2, sym.tick);
+              const isLast = idx === arr.length - 1;
+              return { timestamp: ts, open: o, high: h, low: l, close: c, confirmed: ts > 0 && ts + 300 <= (isLast ? nowSec - 2 : nowSec) };
+            }).filter((b: any) => b.timestamp > 0 && b.close > 0);
+          }
+        }
+      }
+      if (fetched5m.length === 0 && sym.yahooTicker) {
+        try {
+          const yUrl = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym.yahooTicker)}?interval=5m&range=15d`;
+          const yRes = await fetch(yUrl, { headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36" } });
+          if (yRes.ok) {
+            const yData = await yRes.json();
+            const yResult = yData?.chart?.result?.[0];
+            const yQuote = yResult?.indicators?.quote?.[0] || {};
+            const tsArr = yResult?.timestamp || [];
+            for (let i = 0; i < tsArr.length; i++) {
+              const ts = Number(tsArr[i]);
+              const o = Number(yQuote.open?.[i]);
+              const h = Number(yQuote.high?.[i]);
+              const l = Number(yQuote.low?.[i]);
+              const c = Number(yQuote.close?.[i]);
+              if (Number.isFinite(ts) && ts > 0 && Number.isFinite(c) && c > 0 && Number.isFinite(h) && Number.isFinite(l) && Number.isFinite(o)) {
+                fetched5m.push({ timestamp: ts, open: o, high: h, low: l, close: c, confirmed: ts + 300 <= nowSec });
+              }
+            }
+          }
+        } catch {
+        }
+      }
+      if (fetched5m.length > 0) {
+        const dedup = new Map<number, any>();
+        for (const bar of fetched5m) dedup.set(bar.timestamp, bar);
+        sourceCandles = Array.from(dedup.values()).sort((a: any, b: any) => a.timestamp - b.timestamp);
+        chart5mCandlePreviewCache[epic] = { fetchedAtMs: nowMs, candles: sourceCandles };
+      } else if (cached5m?.candles?.length) {
+        sourceCandles = cached5m.candles;
+      } else {
+        intervalSec = BAR_INTERVAL_SEC;
+        intervalMin = 15;
+      }
+    }
   }
-  const atrCalc = computeSessionAtrAndBrickSize(finalizedCandles, sym.tick, safeAtrLen, safeAtrDiv, APPROVED_ATR_LOOKBACK_MINUTES);
+
+  const finalizedCandles = sourceCandles.length > 1 && sourceCandles[sourceCandles.length - 1].confirmed === false ? sourceCandles.slice(0, -1).filter((c: any) => c.confirmed !== false) : sourceCandles.filter((c: any) => c.confirmed !== false);
+  if (!finalizedCandles.length) {
+    return res.json({ ok: true, epic, timeframe, useHighLow, atrLen: safeAtrLen, atrDiv: safeAtrDiv, atr23h: sym.atr23h, brickSize: sym.brickSize, bricks: sym.bricksHistory || [], formingBrick: sym.formingBrick || null, trend: sym.trend, greenRun: sym.greenRun, redRun: sym.redRun, lastClose: sym.lastClose });
+  }
+  const atrCalc = computeSessionAtrAndBrickSize(finalizedCandles, sym.tick, safeAtrLen, safeAtrDiv, intervalMin);
   const bs = Math.max(sym.tick, atrCalc.brickSize || sym.brickSize || sym.tick);
   let lc = computeCanonicalRenkoGridAnchor(finalizedCandles[0].close, bs, sym.tick);
   let trend = 0;
@@ -14084,8 +14251,10 @@ app.get("/api/chart/renko-preview", (req: any, res: any) => {
   const cnt = (x: any) => Math.floor(x / bs + eps);
   for (let i = 0; i < finalizedCandles.length; i++) {
     const c = finalizedCandles[i];
-    const up = c.close - lc;
-    const dn = lc - c.close;
+    const upRef = useHighLow ? Math.max(c.high, c.close) : c.close;
+    const dnRef = useHighLow ? Math.min(c.low, c.close) : c.close;
+    const up = upRef - lc;
+    const dn = lc - dnRef;
     let dir = 0;
     let n = 0;
     let startLv = lc;
@@ -14127,7 +14296,7 @@ app.get("/api/chart/renko-preview", (req: any, res: any) => {
         const bOpen = rnd(startLv + dir * k * bs, sym.tick);
         const bClose = rnd(startLv + dir * (k + 1) * bs, sym.tick);
         totalBricks += 1;
-        const brickCloseTs = c.timestamp + BAR_INTERVAL_SEC;
+        const brickCloseTs = c.timestamp + intervalSec;
         const timeStr = formatDubaiTime(new Date(brickCloseTs * 1e3), { hour12: false, includeSeconds: false, includeZone: false });
         bricks.push({ index: totalBricks, direction: dir, open: bOpen, close: bClose, high: Math.max(bOpen, bClose), low: Math.min(bOpen, bClose), time: timeStr, timestamp: brickCloseTs, confirmed: true });
       }
@@ -14142,7 +14311,15 @@ app.get("/api/chart/renko-preview", (req: any, res: any) => {
       }
     }
   }
-  return res.json({ ok: true, epic, atrLen: safeAtrLen, atrDiv: safeAtrDiv, atr23h: atrCalc.atr23h, brickSize: bs, bricks: bricks.slice(-500), trend: trend === 0 ? sym.trend : trend, greenRun, redRun, lastClose: lc });
+  const finalTrend = trend === 0 ? (sym.trend || 1) : trend;
+  const liveCmp = sym.cmp > 0 ? sym.cmp : finalizedCandles[finalizedCandles.length - 1].close;
+  const nextGreenThreshold = finalTrend === 1 ? rnd(lc + bs, sym.tick) : rnd(lc + 2 * bs, sym.tick);
+  const nextRedThreshold = finalTrend === -1 ? rnd(lc - bs, sym.tick) : rnd(lc - 2 * bs, sym.tick);
+  const deltaFromLc = liveCmp - lc;
+  const reqDist = deltaFromLc >= 0 ? Math.max(sym.tick, nextGreenThreshold - lc) : Math.max(sym.tick, lc - nextRedThreshold);
+  const progressPct = Math.min(99, Math.max(1, Math.round(Math.abs(deltaFromLc) / reqDist * 100)));
+  const formingBrick = { open: lc, close: liveCmp, high: Math.max(lc, liveCmp), low: Math.min(lc, liveCmp), direction: deltaFromLc >= 0 ? 1 : -1, progressPct, nextGreenBrickPrice: nextGreenThreshold, nextRedBrickPrice: nextRedThreshold };
+  return res.json({ ok: true, epic, timeframe, useHighLow, atrLen: safeAtrLen, atrDiv: safeAtrDiv, atr23h: atrCalc.atr23h, brickSize: bs, bricks: bricks.slice(-500), formingBrick, trend: finalTrend, greenRun, redRun, lastClose: lc });
 });
 app.get("/api/markets/search", async (req: any, res: any) => {
   const rawQuery = String(req.query.q ?? "").trim();

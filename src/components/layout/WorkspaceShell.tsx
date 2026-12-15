@@ -196,7 +196,7 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       {/* 2. Main Content Container (Auto-detects phone, tablet, desktop) */}
       <div className="flex-1 min-w-0 flex flex-col h-full overflow-hidden">
         {/* Top Header Bar */}
-        <header className="shrink-0 h-14 bg-white dark:bg-[#0E1220] border-b border-slate-200 dark:border-[#1C2237] px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-3 z-10">
+        <header className="shrink-0 h-12 bg-white dark:bg-[#0E1220] border-b border-slate-200 dark:border-[#1C2237] px-3 sm:px-5 flex items-center justify-between gap-2 sm:gap-3 z-10">
           {/* Mobile Brand Mark (shown when sidebar is hidden) */}
           {isMobileLayout && (
             <button
@@ -291,7 +291,7 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         </header>
 
         {/* View Content Viewport */}
-        <main className="flex-1 min-w-0 min-h-0 flex flex-col overflow-y-auto px-3 sm:px-6 py-3 sm:py-4">
+        <main className="flex-1 min-w-0 min-h-0 flex flex-col overflow-y-auto px-3 sm:px-5 py-2 sm:py-2.5">
           {children}
         </main>
 

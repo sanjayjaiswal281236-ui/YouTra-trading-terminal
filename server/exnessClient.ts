@@ -1574,7 +1574,7 @@ function normalizeExnessTimeframe(tfRaw: string, style: 'upper' | 'lower'): { tf
 export async function getExnessCandles(
   creds: ExnessCredentials,
   params: { instrument: string; timeframe?: string; fromIso?: string; count?: number; priceType?: 'bid' | 'ask' }
-): Promise<{ ok: true; candles: ExnessCandle[] } | { ok: false; error: string }> {
+): Promise<{ ok: true; candles: ExnessCandle[] } | { ok: false; status?: number; error: string }> {
   const accountId = validateExnessAccountId(creds.accountId);
   const requestedCount = Math.max(1, Math.min(2000, params.count || 120));
   const priceType = params.priceType || 'bid';
@@ -1729,12 +1729,24 @@ export async function getExnessCandles(
   } else if (requestedCount <= 32) {
     // Incremental poll: single compact window anchored right up to `nowMs` (zero gap, 1 request)
     const pollBars = Math.max(requestedCount + 8, 24);
-    const pollFromMs = nowMs - Math.ceil(pollBars * barMs * (isCrypto247 ? 1.15 : 1.5));
+    const lookbackMs =
+      primarySpec.minutes <= 1
+        ? Math.max(20 * 60_000, pollBars * barMs * 3)
+        : Math.ceil(pollBars * barMs * (isCrypto247 ? 1.15 : 1.5));
+    const pollFromMs = nowMs - lookbackMs;
     const res = await fetchBatch(toCleanUtcIso(pollFromMs), Math.min(200, pollBars * 2));
     if (!res.ok || !res.data) {
-      return { ok: false, error: res.error || 'Could not load Exness candles.' };
+      return { ok: false, status: res.status, error: res.error || 'Could not load Exness candles.' };
     }
-    const batchCandles = parseRawList(res.data);
+    let batchCandles = parseRawList(res.data);
+    // Weekend / daily rollover closure fallback for metals/FX/indices when recent window has 0 bars
+    if (batchCandles.length === 0 && !isCrypto247) {
+      const weekendFromMs = nowMs - 76 * 3600 * 1000;
+      const fallbackRes = await fetchBatch(toCleanUtcIso(weekendFromMs), 200);
+      if (fallbackRes.ok && fallbackRes.data) {
+        batchCandles = parseRawList(fallbackRes.data);
+      }
+    }
     const { maxTs } = ingestCandles(batchCandles);
     // If Exness capped the page short of the live edge, chase forward in 1-2 short hops
     let forwardMaxTs = maxTs;

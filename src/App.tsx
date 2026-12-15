@@ -126,6 +126,9 @@ function TerminalWorkspace({
     return 'XAUUSD';
   });
 
+  const selectedEpicRef = useRef<SymbolEpic>(selectedEpic);
+  selectedEpicRef.current = selectedEpic;
+
   const [showPanicModal, setShowPanicModal] = useState<boolean>(false);
   const [showNativeInstallerModal, setShowNativeInstallerModal] = useState<boolean>(false);
   const [lastSweepAt, setLastSweepAt] = useState<string | null>(null);
@@ -142,9 +145,11 @@ function TerminalWorkspace({
     }
   };
 
-  const fetchBotStatus = async () => {
+  const fetchBotStatus = async (overrideSelectedEpic?: SymbolEpic) => {
     try {
-      const res = await apiFetch('/api/bot/status', {
+      const targetEpic = overrideSelectedEpic || selectedEpicRef.current;
+      const qs = targetEpic ? `?selectedEpic=${encodeURIComponent(targetEpic)}` : '';
+      const res = await apiFetch(`/api/bot/status${qs}`, {
         headers: { Accept: 'application/json' },
       });
       const contentType = res.headers.get('content-type') || '';
@@ -244,9 +249,12 @@ function TerminalWorkspace({
     userPickedBrokerRef.current = true;
     persistActiveBroker(nextBroker);
     const currentSym = symbols[selectedEpic];
+    let nextEpic = selectedEpic;
     if (!currentSym || getSymbolBroker(currentSym) !== nextBroker) {
       const firstMatch = Object.values(symbols).find(s => getSymbolBroker(s) === nextBroker);
       if (firstMatch) {
+        nextEpic = firstMatch.epic;
+        selectedEpicRef.current = firstMatch.epic;
         setSelectedEpicState(firstMatch.epic);
         try {
           window.localStorage.setItem('youtra_device_selected_epic', firstMatch.epic);
@@ -255,9 +263,11 @@ function TerminalWorkspace({
         }
       }
     }
+    void fetchBotStatus(nextEpic);
   };
 
   const handleSelectEpic = (epic: SymbolEpic) => {
+    selectedEpicRef.current = epic;
     setSelectedEpicState(epic);
     const sym = symbols[epic];
     if (sym) {
@@ -272,6 +282,7 @@ function TerminalWorkspace({
     } catch {
       // Ignore storage errors
     }
+    void fetchBotStatus(epic);
   };
 
   const handleToggleGlobalPause = async (paused: boolean) => {
@@ -667,7 +678,7 @@ function TerminalWorkspace({
         )}
 
         {activeTab === 'chart' && (
-          <div className="max-w-7xl w-full mx-auto flex-1 min-h-0 flex flex-col">
+          <div className="max-w-[1680px] w-full mx-auto flex-1 min-h-0 flex flex-col">
             <RenkoMonitor
               activeBroker={activeBroker}
               onChangeActiveBroker={handleChangeActiveBroker}
