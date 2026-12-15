@@ -294,7 +294,13 @@ async function runTests() {
       w.brokerStopLevel = null;
       w.brokerStopVerified = false;
       w.entryCandleTs = null;
+      w.entrySignalTs = null;
       w.reversalExitPrice = 0;
+      w.frozenBrickSize = 0;
+      w.peakFavorableClose = 0;
+      w.leg2BreakevenArmed = false;
+      w.leg2Stage2TrailActive = false;
+      w.earlyHalfCutDone = false;
     }
     audit.length = 0;
   };
@@ -498,7 +504,9 @@ async function runTests() {
   // =========================================================================
   // TEST 3: Slippage SL Anchor, No Lot Config Overwrite, Deferred L2 Tight SL
   // =========================================================================
-  console.log('[Test 3] Slippage ST SL Anchor, Wave Planned Qtys & Tightened SL Preservation');
+  // TEST 3: Slippage Fill Anchor, Zero Broker SL in AUTO & Planned Qtys
+  // =========================================================================
+  console.log('[Test 3] Slippage Fill-Anchored TP/Midpoint, Wave Planned Qtys & Zero Broker SL in AUTO');
   {
     resetSymbolAndWaves();
     const sym = symbolsState.XAUUSD;
@@ -530,79 +538,31 @@ async function runTests() {
     assert(sym.config.lot1Size === 0.07 && sym.config.lot2Size === 0.09, 'Margin execution must not overwrite config.lot1Size/lot2Size');
     const ws = waveStates.XAUUSD;
     assert((ws.leg1PlannedQty ?? 0) > 0 && (ws.leg2PlannedQty ?? 0) > 0, 'Wave must persist leg1PlannedQty and leg2PlannedQty');
-    assert(ws.useStTrailingSl === true, 'Wave must track useStTrailingSl');
-    // Check that broker SL update or initial submission anchored SL at ST value despite entry slippage!
+    assert(ws.useStTrailingSl === false, 'AUTO mode must keep useStTrailingSl=false (zero broker SL)');
+    assert(ws.brokerStopLevel === null && ws.leg1StopLoss === null && ws.leg2StopLoss === null, 'AUTO mode must keep wave SL fields null');
+
     const l1SlUpd = audit.find(a => a.type === 'UPDATE_POSITION_STOP_AND_TP' && a.dealId === ws.leg1PositionId);
     const l1InitSubmit = audit.find(a => a.type === 'SUBMIT_MARKET');
-    const finalL1Sl = l1SlUpd?.stopLoss ?? l1InitSubmit?.stopLoss ?? ws.brokerStopLevel;
-    assert(finalL1Sl != null && approxEq(finalL1Sl, stVal, 0.05), `Expected SL anchored to ST=$${stVal} even with slippage, got $${finalL1Sl}`);
-
-    // Simulate tightened ws.brokerStopLevel before deferred Leg 2 fill occurs
-    const tightenedSl = rndCheck(stVal + 2.5);
-    ws.brokerStopLevel = tightenedSl;
-    ws.leg2TargetTp = 3200;
-    const leg1Pos = {
-      id: ws.leg1PositionId!,
-      dealId: ws.leg1PositionId!,
-      accountName: 'Test Live Account',
-      epic: 'XAUUSD',
-      direction: 'BUY' as const,
-      lotIndex: 0 as const,
-      size: ws.leg1PlannedQty!,
-      entryPrice: ws.leg1ActualEntryPrice,
-      currentPrice: 3064.0,
-      marginPct: 0.5,
-      sl: tightenedSl,
-      tp: ws.leg1TargetTp,
-      orderStatus: 'FILLED' as const,
-      lotType: 'EDGE_STOP' as const,
-      origin: 'AUTO' as const,
-      leg: 'LEG1' as const,
-      waveId: ws.waveId,
-      openTime: new Date().toISOString(),
-      unrealizedPnl: 5,
-    };
-    const leg2FillPos = {
-      id: 'pos-l2-deferred',
-      dealId: 'pos-l2-deferred',
-      accountName: 'Test Live Account',
-      epic: 'XAUUSD',
-      direction: 'BUY' as const,
-      lotIndex: 1 as const,
-      size: ws.leg2PlannedQty!,
-      entryPrice: ws.leg2MidpointPrice,
-      currentPrice: 3064.0,
-      marginPct: 0.5,
-      sl: stVal, // broker opened Leg 2 with initial working order SL before trailing update
-      tp: 3200,
-      orderStatus: 'FILLED' as const,
-      lotType: 'PULLBACK_50' as const,
-      origin: 'AUTO' as const,
-      leg: 'LEG2' as const,
-      waveId: ws.waveId,
-      openTime: new Date().toISOString(),
-      unrealizedPnl: 1,
-    };
-    registerAutonomousDeal({ dealId: 'pos-l2-deferred', epic: 'XAUUSD', waveId: ws.waveId!, leg: 'LEG2', direction: 'BUY', orderId: ws.leg2OrderId || undefined, bucket: 'AUTO' });
-    setTradingTestStateForTest({ positions: [leg1Pos, leg2FillPos] });
-    sym.cmp = 3064.0;
-    sym.bid = 3063.8;
-    sym.ask = 3064.2;
-    audit.length = 0;
-
-    await reconcileWaveStateAndEvaluateConfirmedBricks(sym, false);
-    assert(approxEq(leg2FillPos.sl!, tightenedSl, 0.05), `Deferred Leg 2 fill must inherit tightened SL $${tightenedSl}, got $${leg2FillPos.sl}`);
+    const l2InitSubmit = audit.find(a => a.type === 'SUBMIT_WORKING_LIMIT');
+    const l1TpUpd = audit.find(a => a.type === 'UPDATE_POSITION_TP' && a.dealId === ws.leg1PositionId);
+    assert(!l1SlUpd, 'AUTO mode must never send UPDATE_POSITION_STOP_AND_TP');
+    assert(l1InitSubmit?.stopLoss == null, `AUTO MARKET Leg 1 must send SL=null, got ${l1InitSubmit?.stopLoss}`);
+    assert(l2InitSubmit?.stopLoss == null, `AUTO LIMIT Leg 2 must send SL=null, got ${l2InitSubmit?.stopLoss}`);
+    assert(approxEq(ws.leg1ActualEntryPrice, 3058.8, 0.01), `Expected Leg 1 fill @ 3058.8, got ${ws.leg1ActualEntryPrice}`);
+    assert(l1TpUpd && approxEq(l1TpUpd.takeProfit!, ws.leg1TargetTp, 0.05), 'Slippage must amend Leg 1 broker TP to fill-anchored target');
+    assert(approxEq(ws.leg2MidpointPrice, 3058.8 - 0.5 * sym.brickSize, 0.05), `Leg 2 midpoint must anchor to slipped Leg 1 fill (${ws.leg2MidpointPrice})`);
     assert(candles.length > 0, 'Candles must remain populated');
-    console.log(`  • Slippage SL anchored at $${finalL1Sl} (ST=$${stVal}), deferred L2 preserved tightened SL $${leg2FillPos.sl}`);
+
+    console.log(`  • Slippage L1 fill=$${ws.leg1ActualEntryPrice}, L2 midpoint=$${ws.leg2MidpointPrice}, TP=$${ws.leg1TargetTp}, Zero Broker SL enforced`);
     console.log('  PASS: Test 3\n');
   }
 
   // =========================================================================
-  // TEST 4: Dual ST+HM Mode First-Indicator Exit (Either ST or HM Exits All)
+  // TEST 4: Dual ST+HM Mode Mirrored AND Exit & Early-Loss Half-Cut
   // =========================================================================
-  console.log('[Test 4] Dual Indicator Mode (ST + HM) Exits Full Wave When Either Flips First');
+  console.log('[Test 4] Dual Indicator Mode (ST + HM) Early-Loss Half-Cut & Mirrored AND Exit');
   {
-    // Subtest A: HM flips bearish first while ST remains bullish
+    // Subtest A: HM flips bearish first while ST remains bullish -> 50% Early-Loss Half-Cut closes L1 only, holds L2 until ST also flips
     resetSymbolAndWaves();
     const sym = symbolsState.XAUUSD;
     sym.config.useSupertrend = true;
@@ -610,7 +570,6 @@ async function runTests() {
     sym.config.stAtrLen = 5;
     sym.config.stFactor = 3.0; // wider band so ST stays bullish during mild dip
 
-    // Build strong uptrend bricks so ST & HM are both bullish, then small pullback so HM flips bearish while ST remains below close
     const baseBricks: RenkoBrick[] = [];
     let ts = 1700000000;
     for (let i = 0; i < 35; i++) {
@@ -675,25 +634,49 @@ async function runTests() {
     registerAutonomousDeal({ dealId: 'pos-dual-l2', epic: 'XAUUSD', waveId: 'wave-dual-hm-first', leg: 'LEG2', direction: 'BUY', bucket: 'AUTO' });
     setTradingTestStateForTest({
       positions: [
-        { id: 'pos-dual-l1', dealId: 'pos-dual-l1', accountName: 'Test Live Account', epic: 'XAUUSD', direction: 'BUY', lotIndex: 0, size: 0.5, entryPrice: 3150, currentPrice: sym.cmp, marginPct: 0.5, sl: 3100, tp: 3300, orderStatus: 'FILLED', lotType: 'EDGE_STOP', origin: 'AUTO', leg: 'LEG1', waveId: 'wave-dual-hm-first', openTime: new Date().toISOString(), unrealizedPnl: 0 },
-        { id: 'pos-dual-l2', dealId: 'pos-dual-l2', accountName: 'Test Live Account', epic: 'XAUUSD', direction: 'BUY', lotIndex: 1, size: 0.5, entryPrice: 3148, currentPrice: sym.cmp, marginPct: 0.5, sl: 3100, tp: 3300, orderStatus: 'FILLED', lotType: 'PULLBACK_50', origin: 'AUTO', leg: 'LEG2', waveId: 'wave-dual-hm-first', openTime: new Date().toISOString(), unrealizedPnl: 0 },
+        { id: 'pos-dual-l1', dealId: 'pos-dual-l1', accountName: 'Test Live Account', epic: 'XAUUSD', direction: 'BUY', lotIndex: 0, size: 0.5, entryPrice: 3150, currentPrice: sym.cmp, marginPct: 0.5, sl: 0, tp: 3300, orderStatus: 'FILLED', lotType: 'EDGE_STOP', origin: 'AUTO', leg: 'LEG1', waveId: 'wave-dual-hm-first', openTime: new Date().toISOString(), unrealizedPnl: 0 },
+        { id: 'pos-dual-l2', dealId: 'pos-dual-l2', accountName: 'Test Live Account', epic: 'XAUUSD', direction: 'BUY', lotIndex: 1, size: 0.5, entryPrice: 3148, currentPrice: sym.cmp, marginPct: 0.5, sl: 0, tp: 3300, orderStatus: 'FILLED', lotType: 'PULLBACK_50', origin: 'AUTO', leg: 'LEG2', waveId: 'wave-dual-hm-first', openTime: new Date().toISOString(), unrealizedPnl: 0 },
       ],
     });
     audit.length = 0;
 
     await reconcileWaveStateAndEvaluateConfirmedBricks(sym, true);
     const closedIdsA = audit.filter(a => a.type === 'CLOSE_POSITION').map(a => a.dealId);
-    assert(closedIdsA.includes('pos-dual-l1') && closedIdsA.includes('pos-dual-l2'), 'Dual mode must exit BOTH legs immediately when HM flips first');
-    assert(ws.waveId === null, 'Dual mode full-wave exit must reset wave state');
+    assert(closedIdsA.includes('pos-dual-l1') && !closedIdsA.includes('pos-dual-l2'), 'Dual mode Early-Loss Half-Cut must close L1 only when HM flips while ST holds');
+    assert(ws.earlyHalfCutDone === true && ws.waveId === 'wave-dual-hm-first', 'Wave must stay active holding L2 after Early-Loss Half-Cut');
 
-    // Subtest B: ST flips below close while HM stays BULLISH (construct brick sequence jumping down below tight ST while earlier high RSI/WMA keeps HM bullish OR SELL trade where price jumps above tight ST while HM stays bearish)
+    // Now drop below ST so BOTH ST and HM confirm reversal -> full exit of remaining pos-dual-l2
+    for (let k = 0; k < 6; k++) {
+      const prevClose = sym.bricksHistory[sym.bricksHistory.length - 1].close;
+      const close = prevClose - 5;
+      sym.bricksHistory.push({
+        index: sym.bricksHistory.length,
+        open: prevClose,
+        close,
+        high: Math.max(prevClose, close),
+        low: Math.min(prevClose, close),
+        direction: -1,
+        timestamp: (ts += 900),
+        time: new Date(ts).toISOString(),
+        confirmed: true,
+      });
+    }
+    sym.lastClose = sym.bricksHistory[sym.bricksHistory.length - 1].close;
+    sym.cmp = sym.lastClose;
+    sym.bid = sym.lastClose - 0.2;
+    sym.ask = sym.lastClose + 0.2;
+    audit.length = 0;
+    await reconcileWaveStateAndEvaluateConfirmedBricks(sym, true);
+    assert(audit.some(a => a.type === 'CLOSE_POSITION' && a.dealId === 'pos-dual-l2'), 'Remaining L2 must close when BOTH ST and HM confirm exit');
+    assert(ws.waveId !== 'wave-dual-hm-first' && (ws.waveId === null || ws.direction === 'SELL'), 'Dual mode Mirrored AND exit must close BUY wave cleanly (and unlock fresh SELL evaluation)');
+
+    // Subtest B: ST flips against SELL while HM stays bearish -> must HOLD until BOTH ST & HM flip bullish
     resetSymbolAndWaves();
     sym.config.useSupertrend = true;
     sym.config.useHilegaMilega = true;
     sym.config.stAtrLen = 1;
     sym.config.stFactor = 0.25; // ultra tight ST
 
-    // Construct 20 up bricks then 14 down bricks (so WMA > RSI/EMA) then 1 small bounce brick that flips tight ST while HM stays BEARISH
     const bricksB: RenkoBrick[] = [];
     let tsB = 1700050000;
     let pxB = 3200;
@@ -766,15 +749,38 @@ async function runTests() {
     registerAutonomousDeal({ dealId: 'pos-dual-sell-l1', epic: 'XAUUSD', waveId: 'wave-dual-st-first', leg: 'LEG1', direction: 'SELL', bucket: 'AUTO' });
     setTradingTestStateForTest({
       positions: [
-        { id: 'pos-dual-sell-l1', dealId: 'pos-dual-sell-l1', accountName: 'Test Live Account', epic: 'XAUUSD', direction: 'SELL', lotIndex: 0, size: 0.5, entryPrice: 3240, currentPrice: sym.cmp, marginPct: 0.5, sl: 3280, tp: 3100, orderStatus: 'FILLED', lotType: 'EDGE_STOP', origin: 'AUTO', leg: 'LEG1', waveId: 'wave-dual-st-first', openTime: new Date().toISOString(), unrealizedPnl: 0 },
+        { id: 'pos-dual-sell-l1', dealId: 'pos-dual-sell-l1', accountName: 'Test Live Account', epic: 'XAUUSD', direction: 'SELL', lotIndex: 0, size: 0.5, entryPrice: 3240, currentPrice: sym.cmp, marginPct: 0.5, sl: 0, tp: 3100, orderStatus: 'FILLED', lotType: 'EDGE_STOP', origin: 'AUTO', leg: 'LEG1', waveId: 'wave-dual-st-first', openTime: new Date().toISOString(), unrealizedPnl: 0 },
       ],
     });
     audit.length = 0;
 
     await reconcileWaveStateAndEvaluateConfirmedBricks(sym, true);
-    assert(audit.some(a => a.type === 'CLOSE_POSITION' && a.dealId === 'pos-dual-sell-l1'), 'Dual mode must exit SELL wave immediately when ST flips first even if HM has not flipped');
+    assert(!audit.some(a => a.type === 'CLOSE_POSITION' && a.dealId === 'pos-dual-sell-l1'), 'Mirrored AND exit must NOT close SELL wave when only ST flipped and HM still agrees');
 
-    console.log('  • Dual ST+HM mode triggered full-wave exit when HM flipped first AND when ST flipped first');
+    // Push sustained green bricks until HM ALSO flips bullish -> now BOTH ST & HM flip -> full SELL exit!
+    for (let i = 0; i < 12; i++) {
+      const prevClose = sym.bricksHistory[sym.bricksHistory.length - 1].close;
+      const close = prevClose + 5;
+      sym.bricksHistory.push({
+        index: sym.bricksHistory.length,
+        open: prevClose,
+        close,
+        high: Math.max(prevClose, close),
+        low: Math.min(prevClose, close),
+        direction: 1,
+        timestamp: (tsB += 900),
+        time: new Date(tsB).toISOString(),
+        confirmed: true,
+      });
+    }
+    sym.lastClose = sym.bricksHistory[sym.bricksHistory.length - 1].close;
+    sym.cmp = sym.lastClose;
+    sym.bid = sym.lastClose - 0.2;
+    sym.ask = sym.lastClose + 0.2;
+    await reconcileWaveStateAndEvaluateConfirmedBricks(sym, true);
+    assert(audit.some(a => a.type === 'CLOSE_POSITION' && a.dealId === 'pos-dual-sell-l1'), 'Dual mode must exit SELL wave once BOTH ST and HM flip against SELL');
+
+    console.log('  • Dual ST+HM mode triggered Early-Loss Half-Cut on single HM flip and exited full wave only on Mirrored AND (ST + HM) confirmation');
     console.log('  PASS: Test 4\n');
   }
 

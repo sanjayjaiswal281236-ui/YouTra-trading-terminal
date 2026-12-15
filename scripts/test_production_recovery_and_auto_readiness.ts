@@ -903,6 +903,31 @@ async function main() {
     const prevWorkerEnv = process.env.ENABLE_TRADING_WORKER;
     const adapter = new InProcessTestStoreAdapter();
     securityStore.setAdapterForTest(adapter);
+    if (portfolios.length === 0) {
+      portfolios.push({
+        id: 'cap-recovery-test',
+        name: 'Test Live Account',
+        brokerType: 'CAPITAL_COM',
+        identifier: 'test-operator',
+        password: 'test-password',
+        apiKey: 'test-api-key',
+        accountId: ACCOUNT_ID,
+        currency: 'USD',
+        balance: 10000,
+        equity: 10000,
+        marginUsed: 0,
+        availableMargin: 10000,
+        dayStartEquity: 10000,
+        riskMode: 'percent_capital',
+        riskPercent: 1.0,
+        maxMarginAllocationUsd: 100,
+        leverage: 20,
+        connected: false,
+        hedgingMode: true,
+        circuitBreaker: false,
+        symbols: ['XAUUSD', 'US100', 'ETHUSD', 'BTCUSD', 'USOIL'],
+      });
+    }
 
     try {
       process.env.ENABLE_TRADING_WORKER = 'true';

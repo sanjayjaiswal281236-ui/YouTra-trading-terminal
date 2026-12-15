@@ -67,6 +67,9 @@ async function runSuite() {
   const origUseSt = sym.config.useSupertrend;
   const origStAtrLen = sym.config.stAtrLen;
   const origStFactor = sym.config.stFactor;
+  const origAllocMode = sym.config.allocationMode;
+  const origLot1Size = sym.config.lot1Size;
+  const origLot2Size = sym.config.lot2Size;
   const origBricks = [...sym.bricksHistory];
   const origBrickSize = sym.brickSize;
 
@@ -91,6 +94,9 @@ async function runSuite() {
     };
     sym.brokerSpecs = instrumentBrokerSpecs.XAUUSD;
     sym.dataSource = 'CAPITAL';
+    sym.config.allocationMode = 'lot';
+    sym.config.lot1Size = 0.05;
+    sym.config.lot2Size = 0.05;
     sym.config.lot1MarginPct = 0.5;
     sym.config.lot2MarginPct = 0.5;
     capitalQuoteTimestamps.XAUUSD = Date.now();
@@ -338,9 +344,9 @@ async function runSuite() {
         },
       ];
 
-      const expectedLeg1Level = 3025.0;
-      const expectedLeg2Level = direction === 'BUY' ? 3022.5 : 3027.5; // Midpoint of qualifying brick
-      const expectedLeg1Tp = direction === 'BUY' ? 3050.0 : 3000.0; // 5 bricks (5 * 5.0 = 25.0)
+      const expectedLeg1Level = direction === 'BUY' ? sym.ask : sym.bid;
+      const expectedLeg2Level = direction === 'BUY' ? expectedLeg1Level - 2.5 : expectedLeg1Level + 2.5; // 0.5B pullback from actual MARKET fill
+      const expectedLeg1Tp = direction === 'BUY' ? expectedLeg1Level + 15.0 : expectedLeg1Level - 15.0; // AUTO Leg 1 TP = 3 bricks (3 * 5.0 = 15.0)
 
       setMockTransportHook(async ({ endpoint, method, body }) => {
         if (endpoint === '/session' && method === 'POST') {
@@ -367,37 +373,38 @@ async function runSuite() {
             },
           };
         }
+        if (endpoint === '/positions' && method === 'POST') {
+          const parsed = typeof body === 'string' ? JSON.parse(body) : body;
+          leg1Payload = { ...parsed, type: 'MARKET' };
+          openPositionsOnBroker.push({
+            position: {
+              dealId: `deal-auto-${direction}-leg1`,
+              epic: parsed.epic,
+              direction: parsed.direction,
+              size: parsed.size,
+              level: expectedLeg1Level,
+              stopLevel: parsed.stopLevel ?? null,
+              profitLevel: parsed.profitLevel ?? null,
+            },
+            market: { epic: 'GOLD', bid: sym.bid, offer: sym.ask },
+          });
+          return { ok: true, status: 200, data: { dealReference: `ref-auto-${direction}-leg1` } };
+        }
         if (endpoint === '/workingorders' && method === 'POST') {
           const parsed = typeof body === 'string' ? JSON.parse(body) : body;
-          if (!leg1Payload) {
-            leg1Payload = { ...parsed };
-            workingOrdersOnBroker.push({
-              workingOrderData: {
-                dealId: `deal-auto-${direction}-leg1`,
-                epic: parsed.epic,
-                direction: parsed.direction,
-                orderSize: parsed.size,
-                orderLevel: parsed.level,
-                stopLevel: parsed.stopLevel ?? null,
-                profitLevel: parsed.profitLevel ?? null,
-              },
-            });
-            return { ok: true, status: 200, data: { dealReference: `ref-auto-${direction}-leg1` } };
-          } else {
-            leg2Payload = { ...parsed };
-            workingOrdersOnBroker.push({
-              workingOrderData: {
-                dealId: `deal-auto-${direction}-leg2`,
-                epic: parsed.epic,
-                direction: parsed.direction,
-                orderSize: parsed.size,
-                orderLevel: parsed.level,
-                stopLevel: parsed.stopLevel ?? null,
-                profitLevel: parsed.profitLevel ?? null,
-              },
-            });
-            return { ok: true, status: 200, data: { dealReference: `ref-auto-${direction}-leg2` } };
-          }
+          leg2Payload = { ...parsed };
+          workingOrdersOnBroker.push({
+            workingOrderData: {
+              dealId: `deal-auto-${direction}-leg2`,
+              epic: parsed.epic,
+              direction: parsed.direction,
+              orderSize: parsed.size,
+              orderLevel: parsed.level,
+              stopLevel: parsed.stopLevel ?? null,
+              profitLevel: parsed.profitLevel ?? null,
+            },
+          });
+          return { ok: true, status: 200, data: { dealReference: `ref-auto-${direction}-leg2` } };
         }
         if (endpoint.startsWith('/confirms/') && method === 'GET') {
           const isLeg1 = endpoint.includes('leg1');
@@ -407,7 +414,7 @@ async function runSuite() {
             data: {
               dealId: isLeg1 ? `deal-auto-${direction}-leg1` : `deal-auto-${direction}-leg2`,
               dealStatus: 'ACCEPTED',
-              status: 'WORKING',
+              status: isLeg1 ? 'OPENED' : 'WORKING',
               level: isLeg1 ? expectedLeg1Level : expectedLeg2Level,
             },
           };
@@ -443,72 +450,16 @@ async function runSuite() {
       });
       assert(initRes.ok, `AUTO ${direction} without Supertrend failed to initiate: ${initRes.reason}`);
       assert(leg1Payload !== null, `AUTO ${direction} Leg 1 payload must be submitted`);
-      assert(leg1Payload.type === 'LIMIT', `AUTO ${direction} 1 must be a LIMIT order`);
-      assert(approxEq(leg1Payload.level, expectedLeg1Level), `AUTO ${direction} 1 level must be ${expectedLeg1Level}`);
-      assert(approxEq(leg1Payload.profitLevel, expectedLeg1Tp), `AUTO ${direction} 1 TP must be 5 bricks (${expectedLeg1Tp})`);
+      assert(leg1Payload.type === 'MARKET', `AUTO ${direction} 1 must be a MARKET order`);
+      assert(approxEq(leg1Payload.profitLevel, expectedLeg1Tp), `AUTO ${direction} 1 TP must be 3 bricks (${expectedLeg1Tp}, got ${leg1Payload.profitLevel})`);
       assert(
         leg1Payload.stopLevel === undefined || leg1Payload.stopLevel === null,
         `AUTO ${direction} 1 must have NO Stop Loss (got ${leg1Payload.stopLevel})`
       );
 
-      // Simulate Leg 1 fill -> submits Leg 2 at midpoint with NO TP and NO SL
-      workingOrdersOnBroker = [];
-      openPositionsOnBroker.push({
-        position: {
-          dealId: `deal-auto-${direction}-leg1`,
-          epic: 'XAUUSD',
-          direction,
-          size: leg1Payload.size,
-          level: expectedLeg1Level,
-          profitLevel: expectedLeg1Tp,
-        },
-        market: { epic: 'GOLD', bid: sym.bid, offer: sym.ask },
-      });
-      registerAutonomousDeal({
-        dealId: `deal-auto-${direction}-leg1`,
-        epic: 'XAUUSD',
-        waveId: waveStates.XAUUSD.waveId!,
-        leg: 'LEG1',
-        direction,
-        orderId: `deal-auto-${direction}-leg1`,
-        bucket: 'AUTO',
-      });
-      setTradingTestStateForTest({
-        positions: [
-          chartDirectOrder,
-          brokerTerminalOrder,
-          {
-            id: `deal-auto-${direction}-leg1`,
-            dealId: `deal-auto-${direction}-leg1`,
-            accountName: 'Sanjay Jaiswal (Live)',
-            epic: 'XAUUSD',
-            direction,
-            lotIndex: 0,
-            lotType: 'EDGE_STOP',
-            origin: 'AUTO',
-            executionCategory: 'AUTO',
-            ownershipCategory: 'YOUTRA_AUTO',
-            leg: 'LEG1',
-            waveId: waveStates.XAUUSD.waveId,
-            orderStatus: 'FILLED',
-            entryPrice: expectedLeg1Level,
-            currentPrice: expectedLeg1Level,
-            size: leg1Payload.size,
-            marginPct: 0.5,
-            tp: expectedLeg1Tp,
-            sl: 0,
-            brokerStopLevel: null,
-            brokerStopVerified: false,
-            openTime: new Date().toISOString(),
-            unrealizedPnl: 0,
-          },
-        ],
-      });
-      await reconcileWaveStateAndEvaluateConfirmedBricks(sym, false, false, 'AUTO');
-
-      assert(leg2Payload !== null, `AUTO ${direction} 2 must submit after Leg 1 fill`);
+      assert(leg2Payload !== null, `AUTO ${direction} 2 must submit immediately after Leg 1 MARKET fill`);
       assert(leg2Payload.type === 'LIMIT', `AUTO ${direction} 2 must be a LIMIT order`);
-      assert(approxEq(leg2Payload.level, expectedLeg2Level), `AUTO ${direction} 2 level must be midpoint ${expectedLeg2Level}`);
+      assert(approxEq(leg2Payload.level, expectedLeg2Level), `AUTO ${direction} 2 level must be midpoint ${expectedLeg2Level} (got ${leg2Payload.level})`);
       assert(
         leg2Payload.profitLevel === undefined || leg2Payload.profitLevel === null,
         `AUTO ${direction} 2 must have NO Take Profit (got ${leg2Payload.profitLevel})`
@@ -539,7 +490,7 @@ async function runSuite() {
         `AUTO ${direction} reversal exit must NEVER close CHART trades`
       );
       console.log(
-        `  ✓ 2-${direction}: ${direction} 1 LIMIT @ ${expectedLeg1Level} (5B TP=${expectedLeg1Tp}, No SL) | ${direction} 2 LIMIT @ ${expectedLeg2Level} (No TP, No SL) | 1-brick reversal exited AUTO & left CHART untouched`
+        `  ✓ 2-${direction}: ${direction} 1 MARKET @ ${expectedLeg1Level} (3B TP=${expectedLeg1Tp}, No SL) | ${direction} 2 LIMIT @ ${expectedLeg2Level} (No TP, No SL) | 1-brick reversal exited AUTO & left CHART untouched`
       );
     }
 
@@ -731,9 +682,9 @@ async function runSuite() {
         },
       ];
 
-      const expectedLeg1Level = 3025.0;
+      const expectedLeg1Level = direction === 'BUY' ? sym.ask : sym.bid;
       const expectedLeg2Level = direction === 'BUY' ? 3022.5 : 3027.5;
-      const expectedLeg1Tp = direction === 'BUY' ? 3050.0 : 3000.0; // 5 bricks from Leg 1
+      const expectedLeg1Tp = direction === 'BUY' ? expectedLeg1Level + 25.0 : expectedLeg1Level - 25.0; // 5 bricks from Leg 1 MARKET fill
       const expectedLeg2Tp = direction === 'BUY' ? 3047.5 : 3002.5; // 5 bricks from Leg 2 midpoint
       const expectedReversalSl = direction === 'BUY' ? 3015.0 : 3035.0; // 1 reversal brick (lc ∓ 2*bs)
 
@@ -762,37 +713,38 @@ async function runSuite() {
             },
           };
         }
+        if (endpoint === '/positions' && method === 'POST') {
+          const parsed = typeof body === 'string' ? JSON.parse(body) : body;
+          leg1Payload = { ...parsed, type: 'MARKET' };
+          openPositionsOnBroker.push({
+            position: {
+              dealId: `deal-man-${direction}-leg1`,
+              epic: parsed.epic,
+              direction: parsed.direction,
+              size: parsed.size,
+              level: expectedLeg1Level,
+              stopLevel: parsed.stopLevel ?? null,
+              profitLevel: parsed.profitLevel ?? null,
+            },
+            market: { epic: 'GOLD', bid: sym.bid, offer: sym.ask },
+          });
+          return { ok: true, status: 200, data: { dealReference: `ref-man-${direction}-leg1` } };
+        }
         if (endpoint === '/workingorders' && method === 'POST') {
           const parsed = typeof body === 'string' ? JSON.parse(body) : body;
-          if (!leg1Payload) {
-            leg1Payload = { ...parsed };
-            workingOrdersOnBroker.push({
-              workingOrderData: {
-                dealId: `deal-man-${direction}-leg1`,
-                epic: parsed.epic,
-                direction: parsed.direction,
-                orderSize: parsed.size,
-                orderLevel: parsed.level,
-                stopLevel: parsed.stopLevel ?? null,
-                profitLevel: parsed.profitLevel ?? null,
-              },
-            });
-            return { ok: true, status: 200, data: { dealReference: `ref-man-${direction}-leg1` } };
-          } else {
-            leg2Payload = { ...parsed };
-            workingOrdersOnBroker.push({
-              workingOrderData: {
-                dealId: `deal-man-${direction}-leg2`,
-                epic: parsed.epic,
-                direction: parsed.direction,
-                orderSize: parsed.size,
-                orderLevel: parsed.level,
-                stopLevel: parsed.stopLevel ?? null,
-                profitLevel: parsed.profitLevel ?? null,
-              },
-            });
-            return { ok: true, status: 200, data: { dealReference: `ref-man-${direction}-leg2` } };
-          }
+          leg2Payload = { ...parsed };
+          workingOrdersOnBroker.push({
+            workingOrderData: {
+              dealId: `deal-man-${direction}-leg2`,
+              epic: parsed.epic,
+              direction: parsed.direction,
+              orderSize: parsed.size,
+              orderLevel: parsed.level,
+              stopLevel: parsed.stopLevel ?? null,
+              profitLevel: parsed.profitLevel ?? null,
+            },
+          });
+          return { ok: true, status: 200, data: { dealReference: `ref-man-${direction}-leg2` } };
         }
         if (endpoint.startsWith('/confirms/') && method === 'GET') {
           const isLeg1 = endpoint.includes('leg1');
@@ -802,7 +754,7 @@ async function runSuite() {
             data: {
               dealId: isLeg1 ? `deal-man-${direction}-leg1` : `deal-man-${direction}-leg2`,
               dealStatus: 'ACCEPTED',
-              status: 'WORKING',
+              status: isLeg1 ? 'OPENED' : 'WORKING',
               level: isLeg1 ? expectedLeg1Level : expectedLeg2Level,
             },
           };
@@ -838,68 +790,11 @@ async function runSuite() {
       });
       assert(initRes.ok, `MANUAL ${direction} failed to initiate: ${initRes.reason}`);
       assert(leg1Payload !== null, `MANUAL ${direction} 1 payload must be submitted`);
-      assert(leg1Payload.type === 'LIMIT', `MANUAL ${direction} 1 must be a LIMIT order`);
-      assert(approxEq(leg1Payload.level, expectedLeg1Level), `MANUAL ${direction} 1 level must be ${expectedLeg1Level}`);
-      assert(approxEq(leg1Payload.profitLevel, expectedLeg1Tp), `MANUAL ${direction} 1 TP must be 5 bricks (${expectedLeg1Tp})`);
+      assert(leg1Payload.type === 'MARKET', `MANUAL ${direction} 1 must be a MARKET order`);
+      assert(approxEq(leg1Payload.profitLevel, expectedLeg1Tp), `MANUAL ${direction} 1 TP must be 5 bricks (${expectedLeg1Tp}, got ${leg1Payload.profitLevel})`);
       assert(approxEq(leg1Payload.stopLevel, expectedReversalSl), `MANUAL ${direction} 1 SL must be 1 reversal brick (${expectedReversalSl})`);
 
-      // Simulate Leg 1 fill -> submits Leg 2 at midpoint with BOTH 5-brick TP and 1-brick reversal SL
-      workingOrdersOnBroker = [];
-      openPositionsOnBroker.push({
-        position: {
-          dealId: `deal-man-${direction}-leg1`,
-          epic: 'XAUUSD',
-          direction,
-          size: leg1Payload.size,
-          level: expectedLeg1Level,
-          stopLevel: expectedReversalSl,
-          profitLevel: expectedLeg1Tp,
-        },
-        market: { epic: 'GOLD', bid: sym.bid, offer: sym.ask },
-      });
-      registerAutonomousDeal({
-        dealId: `deal-man-${direction}-leg1`,
-        epic: 'XAUUSD',
-        waveId: manualWaveStates.XAUUSD.waveId!,
-        leg: 'LEG1',
-        direction,
-        orderId: `deal-man-${direction}-leg1`,
-        bucket: 'MANUAL',
-      });
-      setTradingTestStateForTest({
-        positions: [
-          chartDirectOrder,
-          brokerTerminalOrder,
-          {
-            id: `deal-man-${direction}-leg1`,
-            dealId: `deal-man-${direction}-leg1`,
-            accountName: 'Sanjay Jaiswal (Live)',
-            epic: 'XAUUSD',
-            direction,
-            lotIndex: 0,
-            lotType: 'EDGE_STOP',
-            origin: 'MANUAL',
-            executionCategory: 'MANUAL',
-            ownershipCategory: 'YOUTRA_MANUAL',
-            leg: 'LEG1',
-            waveId: manualWaveStates.XAUUSD.waveId,
-            orderStatus: 'FILLED',
-            entryPrice: expectedLeg1Level,
-            currentPrice: expectedLeg1Level,
-            size: leg1Payload.size,
-            marginPct: 0.5,
-            tp: expectedLeg1Tp,
-            sl: expectedReversalSl,
-            brokerStopLevel: expectedReversalSl,
-            brokerStopVerified: true,
-            openTime: new Date().toISOString(),
-            unrealizedPnl: 0,
-          },
-        ],
-      });
-      await reconcileWaveStateAndEvaluateConfirmedBricks(sym, false, false, 'MANUAL');
-
-      assert(leg2Payload !== null, `MANUAL ${direction} 2 must submit after Leg 1 fill`);
+      assert(leg2Payload !== null, `MANUAL ${direction} 2 must submit immediately after Leg 1 MARKET fill`);
       assert(leg2Payload.type === 'LIMIT', `MANUAL ${direction} 2 must be a LIMIT order`);
       assert(approxEq(leg2Payload.level, expectedLeg2Level), `MANUAL ${direction} 2 level must be midpoint ${expectedLeg2Level}`);
       assert(approxEq(leg2Payload.profitLevel, expectedLeg2Tp), `MANUAL ${direction} 2 TP must be 5 bricks (${expectedLeg2Tp})`);
@@ -926,7 +821,7 @@ async function runSuite() {
         `MANUAL ${direction} reversal exit must NEVER close CHART trades`
       );
       console.log(
-        `  ✓ 4-${direction}: ${direction} 1 LIMIT @ ${expectedLeg1Level} (5B TP=${expectedLeg1Tp}, 1B SL=${expectedReversalSl}) | ${direction} 2 LIMIT @ ${expectedLeg2Level} (5B TP=${expectedLeg2Tp}, 1B SL=${expectedReversalSl}) | 1-brick reversal exited MANUAL & left CHART untouched`
+        `  ✓ 4-${direction}: ${direction} 1 MARKET @ ${expectedLeg1Level} (5B TP=${expectedLeg1Tp}, 1B SL=${expectedReversalSl}) | ${direction} 2 LIMIT @ ${expectedLeg2Level} (5B TP=${expectedLeg2Tp}, 1B SL=${expectedReversalSl}) | 1-brick reversal exited MANUAL & left CHART untouched`
       );
     }
 
@@ -939,6 +834,9 @@ async function runSuite() {
     sym.config.useSupertrend = origUseSt;
     sym.config.stAtrLen = origStAtrLen;
     sym.config.stFactor = origStFactor;
+    sym.config.allocationMode = origAllocMode;
+    sym.config.lot1Size = origLot1Size;
+    sym.config.lot2Size = origLot2Size;
     sym.bricksHistory = origBricks;
     sym.brickSize = origBrickSize;
     if (savedEnv.ENABLE_TRADING_WORKER !== undefined) {

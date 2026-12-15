@@ -1,12 +1,100 @@
 {
-  "globalPaused": false,
+  "globalPaused": true,
   "botRunning": false,
   "emergencyStop": false,
   "activeTabState": "terminal",
   "selectedEpicState": "BTCUSD",
   "maxMarginAllocationUsd": 100,
-  "portfolios": [],
-  "positions": [],
+  "portfolios": [
+    {
+      "id": "cap-live-1",
+      "name": "Sanjay Jaiswal (Live)",
+      "brokerType": "CAPITAL_COM",
+      "ownerUserId": null,
+      "role": "ADMIN",
+      "accountId": "286958684369951974",
+      "emailHint": "te***r",
+      "currency": "USD",
+      "balance": 25000,
+      "equity": 25000,
+      "availableMargin": 25000,
+      "marginUsed": 0,
+      "dayStartEquity": 25000,
+      "realizedPnl": 0,
+      "unrealizedPnl": 0,
+      "totalPnl": 0,
+      "openPositionsCount": 0,
+      "workingOrdersCount": 0,
+      "copyTradingEnabled": true,
+      "lotMultiplier": 1,
+      "hedgingMode": true,
+      "connected": true,
+      "manuallyDisconnected": false,
+      "riskMode": "percent_capital",
+      "riskPercent": 1,
+      "maxMarginAllocationUsd": 100,
+      "leverage": 0,
+      "symbols": [
+        "XAUUSD",
+        "US100",
+        "ETHUSD",
+        "BTCUSD",
+        "USOIL"
+      ],
+      "circuitBreaker": false,
+      "connectedAt": null,
+      "lastSyncAt": null,
+      "lastError": null
+    }
+  ],
+  "positions": [
+    {
+      "id": "POS-CHART-UI-1",
+      "dealId": "DEAL-CHART-UI-1",
+      "accountName": "Sanjay Jaiswal (Live)",
+      "epic": "XAUUSD",
+      "direction": "BUY",
+      "lotIndex": 0,
+      "lotType": "EDGE_STOP",
+      "origin": "CHART",
+      "executionCategory": "CHART",
+      "ownershipCategory": "YOUTRA_CHART",
+      "leg": "MANUAL",
+      "orderStatus": "FILLED",
+      "entryPrice": 3000,
+      "currentPrice": 3010,
+      "size": 0.05,
+      "marginPct": 0.5,
+      "sl": 0,
+      "tp": 0,
+      "openTime": "2026-12-15T14:47:06.894Z",
+      "unrealizedPnl": 0.5,
+      "provenance": "LIVE_CAPITAL_API"
+    },
+    {
+      "id": "POS-BROKER-TERM-2",
+      "dealId": "DEAL-BROKER-TERM-2",
+      "accountName": "Sanjay Jaiswal (Live)",
+      "epic": "XAUUSD",
+      "direction": "SELL",
+      "lotIndex": 0,
+      "lotType": "EDGE_STOP",
+      "origin": "CHART",
+      "executionCategory": "CHART",
+      "ownershipCategory": "CAPITAL_DIRECT_CHART",
+      "leg": "MANUAL",
+      "orderStatus": "FILLED",
+      "entryPrice": 3020,
+      "currentPrice": 3010,
+      "size": 0.05,
+      "marginPct": 0.5,
+      "sl": 0,
+      "tp": 0,
+      "openTime": "2026-12-15T14:47:06.894Z",
+      "unrealizedPnl": 0.5,
+      "provenance": "LIVE_CAPITAL_API"
+    }
+  ],
   "frozenPackages": {
     "XAUUSD": null,
     "US100": null,
@@ -40,23 +128,23 @@
       "waveId": null,
       "state": "WAITING_FOR_SIGNAL",
       "direction": null,
-      "setupBrickIndex": 0,
-      "frozenBrickSize": 0,
-      "leg1SetupPrice": 0,
+      "setupBrickIndex": 120,
+      "frozenBrickSize": 5,
+      "leg1SetupPrice": 3025,
       "leg1OrderId": null,
       "leg1PositionId": null,
       "leg1ActualEntryPrice": 0,
       "leg1TargetTp": 0,
       "leg1Status": "NONE",
-      "leg2MidpointPrice": 0,
+      "leg2MidpointPrice": 3024.3,
       "leg2OrderId": null,
       "leg2PositionId": null,
       "leg2ActualEntryPrice": 0,
       "leg2TargetTp": 0,
       "leg2Status": "NONE",
-      "reversalExitPrice": 0,
-      "finalExitPrice": 0,
-      "lastExitReason": null,
+      "reversalExitPrice": 3045,
+      "finalExitPrice": 3035,
+      "lastExitReason": "Confirmed GREEN Reversal Renko Candle Closed (1G @ $3035)",
       "plannedRiskUsd": 0,
       "leg1PlannedQty": 0,
       "leg2PlannedQty": 0,
@@ -69,8 +157,8 @@
       "brokerStopVerified": false,
       "entryCandleTs": null,
       "entrySignalTs": null,
-      "closedAtTs": null,
-      "cooldownUntilTs": 0,
+      "closedAtTs": 1797346027210,
+      "cooldownUntilTs": null,
       "peakFavorableClose": 0,
       "leg2BreakevenArmed": false,
       "leg2Stage2TrailActive": false,
@@ -79,9 +167,8 @@
       "rearmAnchorBrickTs": 0,
       "rearmAnchorBrickClose": 0,
       "rearmAnchorBrickIdx": 0,
-      "initiationMode": "AUTO",
       "executionCategory": "AUTO",
-      "updatedAt": "2026-11-15T00:00:00.000Z"
+      "updatedAt": "2026-12-15T14:47:07.210Z"
     },
     "US100": {
       "waveId": null,
@@ -275,25 +362,25 @@
   "manualWaveStates": {
     "XAUUSD": {
       "waveId": null,
-      "state": "WAITING_FOR_SIGNAL",
+      "state": "WAITING_FOR_NEXT_SIGNAL",
       "direction": null,
-      "setupBrickIndex": 0,
-      "frozenBrickSize": 0,
-      "leg1SetupPrice": 0,
-      "leg1OrderId": null,
-      "leg1PositionId": null,
-      "leg1ActualEntryPrice": 0,
-      "leg1TargetTp": 0,
-      "leg1Status": "NONE",
-      "leg2MidpointPrice": 0,
-      "leg2OrderId": null,
+      "setupBrickIndex": 220,
+      "frozenBrickSize": 5,
+      "leg1SetupPrice": 3025,
+      "leg1OrderId": "deal-man-SELL-leg1",
+      "leg1PositionId": "deal-man-SELL-leg1",
+      "leg1ActualEntryPrice": 3021.8,
+      "leg1TargetTp": 2996.8,
+      "leg1Status": "REVERSAL_CLOSED",
+      "leg2MidpointPrice": 3027.5,
+      "leg2OrderId": "deal-man-SELL-leg2",
       "leg2PositionId": null,
       "leg2ActualEntryPrice": 0,
-      "leg2TargetTp": 0,
-      "leg2Status": "NONE",
-      "reversalExitPrice": 0,
-      "finalExitPrice": 0,
-      "lastExitReason": null,
+      "leg2TargetTp": 3002.5,
+      "leg2Status": "CANCELLED",
+      "reversalExitPrice": 3045,
+      "finalExitPrice": 3035,
+      "lastExitReason": "Confirmed GREEN Reversal Renko Candle Closed (1G @ $3035)",
       "plannedRiskUsd": 0,
       "leg1PlannedQty": 0,
       "leg2PlannedQty": 0,
@@ -306,8 +393,8 @@
       "brokerStopVerified": false,
       "entryCandleTs": null,
       "entrySignalTs": null,
-      "closedAtTs": null,
-      "cooldownUntilTs": 0,
+      "closedAtTs": 1797346027277,
+      "cooldownUntilTs": null,
       "peakFavorableClose": 0,
       "leg2BreakevenArmed": false,
       "leg2Stage2TrailActive": false,
@@ -316,9 +403,8 @@
       "rearmAnchorBrickTs": 0,
       "rearmAnchorBrickClose": 0,
       "rearmAnchorBrickIdx": 0,
-      "initiationMode": "MANUAL",
       "executionCategory": "MANUAL",
-      "updatedAt": "2026-11-24T17:36:27.104Z"
+      "updatedAt": "2026-12-15T14:47:07.277Z"
     },
     "US100": {
       "waveId": null,
@@ -524,7 +610,7 @@
     "USOIL": null
   },
   "manualConsumedSignalKeys": {
-    "XAUUSD": null,
+    "XAUUSD": "SELL-219@1797345907213",
     "US100": null,
     "ETHUSD": null,
     "BTCUSD": null,
@@ -558,7 +644,12 @@
     "BTCUSD": null,
     "USOIL": null
   },
-  "lastOrderAuditBySymbol": {},
+  "lastOrderAuditBySymbol": {
+    "XAUUSD": {
+      "sentAt": "2026-12-15T14:47:07.277Z",
+      "triggerBrickTime": "07:00"
+    }
+  },
   "instrumentBrokerSpecs": {
     "XAUUSD": {
       "brokerEpic": "GOLD",
@@ -570,12 +661,12 @@
       "effectiveLeverage": 20,
       "minDealSize": 0.01,
       "minSizeIncrement": 0.01,
-      "maxDealSize": 50000,
-      "minStopOrProfitDistancePct": 0.001,
-      "minStopOrProfitDistancePts": 0,
-      "marketStatus": "CLOSED",
-      "lastQuoteAt": "2026-11-14T10:54:29.499Z",
-      "lastSpecsSyncAt": "2026-11-14T10:54:29.499Z"
+      "maxDealSize": 500,
+      "minStopOrProfitDistancePct": 0,
+      "minStopOrProfitDistancePts": 0.5,
+      "marketStatus": "TRADEABLE",
+      "lastQuoteAt": "2026-12-15T14:47:06.894Z",
+      "lastSpecsSyncAt": "2026-12-15T14:47:06.894Z"
     },
     "US100": {
       "brokerEpic": "US100",
@@ -656,13 +747,7 @@
   },
   "autoDealRegistry": {},
   "manualStrategyDealRegistry": {},
-  "observedManualDealIds": {
-    "00000000-735c-a954-02c5-e63e000154c4": {
-      "brokerEpic": "US30",
-      "firstSeenAt": "2026-11-13T20:24:54.080Z",
-      "provenance": "LEGACY_UNVERIFIED"
-    }
-  },
+  "observedManualDealIds": {},
   "manualExternalPositions": [],
   "dailyRiskTracker": {
     "utcDate": "2026-11-14",
@@ -2603,6 +2688,518 @@
   "closedTradesHistory": [],
   "logs": [
     {
+      "id": "log-1797346027521-55aj",
+      "timestamp": "06:47:07 PM GST",
+      "level": "ERROR",
+      "account": "Durable-State",
+      "epic": "XAUUSD",
+      "message": "[DURABLE_STATE_PERSISTENCE_FAILED] Transition LEG1_MARKET_FILLED failed durable state write: REVISION_NOT_AUTHORIZED (Current: ais-dev-ukiwoxzq7gyn342x7gid2o-00006-z6q, Authorized: rev-spec-test)"
+    },
+    {
+      "id": "log-1797346027505-kwka",
+      "timestamp": "06:47:07 PM GST",
+      "level": "ERROR",
+      "account": "Durable-State",
+      "epic": "XAUUSD",
+      "message": "[DURABLE_STATE_PERSISTENCE_FAILED] Transition LEG2_SUBMITTED failed durable state write: REVISION_NOT_AUTHORIZED (Current: ais-dev-ukiwoxzq7gyn342x7gid2o-00006-z6q, Authorized: rev-spec-test)"
+    },
+    {
+      "id": "log-1797346027498-w1jg",
+      "timestamp": "06:47:07 PM GST",
+      "level": "ERROR",
+      "account": "Durable-State",
+      "epic": "XAUUSD",
+      "message": "[DURABLE_STATE_PERSISTENCE_FAILED] Transition LEG1_MARKET_FILLED failed durable state write: REVISION_NOT_AUTHORIZED (Current: ais-dev-ukiwoxzq7gyn342x7gid2o-00006-z6q, Authorized: rev-spec-test)"
+    },
+    {
+      "id": "log-1797346027466-9838",
+      "timestamp": "06:47:07 PM GST",
+      "level": "ERROR",
+      "account": "Durable-State",
+      "epic": "XAUUSD",
+      "message": "[DURABLE_STATE_PERSISTENCE_FAILED] Transition LEG2_SUBMITTED failed durable state write: REVISION_NOT_AUTHORIZED (Current: ais-dev-ukiwoxzq7gyn342x7gid2o-00006-z6q, Authorized: rev-spec-test)"
+    },
+    {
+      "id": "log-1797346027278-d0jo",
+      "timestamp": "06:47:07 PM GST",
+      "level": "ERROR",
+      "account": "Durable-State",
+      "epic": "XAUUSD",
+      "message": "[DURABLE_STATE_PERSISTENCE_FAILED] Transition CLOSE_WAVE_COMPLETED failed durable state write: REVISION_NOT_AUTHORIZED (Current: local, Authorized: rev-spec-test)"
+    },
+    {
+      "id": "log-1797346027277-9bzs",
+      "timestamp": "06:47:07 PM GST",
+      "level": "WARN",
+      "account": "Wave-State",
+      "epic": "XAUUSD",
+      "message": "[WAVE_COMPLETED (MANUAL)] Confirmed GREEN Reversal Renko Candle Closed (1G @ $3035) | Final Exit Price: $3035. Reconciled & transitioned to WAITING_FOR_NEXT_SIGNAL."
+    },
+    {
+      "id": "log-1797346027276-oid3",
+      "timestamp": "06:47:07 PM GST",
+      "level": "ERROR",
+      "account": "Durable-State",
+      "epic": "XAUUSD",
+      "message": "[DURABLE_STATE_PERSISTENCE_FAILED] Transition LEG2_SUBMITTED failed durable state write: REVISION_NOT_AUTHORIZED (Current: local, Authorized: rev-spec-test)"
+    },
+    {
+      "id": "log-1797346027275-xcpd",
+      "timestamp": "06:47:07 PM GST",
+      "level": "SUCCESS",
+      "account": "Sanjay Jaiswal (Live)",
+      "epic": "XAUUSD",
+      "message": "[SELL2_PENDING] Wave manwave-XAUUSD-26-220-1797346027273-4 (MANUAL): Confirmed SELL 1 fill @ $3021.8 -> Submitted SELL 2 Midpoint LIMIT (0.05 Lots @ $3027.5, SL: $3035, TP: $3002.5) [Order ID: deal-man-SELL-leg2]."
+    },
+    {
+      "id": "log-1797346027275-0x3p",
+      "timestamp": "06:47:07 PM GST",
+      "level": "ERROR",
+      "account": "Durable-State",
+      "epic": "XAUUSD",
+      "message": "[DURABLE_STATE_PERSISTENCE_FAILED] Transition LEG1_MARKET_FILLED failed durable state write: REVISION_NOT_AUTHORIZED (Current: local, Authorized: rev-spec-test)"
+    },
+    {
+      "id": "log-1797346027274-oqzx",
+      "timestamp": "06:47:07 PM GST",
+      "level": "SUCCESS",
+      "account": "Sanjay Jaiswal (Live)",
+      "epic": "XAUUSD",
+      "message": "[SELL1_FILLED] Wave manwave-XAUUSD-26-220-1797346027273-4 (MANUAL): Submitted SELL 1 MARKET (0.05 Lots @ $3021.8, SL: $3035, 5-Brick TP: $2996.8) [Order ID: deal-man-SELL-leg1]."
+    },
+    {
+      "id": "log-1797346027273-ghm5",
+      "timestamp": "06:47:07 PM GST",
+      "level": "INFO",
+      "account": "Sanjay Jaiswal (Live)",
+      "epic": "XAUUSD",
+      "message": "[PRE-SUBMIT SELL 1 MARKET (MANUAL)] Signal=SELL-219@1797345907213, Qty1=0.05, Qty2=0.05, Planned2LegRisk=$0.92, ReqMargin=$15.13 (Target=$100, Cap=$100), Avail=$25000, MarketRef=$3021.8, SL=$3035, TP=$2996.8"
+    },
+    {
+      "id": "log-1797346027273-5smr",
+      "timestamp": "06:47:07 PM GST",
+      "level": "INFO",
+      "account": "Wave-State",
+      "epic": "XAUUSD",
+      "message": "[SELL_SETUP_CONFIRMED] (MANUAL initiated) 2 RED bricks closed @ $3025. Leg 1 Market: ~$3021.8 (5-Brick TP: $2996.8, SL: $3035), Leg 2 Midpoint: $3027.5 (TP: $3002.5, SL: $3035)."
+    },
+    {
+      "id": "log-1797346027272-wfcf",
+      "timestamp": "06:47:07 PM GST",
+      "level": "ERROR",
+      "account": "Durable-State",
+      "epic": "XAUUSD",
+      "message": "[DURABLE_STATE_PERSISTENCE_FAILED] Transition CLOSE_WAVE_COMPLETED failed durable state write: REVISION_NOT_AUTHORIZED (Current: local, Authorized: rev-spec-test)"
+    },
+    {
+      "id": "log-1797346027271-5r30",
+      "timestamp": "06:47:07 PM GST",
+      "level": "WARN",
+      "account": "Wave-State",
+      "epic": "XAUUSD",
+      "message": "[WAVE_COMPLETED (MANUAL)] Confirmed RED Reversal Renko Candle Closed (1R @ $3015) | Final Exit Price: $3015. Reconciled & transitioned to WAITING_FOR_NEXT_SIGNAL."
+    },
+    {
+      "id": "log-1797346027269-oxx3",
+      "timestamp": "06:47:07 PM GST",
+      "level": "ERROR",
+      "account": "Durable-State",
+      "epic": "XAUUSD",
+      "message": "[DURABLE_STATE_PERSISTENCE_FAILED] Transition LEG2_SUBMITTED failed durable state write: REVISION_NOT_AUTHORIZED (Current: local, Authorized: rev-spec-test)"
+    },
+    {
+      "id": "log-1797346027268-3pdk",
+      "timestamp": "06:47:07 PM GST",
+      "level": "SUCCESS",
+      "account": "Sanjay Jaiswal (Live)",
+      "epic": "XAUUSD",
+      "message": "[BUY2_PENDING] Wave manwave-XAUUSD-25-210-1797346027214-3 (MANUAL): Confirmed BUY 1 fill @ $3028.2 -> Submitted BUY 2 Midpoint LIMIT (0.05 Lots @ $3022.5, SL: $3015, TP: $3047.5) [Order ID: deal-man-BUY-leg2]."
+    },
+    {
+      "id": "log-1797346027266-n1ad",
+      "timestamp": "06:47:07 PM GST",
+      "level": "ERROR",
+      "account": "Durable-State",
+      "epic": "XAUUSD",
+      "message": "[DURABLE_STATE_PERSISTENCE_FAILED] Transition LEG1_MARKET_FILLED failed durable state write: REVISION_NOT_AUTHORIZED (Current: local, Authorized: rev-spec-test)"
+    },
+    {
+      "id": "log-1797346027265-ovum",
+      "timestamp": "06:47:07 PM GST",
+      "level": "SUCCESS",
+      "account": "Sanjay Jaiswal (Live)",
+      "epic": "XAUUSD",
+      "message": "[BUY1_FILLED] Wave manwave-XAUUSD-25-210-1797346027214-3 (MANUAL): Submitted BUY 1 MARKET (0.05 Lots @ $3028.2, SL: $3015, 5-Brick TP: $3053.2) [Order ID: deal-man-BUY-leg1]."
+    },
+    {
+      "id": "log-1797346027214-ehxf",
+      "timestamp": "06:47:07 PM GST",
+      "level": "INFO",
+      "account": "Sanjay Jaiswal (Live)",
+      "epic": "XAUUSD",
+      "message": "[PRE-SUBMIT BUY 1 MARKET (MANUAL)] Signal=BUY-209@1797345907213, Qty1=0.05, Qty2=0.05, Planned2LegRisk=$0.92, ReqMargin=$15.12 (Target=$100, Cap=$100), Avail=$25000, MarketRef=$3028.2, SL=$3015, TP=$3053.2"
+    },
+    {
+      "id": "log-1797346027214-gt7o",
+      "timestamp": "06:47:07 PM GST",
+      "level": "INFO",
+      "account": "Wave-State",
+      "epic": "XAUUSD",
+      "message": "[BUY_SETUP_CONFIRMED] (MANUAL initiated) 2 GREEN bricks closed @ $3025. Leg 1 Market: ~$3028.2 (5-Brick TP: $3053.2, SL: $3015), Leg 2 Midpoint: $3022.5 (TP: $3047.5, SL: $3015)."
+    },
+    {
+      "id": "log-1797346027212-ge1v",
+      "timestamp": "06:47:07 PM GST",
+      "level": "INFO",
+      "account": "Brick-Decision",
+      "epic": "XAUUSD",
+      "message": "[BRICK_DECISION] symbol=XAUUSD outcome=SKIPPED(BRICK_RUN_INSUFFICIENT(1/2G)) brickKey=GREEN-121@1794538800 brickSize=5 brickOpen=3890.6 brickClose=3910.45 waveState=WAITING_FOR_NEXT_SIGNAL isLeader=true brokerConnected=true bid=3021.8 ask=3022.2"
+    },
+    {
+      "id": "log-1797346027210-i8u9",
+      "timestamp": "06:47:07 PM GST",
+      "level": "WARN",
+      "account": "Wave-State",
+      "epic": "XAUUSD",
+      "message": "[WAVE_COMPLETED (AUTO)] Confirmed GREEN Reversal Renko Candle Closed (1G @ $3035) | Final Exit Price: $3035. Reconciled & transitioned to WAITING_FOR_NEXT_SIGNAL."
+    },
+    {
+      "id": "log-1797346027196-g7tv",
+      "timestamp": "06:47:07 PM GST",
+      "level": "SUCCESS",
+      "account": "Sanjay Jaiswal (Live)",
+      "epic": "XAUUSD",
+      "message": "[SELL2_PENDING] Wave wave-XAUUSD-16-120-1797346027188-2 (AUTO): Confirmed SELL 1 fill @ $3021.8 -> Submitted SELL 2 Midpoint LIMIT (0.05 Lots @ $3024.3, SL: None, TP: None) [Order ID: deal-auto-SELL-leg2]."
+    },
+    {
+      "id": "log-1797346027190-kzdo",
+      "timestamp": "06:47:07 PM GST",
+      "level": "SUCCESS",
+      "account": "Sanjay Jaiswal (Live)",
+      "epic": "XAUUSD",
+      "message": "[SELL1_FILLED] Wave wave-XAUUSD-16-120-1797346027188-2 (AUTO): Submitted SELL 1 MARKET (0.05 Lots @ $3021.8, SL: None, 3-Brick TP: $3006.8) [Order ID: deal-auto-SELL-leg1]."
+    },
+    {
+      "id": "log-1797346027189-egxg",
+      "timestamp": "06:47:07 PM GST",
+      "level": "INFO",
+      "account": "Sanjay Jaiswal (Live)",
+      "epic": "XAUUSD",
+      "message": "[PRE-SUBMIT SELL 1 MARKET (AUTO)] Signal=SELL-119@1794495600, Qty1=0.05, Qty2=0.05, Planned2LegRisk=$0.92, ReqMargin=$15.13 (Target=$100, Cap=$100), Avail=$25000, MarketRef=$3021.8, SL=None, TP=$3006.8"
+    },
+    {
+      "id": "log-1797346027188-vasl",
+      "timestamp": "06:47:07 PM GST",
+      "level": "INFO",
+      "account": "Wave-State",
+      "epic": "XAUUSD",
+      "message": "[SELL_SETUP_CONFIRMED] (AUTO initiated) 2 RED bricks closed @ $3025. Leg 1 Market: ~$3021.8 (3-Brick TP: $3006.8, SL: None), Leg 2 Midpoint: $3024.3 (TP: None, SL: None)."
+    },
+    {
+      "id": "log-1797346027187-tw9p",
+      "timestamp": "06:47:07 PM GST",
+      "level": "INFO",
+      "account": "Brick-Decision",
+      "epic": "XAUUSD",
+      "message": "[BRICK_DECISION] symbol=XAUUSD outcome=SKIPPED(BRICK_RUN_INSUFFICIENT(1/2R)) brickKey=RED-111@1794538800 brickSize=5 brickOpen=3890.6 brickClose=3910.45 waveState=WAITING_FOR_NEXT_SIGNAL isLeader=true brokerConnected=true bid=3027.8 ask=3028.2"
+    },
+    {
+      "id": "log-1797346027184-ayl3",
+      "timestamp": "06:47:07 PM GST",
+      "level": "WARN",
+      "account": "Wave-State",
+      "epic": "XAUUSD",
+      "message": "[WAVE_COMPLETED (AUTO)] Confirmed RED Reversal Renko Candle Closed (1R @ $3015) | Final Exit Price: $3015. Reconciled & transitioned to WAITING_FOR_NEXT_SIGNAL."
+    },
+    {
+      "id": "log-1797346027168-vhy2",
+      "timestamp": "06:47:07 PM GST",
+      "level": "SUCCESS",
+      "account": "Sanjay Jaiswal (Live)",
+      "epic": "XAUUSD",
+      "message": "[BUY2_PENDING] Wave wave-XAUUSD-15-110-1797346027040-1 (AUTO): Confirmed BUY 1 fill @ $3028.2 -> Submitted BUY 2 Midpoint LIMIT (0.05 Lots @ $3025.7, SL: None, TP: None) [Order ID: deal-auto-BUY-leg2]."
+    },
+    {
+      "id": "log-1797346027049-23im",
+      "timestamp": "06:47:07 PM GST",
+      "level": "SUCCESS",
+      "account": "Sanjay Jaiswal (Live)",
+      "epic": "XAUUSD",
+      "message": "[BUY1_FILLED] Wave wave-XAUUSD-15-110-1797346027040-1 (AUTO): Submitted BUY 1 MARKET (0.05 Lots @ $3028.2, SL: None, 3-Brick TP: $3043.2) [Order ID: deal-auto-BUY-leg1]."
+    },
+    {
+      "id": "log-1797346027044-u49b",
+      "timestamp": "06:47:07 PM GST",
+      "level": "INFO",
+      "account": "Sanjay Jaiswal (Live)",
+      "epic": "XAUUSD",
+      "message": "[PRE-SUBMIT BUY 1 MARKET (AUTO)] Signal=BUY-109@1794495600, Qty1=0.05, Qty2=0.05, Planned2LegRisk=$0.92, ReqMargin=$15.12 (Target=$100, Cap=$100), Avail=$25000, MarketRef=$3028.2, SL=None, TP=$3043.2"
+    },
+    {
+      "id": "log-1797346027042-a1cv",
+      "timestamp": "06:47:07 PM GST",
+      "level": "INFO",
+      "account": "Wave-State",
+      "epic": "XAUUSD",
+      "message": "[BUY_SETUP_CONFIRMED] (AUTO initiated) 2 GREEN bricks closed @ $3025. Leg 1 Market: ~$3028.2 (3-Brick TP: $3043.2, SL: None), Leg 2 Midpoint: $3025.7 (TP: None, SL: None)."
+    },
+    {
+      "id": "log-1797346013968-eus5",
+      "timestamp": "06:46:53 PM GST",
+      "level": "ERROR",
+      "account": "Durable-State",
+      "epic": "XAUUSD",
+      "message": "[DURABLE_STATE_PERSISTENCE_FAILED] Transition LEG2_SUBMITTED failed durable state write: REVISION_NOT_AUTHORIZED (Current: ais-dev-ukiwoxzq7gyn342x7gid2o-00006-z6q, Authorized: rev-spec-test)"
+    },
+    {
+      "id": "log-1797346013963-mrhs",
+      "timestamp": "06:46:53 PM GST",
+      "level": "ERROR",
+      "account": "Durable-State",
+      "epic": "XAUUSD",
+      "message": "[DURABLE_STATE_PERSISTENCE_FAILED] Transition LEG2_SUBMITTED failed durable state write: REVISION_NOT_AUTHORIZED (Current: ais-dev-ukiwoxzq7gyn342x7gid2o-00006-z6q, Authorized: rev-spec-test)"
+    },
+    {
+      "id": "log-1797346013919-2fy6",
+      "timestamp": "06:46:53 PM GST",
+      "level": "ERROR",
+      "account": "Durable-State",
+      "epic": "XAUUSD",
+      "message": "[DURABLE_STATE_PERSISTENCE_FAILED] Transition LEG1_MARKET_FILLED failed durable state write: REVISION_NOT_AUTHORIZED (Current: ais-dev-ukiwoxzq7gyn342x7gid2o-00006-z6q, Authorized: rev-spec-test)"
+    },
+    {
+      "id": "log-1797346013909-dp6w",
+      "timestamp": "06:46:53 PM GST",
+      "level": "ERROR",
+      "account": "Durable-State",
+      "epic": "XAUUSD",
+      "message": "[DURABLE_STATE_PERSISTENCE_FAILED] Transition LEG1_MARKET_FILLED failed durable state write: REVISION_NOT_AUTHORIZED (Current: ais-dev-ukiwoxzq7gyn342x7gid2o-00006-z6q, Authorized: rev-spec-test)"
+    },
+    {
+      "id": "log-1797346013700-nd6h",
+      "timestamp": "06:46:53 PM GST",
+      "level": "ERROR",
+      "account": "Durable-State",
+      "epic": "XAUUSD",
+      "message": "[DURABLE_STATE_PERSISTENCE_FAILED] Transition CLOSE_WAVE_COMPLETED failed durable state write: REVISION_NOT_AUTHORIZED (Current: local, Authorized: rev-spec-test)"
+    },
+    {
+      "id": "log-1797346013700-unfy",
+      "timestamp": "06:46:53 PM GST",
+      "level": "WARN",
+      "account": "Wave-State",
+      "epic": "XAUUSD",
+      "message": "[WAVE_COMPLETED (MANUAL)] Confirmed GREEN Reversal Renko Candle Closed (1G @ $3035) | Final Exit Price: $3035. Reconciled & transitioned to WAITING_FOR_NEXT_SIGNAL."
+    },
+    {
+      "id": "log-1797346013699-xfwa",
+      "timestamp": "06:46:53 PM GST",
+      "level": "ERROR",
+      "account": "Durable-State",
+      "epic": "XAUUSD",
+      "message": "[DURABLE_STATE_PERSISTENCE_FAILED] Transition LEG2_SUBMITTED failed durable state write: REVISION_NOT_AUTHORIZED (Current: local, Authorized: rev-spec-test)"
+    },
+    {
+      "id": "log-1797346013699-v8ac",
+      "timestamp": "06:46:53 PM GST",
+      "level": "SUCCESS",
+      "account": "Sanjay Jaiswal (Live)",
+      "epic": "XAUUSD",
+      "message": "[SELL2_PENDING] Wave manwave-XAUUSD-26-220-1797346013697-4 (MANUAL): Confirmed SELL 1 fill @ $3021.8 -> Submitted SELL 2 Midpoint LIMIT (0.05 Lots @ $3027.5, SL: $3035, TP: $3002.5) [Order ID: deal-man-SELL-leg2]."
+    },
+    {
+      "id": "log-1797346013698-jnzc",
+      "timestamp": "06:46:53 PM GST",
+      "level": "ERROR",
+      "account": "Durable-State",
+      "epic": "XAUUSD",
+      "message": "[DURABLE_STATE_PERSISTENCE_FAILED] Transition LEG1_MARKET_FILLED failed durable state write: REVISION_NOT_AUTHORIZED (Current: local, Authorized: rev-spec-test)"
+    },
+    {
+      "id": "log-1797346013698-tzuq",
+      "timestamp": "06:46:53 PM GST",
+      "level": "SUCCESS",
+      "account": "Sanjay Jaiswal (Live)",
+      "epic": "XAUUSD",
+      "message": "[SELL1_FILLED] Wave manwave-XAUUSD-26-220-1797346013697-4 (MANUAL): Submitted SELL 1 MARKET (0.05 Lots @ $3021.8, SL: $3035, 5-Brick TP: $2996.8) [Order ID: deal-man-SELL-leg1]."
+    },
+    {
+      "id": "log-1797346013697-8xgp",
+      "timestamp": "06:46:53 PM GST",
+      "level": "INFO",
+      "account": "Sanjay Jaiswal (Live)",
+      "epic": "XAUUSD",
+      "message": "[PRE-SUBMIT SELL 1 MARKET (MANUAL)] Signal=SELL-219@1797345893641, Qty1=0.05, Qty2=0.05, Planned2LegRisk=$0.92, ReqMargin=$15.13 (Target=$100, Cap=$100), Avail=$25000, MarketRef=$3021.8, SL=$3035, TP=$2996.8"
+    },
+    {
+      "id": "log-1797346013697-nxpb",
+      "timestamp": "06:46:53 PM GST",
+      "level": "INFO",
+      "account": "Wave-State",
+      "epic": "XAUUSD",
+      "message": "[SELL_SETUP_CONFIRMED] (MANUAL initiated) 2 RED bricks closed @ $3025. Leg 1 Market: ~$3021.8 (5-Brick TP: $2996.8, SL: $3035), Leg 2 Midpoint: $3027.5 (TP: $3002.5, SL: $3035)."
+    },
+    {
+      "id": "log-1797346013696-r6vt",
+      "timestamp": "06:46:53 PM GST",
+      "level": "ERROR",
+      "account": "Durable-State",
+      "epic": "XAUUSD",
+      "message": "[DURABLE_STATE_PERSISTENCE_FAILED] Transition CLOSE_WAVE_COMPLETED failed durable state write: REVISION_NOT_AUTHORIZED (Current: local, Authorized: rev-spec-test)"
+    },
+    {
+      "id": "log-1797346013695-zd6l",
+      "timestamp": "06:46:53 PM GST",
+      "level": "WARN",
+      "account": "Wave-State",
+      "epic": "XAUUSD",
+      "message": "[WAVE_COMPLETED (MANUAL)] Confirmed RED Reversal Renko Candle Closed (1R @ $3015) | Final Exit Price: $3015. Reconciled & transitioned to WAITING_FOR_NEXT_SIGNAL."
+    },
+    {
+      "id": "log-1797346013694-djv0",
+      "timestamp": "06:46:53 PM GST",
+      "level": "ERROR",
+      "account": "Durable-State",
+      "epic": "XAUUSD",
+      "message": "[DURABLE_STATE_PERSISTENCE_FAILED] Transition LEG2_SUBMITTED failed durable state write: REVISION_NOT_AUTHORIZED (Current: local, Authorized: rev-spec-test)"
+    },
+    {
+      "id": "log-1797346013693-dktr",
+      "timestamp": "06:46:53 PM GST",
+      "level": "SUCCESS",
+      "account": "Sanjay Jaiswal (Live)",
+      "epic": "XAUUSD",
+      "message": "[BUY2_PENDING] Wave manwave-XAUUSD-25-210-1797346013642-3 (MANUAL): Confirmed BUY 1 fill @ $3028.2 -> Submitted BUY 2 Midpoint LIMIT (0.05 Lots @ $3022.5, SL: $3015, TP: $3047.5) [Order ID: deal-man-BUY-leg2]."
+    },
+    {
+      "id": "log-1797346013692-c0un",
+      "timestamp": "06:46:53 PM GST",
+      "level": "ERROR",
+      "account": "Durable-State",
+      "epic": "XAUUSD",
+      "message": "[DURABLE_STATE_PERSISTENCE_FAILED] Transition LEG1_MARKET_FILLED failed durable state write: REVISION_NOT_AUTHORIZED (Current: local, Authorized: rev-spec-test)"
+    },
+    {
+      "id": "log-1797346013691-3bdw",
+      "timestamp": "06:46:53 PM GST",
+      "level": "SUCCESS",
+      "account": "Sanjay Jaiswal (Live)",
+      "epic": "XAUUSD",
+      "message": "[BUY1_FILLED] Wave manwave-XAUUSD-25-210-1797346013642-3 (MANUAL): Submitted BUY 1 MARKET (0.05 Lots @ $3028.2, SL: $3015, 5-Brick TP: $3053.2) [Order ID: deal-man-BUY-leg1]."
+    },
+    {
+      "id": "log-1797346013642-g2n8",
+      "timestamp": "06:46:53 PM GST",
+      "level": "INFO",
+      "account": "Sanjay Jaiswal (Live)",
+      "epic": "XAUUSD",
+      "message": "[PRE-SUBMIT BUY 1 MARKET (MANUAL)] Signal=BUY-209@1797345893641, Qty1=0.05, Qty2=0.05, Planned2LegRisk=$0.92, ReqMargin=$15.12 (Target=$100, Cap=$100), Avail=$25000, MarketRef=$3028.2, SL=$3015, TP=$3053.2"
+    },
+    {
+      "id": "log-1797346013642-wxyo",
+      "timestamp": "06:46:53 PM GST",
+      "level": "INFO",
+      "account": "Wave-State",
+      "epic": "XAUUSD",
+      "message": "[BUY_SETUP_CONFIRMED] (MANUAL initiated) 2 GREEN bricks closed @ $3025. Leg 1 Market: ~$3028.2 (5-Brick TP: $3053.2, SL: $3015), Leg 2 Midpoint: $3022.5 (TP: $3047.5, SL: $3015)."
+    },
+    {
+      "id": "log-1797346013640-7li7",
+      "timestamp": "06:46:53 PM GST",
+      "level": "INFO",
+      "account": "Brick-Decision",
+      "epic": "XAUUSD",
+      "message": "[BRICK_DECISION] symbol=XAUUSD outcome=SKIPPED(BRICK_RUN_INSUFFICIENT(1/2G)) brickKey=GREEN-121@1794538800 brickSize=5 brickOpen=3890.6 brickClose=3910.45 waveState=WAITING_FOR_NEXT_SIGNAL isLeader=true brokerConnected=true bid=3021.8 ask=3022.2"
+    },
+    {
+      "id": "log-1797346013638-68zy",
+      "timestamp": "06:46:53 PM GST",
+      "level": "WARN",
+      "account": "Wave-State",
+      "epic": "XAUUSD",
+      "message": "[WAVE_COMPLETED (AUTO)] Confirmed GREEN Reversal Renko Candle Closed (1G @ $3035) | Final Exit Price: $3035. Reconciled & transitioned to WAITING_FOR_NEXT_SIGNAL."
+    },
+    {
+      "id": "log-1797346013630-2f2x",
+      "timestamp": "06:46:53 PM GST",
+      "level": "SUCCESS",
+      "account": "Sanjay Jaiswal (Live)",
+      "epic": "XAUUSD",
+      "message": "[SELL2_PENDING] Wave wave-XAUUSD-16-120-1797346013614-2 (AUTO): Confirmed SELL 1 fill @ $3021.8 -> Submitted SELL 2 Midpoint LIMIT (0.05 Lots @ $3024.3, SL: None, TP: None) [Order ID: deal-auto-SELL-leg2]."
+    },
+    {
+      "id": "log-1797346013615-w4j8",
+      "timestamp": "06:46:53 PM GST",
+      "level": "SUCCESS",
+      "account": "Sanjay Jaiswal (Live)",
+      "epic": "XAUUSD",
+      "message": "[SELL1_FILLED] Wave wave-XAUUSD-16-120-1797346013614-2 (AUTO): Submitted SELL 1 MARKET (0.05 Lots @ $3021.8, SL: None, 3-Brick TP: $3006.8) [Order ID: deal-auto-SELL-leg1]."
+    },
+    {
+      "id": "log-1797346013615-yva7",
+      "timestamp": "06:46:53 PM GST",
+      "level": "INFO",
+      "account": "Sanjay Jaiswal (Live)",
+      "epic": "XAUUSD",
+      "message": "[PRE-SUBMIT SELL 1 MARKET (AUTO)] Signal=SELL-119@1794495600, Qty1=0.05, Qty2=0.05, Planned2LegRisk=$0.92, ReqMargin=$15.13 (Target=$100, Cap=$100), Avail=$25000, MarketRef=$3021.8, SL=None, TP=$3006.8"
+    },
+    {
+      "id": "log-1797346013614-cii8",
+      "timestamp": "06:46:53 PM GST",
+      "level": "INFO",
+      "account": "Wave-State",
+      "epic": "XAUUSD",
+      "message": "[SELL_SETUP_CONFIRMED] (AUTO initiated) 2 RED bricks closed @ $3025. Leg 1 Market: ~$3021.8 (3-Brick TP: $3006.8, SL: None), Leg 2 Midpoint: $3024.3 (TP: None, SL: None)."
+    },
+    {
+      "id": "log-1797346013613-rzh7",
+      "timestamp": "06:46:53 PM GST",
+      "level": "INFO",
+      "account": "Brick-Decision",
+      "epic": "XAUUSD",
+      "message": "[BRICK_DECISION] symbol=XAUUSD outcome=SKIPPED(BRICK_RUN_INSUFFICIENT(1/2R)) brickKey=RED-111@1794538800 brickSize=5 brickOpen=3890.6 brickClose=3910.45 waveState=WAITING_FOR_NEXT_SIGNAL isLeader=true brokerConnected=true bid=3027.8 ask=3028.2"
+    },
+    {
+      "id": "log-1797346013611-4yv6",
+      "timestamp": "06:46:53 PM GST",
+      "level": "WARN",
+      "account": "Wave-State",
+      "epic": "XAUUSD",
+      "message": "[WAVE_COMPLETED (AUTO)] Confirmed RED Reversal Renko Candle Closed (1R @ $3015) | Final Exit Price: $3015. Reconciled & transitioned to WAITING_FOR_NEXT_SIGNAL."
+    },
+    {
+      "id": "log-1797346013595-n8tl",
+      "timestamp": "06:46:53 PM GST",
+      "level": "SUCCESS",
+      "account": "Sanjay Jaiswal (Live)",
+      "epic": "XAUUSD",
+      "message": "[BUY2_PENDING] Wave wave-XAUUSD-15-110-1797346013467-1 (AUTO): Confirmed BUY 1 fill @ $3028.2 -> Submitted BUY 2 Midpoint LIMIT (0.05 Lots @ $3025.7, SL: None, TP: None) [Order ID: deal-auto-BUY-leg2]."
+    },
+    {
+      "id": "log-1797346013478-vdl0",
+      "timestamp": "06:46:53 PM GST",
+      "level": "SUCCESS",
+      "account": "Sanjay Jaiswal (Live)",
+      "epic": "XAUUSD",
+      "message": "[BUY1_FILLED] Wave wave-XAUUSD-15-110-1797346013467-1 (AUTO): Submitted BUY 1 MARKET (0.05 Lots @ $3028.2, SL: None, 3-Brick TP: $3043.2) [Order ID: deal-auto-BUY-leg1]."
+    },
+    {
+      "id": "log-1797346013471-78op",
+      "timestamp": "06:46:53 PM GST",
+      "level": "INFO",
+      "account": "Sanjay Jaiswal (Live)",
+      "epic": "XAUUSD",
+      "message": "[PRE-SUBMIT BUY 1 MARKET (AUTO)] Signal=BUY-109@1794495600, Qty1=0.05, Qty2=0.05, Planned2LegRisk=$0.92, ReqMargin=$15.12 (Target=$100, Cap=$100), Avail=$25000, MarketRef=$3028.2, SL=None, TP=$3043.2"
+    },
+    {
+      "id": "log-1797346013470-ta64",
+      "timestamp": "06:46:53 PM GST",
+      "level": "INFO",
+      "account": "Wave-State",
+      "epic": "XAUUSD",
+      "message": "[BUY_SETUP_CONFIRMED] (AUTO initiated) 2 GREEN bricks closed @ $3025. Leg 1 Market: ~$3028.2 (3-Brick TP: $3043.2, SL: None), Leg 2 Midpoint: $3025.7 (TP: None, SL: None)."
+    },
+    {
       "id": "log-1794649522348-upp7",
       "timestamp": "9:45:22 AM",
       "level": "INFO",
@@ -3049,150 +3646,6 @@
       "account": "Live-Feed",
       "epic": "BTCUSD",
       "message": "+2 Live GREEN Brick formed @ $69180.95 (CMP: $68990.95)"
-    },
-    {
-      "id": "log-1794554255836-2o1u",
-      "timestamp": "7:17:35 AM",
-      "level": "INFO",
-      "account": "Live-Feed",
-      "epic": "ETHUSD",
-      "message": "+2 Live GREEN Brick formed @ $1938.98 (CMP: $1940.4)"
-    },
-    {
-      "id": "log-1794554230818-lsd1",
-      "timestamp": "7:17:10 AM",
-      "level": "INFO",
-      "account": "Live-Feed",
-      "epic": "BTCUSD",
-      "message": "+2 Live GREEN Brick formed @ $69180.25 (CMP: $69019.95)"
-    },
-    {
-      "id": "log-1794554205804-ptby",
-      "timestamp": "7:16:45 AM",
-      "level": "INFO",
-      "account": "Live-Feed",
-      "epic": "ETHUSD",
-      "message": "+6 Live GREEN Brick formed @ $1944.05 (CMP: $1940.16)"
-    },
-    {
-      "id": "log-1794554170805-tnpv",
-      "timestamp": "7:16:10 AM",
-      "level": "INFO",
-      "account": "Live-Feed",
-      "epic": "ETHUSD",
-      "message": "+68 Live GREEN Brick formed @ $1938.98 (CMP: $1943.5)"
-    },
-    {
-      "id": "log-1794554165800-2xrw",
-      "timestamp": "7:16:05 AM",
-      "level": "INFO",
-      "account": "Live-Feed",
-      "epic": "BTCUSD",
-      "message": "+14 Live GREEN Brick formed @ $69187.25 (CMP: $69127.75)"
-    },
-    {
-      "id": "log-1794553330658-6zyi",
-      "timestamp": "7:02:10 AM",
-      "level": "INFO",
-      "account": "Live-Feed",
-      "epic": "ETHUSD",
-      "message": "+1 Live GREEN Brick formed @ $1944.2 (CMP: $1940.63)"
-    },
-    {
-      "id": "log-1794553115645-jl9t",
-      "timestamp": "6:58:35 AM",
-      "level": "INFO",
-      "account": "Live-Feed",
-      "epic": "ETHUSD",
-      "message": "+4 Live GREEN Brick formed @ $1934.69 (CMP: $1939.01)"
-    },
-    {
-      "id": "log-1794553080631-7p58",
-      "timestamp": "6:58:00 AM",
-      "level": "INFO",
-      "account": "Live-Feed",
-      "epic": "ETHUSD",
-      "message": "+2 Live GREEN Brick formed @ $1935.21 (CMP: $1938.05)"
-    },
-    {
-      "id": "log-1794552005467-pffn",
-      "timestamp": "6:40:05 AM",
-      "level": "INFO",
-      "account": "Live-Feed",
-      "epic": "US30",
-      "message": "+8 Live RED Brick formed @ $52428.6 (CMP: $52337)"
-    },
-    {
-      "id": "log-1794551990457-m1jk",
-      "timestamp": "6:39:50 AM",
-      "level": "INFO",
-      "account": "Live-Feed",
-      "epic": "US100",
-      "message": "+1 Live RED Brick formed @ $28346.3 (CMP: $28309)"
-    },
-    {
-      "id": "log-1794551955440-st38",
-      "timestamp": "6:39:15 AM",
-      "level": "INFO",
-      "account": "Live-Feed",
-      "epic": "XAUUSD",
-      "message": "+2 Live GREEN Brick formed @ $3913.79 (CMP: $3902)"
-    },
-    {
-      "id": "log-1794551945488-vsph",
-      "timestamp": "6:39:05 AM",
-      "level": "INFO",
-      "account": "Live-Feed",
-      "epic": "XAUUSD",
-      "message": "+2 Live GREEN Brick formed @ $3914.3 (CMP: $3901.2)"
-    },
-    {
-      "id": "log-1794551910483-qby0",
-      "timestamp": "6:38:30 AM",
-      "level": "INFO",
-      "account": "Live-Feed",
-      "epic": "US100",
-      "message": "+1 Live RED Brick formed @ $28347.4 (CMP: $28305.5)"
-    },
-    {
-      "id": "log-1794551905467-8mvc",
-      "timestamp": "6:38:25 AM",
-      "level": "INFO",
-      "account": "Live-Feed",
-      "epic": "XAUUSD",
-      "message": "+2 Live GREEN Brick formed @ $3913.79 (CMP: $3901)"
-    },
-    {
-      "id": "log-1794551895436-87om",
-      "timestamp": "6:38:15 AM",
-      "level": "INFO",
-      "account": "Live-Feed",
-      "epic": "XAUUSD",
-      "message": "+2 Live GREEN Brick formed @ $3913.79 (CMP: $3901)"
-    },
-    {
-      "id": "log-1794551860450-pm4t",
-      "timestamp": "6:37:40 AM",
-      "level": "INFO",
-      "account": "Live-Feed",
-      "epic": "XAUUSD",
-      "message": "+2 Live GREEN Brick formed @ $3913.96 (CMP: $3900.9)"
-    },
-    {
-      "id": "log-1794551845442-ckym",
-      "timestamp": "6:37:25 AM",
-      "level": "INFO",
-      "account": "Live-Feed",
-      "epic": "XAUUSD",
-      "message": "+2 Live GREEN Brick formed @ $3914.3 (CMP: $3900.4)"
-    },
-    {
-      "id": "log-1794551835437-mhnd",
-      "timestamp": "6:37:15 AM",
-      "level": "INFO",
-      "account": "Live-Feed",
-      "epic": "XAUUSD",
-      "message": "+2 Live GREEN Brick formed @ $3914.3 (CMP: $3900.5)"
     }
   ],
   "legacyUnverifiedLogsArchive": [

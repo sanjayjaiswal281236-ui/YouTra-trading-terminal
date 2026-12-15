@@ -607,6 +607,9 @@ async function runUnifiedStrategyAndMarginSuite() {
       sym.buy2Limit = 3022.5;
       sym.longRevExit = 3015.0;
       sym.longTp = 3050.0;
+      sym.config.allocationMode = 'lot';
+      sym.config.lot1Size = 0.01;
+      sym.config.lot2Size = 0.01;
       sym.config.lot1MarginPct = 0.5;
       sym.config.lot2MarginPct = 0.5;
       sym.config.redExit = 1;
@@ -634,7 +637,7 @@ async function runUnifiedStrategyAndMarginSuite() {
 
       let workingOrdersOnBroker: any[] = [];
       let openPositionsOnBroker: any[] = [];
-      const actualLeg1FillPrice = 3024.8; // Filled 0.20 better than 3025.0 -> Leg 1 TP amends to 3024.8 + 25.0 = 3049.8
+      const actualLeg1FillPrice = 3024.8; // Filled 0.20 better than 3025.0 -> AUTO amends to +3B (3039.8), MANUAL amends to +5B (3049.8)
       const actualLeg2FillPrice = 3022.3; // Filled 0.20 better than 3022.5 -> in MANUAL, Leg 2 TP amends to 3022.3 + 25.0 = 3047.3
 
       if (mode === 'AUTO') {
@@ -688,41 +691,45 @@ async function runUnifiedStrategyAndMarginSuite() {
             },
           };
         }
+        if (endpoint === '/positions' && method === 'POST') {
+          const parsedBody = typeof body === 'string' ? JSON.parse(body) : body;
+          capturedByMode[mode].leg1Payload = { ...parsedBody };
+          const dealId = `deal-leg1-${mode}`;
+          openPositionsOnBroker.push({
+            position: {
+              dealId,
+              epic: parsedBody.epic,
+              direction: parsedBody.direction,
+              size: parsedBody.size,
+              level: actualLeg1FillPrice,
+              stopLevel: parsedBody.stopLevel ?? null,
+              profitLevel: parsedBody.profitLevel ?? null,
+            },
+            market: { epic: parsedBody.epic, bid: actualLeg1FillPrice, offer: actualLeg1FillPrice + 0.2 },
+          });
+          return { ok: true, status: 200, data: { dealReference: `ref-leg1-${mode}` } };
+        }
         if (endpoint === '/workingorders' && method === 'POST') {
           const parsedBody = typeof body === 'string' ? JSON.parse(body) : body;
-          if (!capturedByMode[mode].leg1Payload) {
-            capturedByMode[mode].leg1Payload = { ...parsedBody };
-            const dealId = `deal-leg1-${mode}`;
-            workingOrdersOnBroker.push({
-              workingOrderData: {
-                dealId,
-                epic: parsedBody.epic,
-                direction: parsedBody.direction,
-                orderSize: parsedBody.size,
-                orderLevel: parsedBody.level,
-                stopLevel: parsedBody.stopLevel ?? null,
-                profitLevel: parsedBody.profitLevel ?? null,
-              },
-            });
-            return { ok: true, status: 200, data: { dealReference: `ref-leg1-${mode}` } };
-          } else {
-            capturedByMode[mode].leg2Payload = { ...parsedBody };
-            const dealId = `deal-leg2-${mode}`;
-            workingOrdersOnBroker.push({
-              workingOrderData: {
-                dealId,
-                epic: parsedBody.epic,
-                direction: parsedBody.direction,
-                orderSize: parsedBody.size,
-                orderLevel: parsedBody.level,
-                stopLevel: parsedBody.stopLevel ?? null,
-                profitLevel: parsedBody.profitLevel ?? null,
-              },
-            });
-            return { ok: true, status: 200, data: { dealReference: `ref-leg2-${mode}` } };
-          }
+          capturedByMode[mode].leg2Payload = { ...parsedBody };
+          const dealId = `deal-leg2-${mode}`;
+          workingOrdersOnBroker.push({
+            workingOrderData: {
+              dealId,
+              epic: parsedBody.epic,
+              direction: parsedBody.direction,
+              orderSize: parsedBody.size,
+              orderLevel: parsedBody.level,
+              stopLevel: parsedBody.stopLevel ?? null,
+              profitLevel: parsedBody.profitLevel ?? null,
+            },
+          });
+          return { ok: true, status: 200, data: { dealReference: `ref-leg2-${mode}` } };
         }
         if (endpoint.startsWith('/confirms/') && method === 'GET') {
+          if (endpoint.includes('ref-tp-')) {
+            return { ok: true, status: 200, data: { dealStatus: 'ACCEPTED', status: 'OPEN' } };
+          }
           const isLeg1 = endpoint.includes('ref-leg1');
           const dealId = isLeg1 ? `deal-leg1-${mode}` : `deal-leg2-${mode}`;
           return {
@@ -731,8 +738,9 @@ async function runUnifiedStrategyAndMarginSuite() {
             data: {
               dealId,
               dealStatus: 'ACCEPTED',
-              status: 'WORKING',
-              level: isLeg1 ? 3025.0 : 3022.5,
+              status: isLeg1 ? 'OPEN' : 'WORKING',
+              level: isLeg1 ? actualLeg1FillPrice : 3022.5,
+              affectedDeals: [{ dealId, status: isLeg1 ? 'OPENED' : 'WORKING' }],
             },
           };
         }
@@ -758,6 +766,18 @@ async function runUnifiedStrategyAndMarginSuite() {
           workingOrdersOnBroker = workingOrdersOnBroker.filter(w => w.workingOrderData.dealId !== dealId);
           return { ok: true, status: 200, data: { dealReference: `ref-cancel-${dealId}` } };
         }
+        if (endpoint.startsWith('/history/activity')) {
+          return {
+            ok: true,
+            status: 200,
+            data: {
+              activities: [
+                { dealId: `deal-leg1-${mode}`, type: 'POSITION', action: 'TAKE_PROFIT', reason: 'TAKE_PROFIT', level: 3049.8 },
+                { dealId: `deal-leg2-${mode}`, type: 'POSITION', action: 'TAKE_PROFIT', reason: 'TAKE_PROFIT', level: 3047.3 },
+              ],
+            },
+          };
+        }
         if (endpoint === '/workingorders' && method === 'GET') {
           return { ok: true, status: 200, data: { workingOrders: workingOrdersOnBroker } };
         }
@@ -767,21 +787,21 @@ async function runUnifiedStrategyAndMarginSuite() {
         return { ok: true, status: 200, data: {} };
       });
 
-      // Step A: Initiate BUY strategy wave -> Submit BUY 1 working LIMIT order
+      // Step A: Initiate BUY strategy wave -> Immediate MARKET BUY 1 order + immediate BUY 2 Limit
       const initRes = await initiateUnifiedStrategyExecution({
         sym,
         direction: 'BUY',
         initiationMode: mode,
       });
       assert(initRes.ok, `Expected ${mode} strategy initiation to succeed, got: ${initRes.reason}`);
-      assert((ws.state as string) === 'BUY1_PENDING', `Expected state BUY1_PENDING after ${mode} initiation, got ${ws.state}`);
+      assert((ws.state as string) === 'BUY2_PENDING', `Expected state BUY2_PENDING after ${mode} initiation, got ${ws.state}`);
       assert((ws.initiationMode as string | undefined) === mode, `Expected ws.initiationMode=${mode}, got ${ws.initiationMode}`);
-      assert((ws.leg2Status as string) === 'NONE', 'BUY 2 must NOT be submitted before BUY 1 fill');
+      assert((ws.leg2Status as string) === 'PENDING', 'BUY 2 must be submitted immediately after MARKET Leg 1 fill');
 
-      // In both AUTO and MANUAL, BUY 1 has 5-brick TP (3025 + 25 = 3050.0)
+      const expectedPreLeg1Tp = mode === 'AUTO' ? 3043.2 : 3053.2;
       assert(
-        capturedByMode[mode].leg1Payload.profitLevel === 3050.0,
-        `BUY 1 in ${mode} must attach 5-brick profitLevel=3050.0, got ${capturedByMode[mode].leg1Payload.profitLevel}`
+        capturedByMode[mode].leg1Payload.profitLevel === expectedPreLeg1Tp,
+        `BUY 1 MARKET in ${mode} must attach initial profitLevel=${expectedPreLeg1Tp}, got ${capturedByMode[mode].leg1Payload.profitLevel}`
       );
       if (mode === 'AUTO') {
         assert(
@@ -795,69 +815,18 @@ async function runUnifiedStrategyAndMarginSuite() {
         );
       }
 
-      // Step B: Simulate BUY 1 fill on Capital.com at actualLeg1FillPrice ($3024.80)
-      workingOrdersOnBroker = [];
-      openPositionsOnBroker = [
-        {
-          position: {
-            dealId: `deal-leg1-${mode}`,
-            direction: 'BUY',
-            size: capturedByMode[mode].leg1Payload.size,
-            level: actualLeg1FillPrice,
-            stopLevel: mode === 'AUTO' ? null : 3015.0,
-            profitLevel: 3050.0,
-          },
-          market: { epic: 'GOLD', bid: 3024.8, offer: 3025.0 },
-        },
-      ];
-      registerAutonomousDeal({
-        dealId: `deal-leg1-${mode}`,
-        epic: 'XAUUSD',
-        waveId: ws.waveId!,
-        leg: 'LEG1',
-        direction: 'BUY',
-        orderId: `deal-leg1-${mode}`,
-        bucket: mode,
-      });
-      setTradingTestStateForTest({
-        positions: [
-          {
-            id: `deal-leg1-${mode}`,
-            dealId: `deal-leg1-${mode}`,
-            accountName: 'Sanjay Jaiswal (Live)',
-            epic: 'XAUUSD',
-            direction: 'BUY',
-            lotIndex: 0,
-            lotType: 'EDGE_STOP',
-            origin: mode,
-            executionCategory: mode,
-            leg: 'LEG1',
-            waveId: ws.waveId,
-            orderStatus: 'FILLED',
-            entryPrice: actualLeg1FillPrice,
-            currentPrice: 3024.8,
-            size: capturedByMode[mode].leg1Payload.size,
-            marginPct: 0.5,
-            tp: 3050.0,
-            sl: mode === 'AUTO' ? 0 : 3015.0,
-            brokerStopLevel: mode === 'AUTO' ? null : 3015.0,
-            brokerStopVerified: mode !== 'AUTO',
-            openTime: new Date().toISOString(),
-            unrealizedPnl: 0,
-          },
-        ],
-      });
-
-      await reconcileWaveStateAndEvaluateConfirmedBricks(sym, false, false, mode);
-
+      // Step B: Verify fill-anchored BUY 1 TP amendment and BUY 2 Limit placement
+      const expectedAmendedTp = mode === 'AUTO' ? 3039.8 : 3049.8;
+      const expectedBricksCount = mode === 'AUTO' ? 3 : 5;
       assert(
-        ws.leg1TargetTp === 3049.8 && capturedByMode[mode].leg1TpModifiedTo === 3049.8,
-        `Expected ${mode} BUY 1 TP to amend to actual fill ($3024.80) + 5 bricks ($25.00) = $3049.80, got ws.leg1TargetTp=${ws.leg1TargetTp}, PUT=${capturedByMode[mode].leg1TpModifiedTo}`
+        ws.leg1TargetTp === expectedAmendedTp && capturedByMode[mode].leg1TpModifiedTo === expectedAmendedTp,
+        `Expected ${mode} BUY 1 TP to amend to actual fill ($3024.80) + ${expectedBricksCount} bricks ($${expectedBricksCount * 5}.00) = $${expectedAmendedTp}, got ws.leg1TargetTp=${ws.leg1TargetTp}, PUT=${capturedByMode[mode].leg1TpModifiedTo}`
       );
       assert(capturedByMode[mode].leg2Payload !== null, `Expected ${mode} BUY 2 to submit after BUY 1 fill`);
+      const expectedLeg2Level = mode === 'AUTO' ? 3022.3 : 3022.5;
       assert(
-        capturedByMode[mode].leg2Payload.level === 3022.5,
-        `Expected ${mode} BUY 2 limit level=3022.5, got ${capturedByMode[mode].leg2Payload.level}`
+        capturedByMode[mode].leg2Payload.level === expectedLeg2Level,
+        `Expected ${mode} BUY 2 limit level=${expectedLeg2Level}, got ${capturedByMode[mode].leg2Payload.level}`
       );
       if (mode === 'AUTO') {
         assert(
@@ -945,7 +914,7 @@ async function runUnifiedStrategyAndMarginSuite() {
             currentPrice: 3022.3,
             size: capturedByMode[mode].leg2Payload.size,
             marginPct: 0.5,
-            tp: mode === 'AUTO' ? null : 3047.5,
+            tp: null,
             sl: mode === 'AUTO' ? 0 : 3015.0,
             brokerStopLevel: mode === 'AUTO' ? null : 3015.0,
             brokerStopVerified: mode !== 'AUTO',
@@ -988,8 +957,8 @@ async function runUnifiedStrategyAndMarginSuite() {
         );
       } else {
         assert(
-          (ws.leg1Status as string) === 'TARGET_CLOSED' &&
-            (ws.leg2Status as string) === 'TARGET_CLOSED' &&
+          ws.waveId === null &&
+            (ws.state as string) === 'WAITING_FOR_NEXT_SIGNAL' &&
             capturedByMode[mode].closedDealIds.includes(`deal-leg1-${mode}`) &&
             capturedByMode[mode].closedDealIds.includes(`deal-leg2-${mode}`),
           `Expected MANUAL 5-brick target to close BOTH BUY 1 and BUY 2 when $3050.00 >= $3049.80 and $3047.30`
@@ -1056,17 +1025,20 @@ async function runUnifiedStrategyAndMarginSuite() {
       let sell2AmendedTp: number | null = null;
 
       setMockTransportHook(async ({ endpoint, method, body }) => {
+        if (endpoint === '/positions' && method === 'POST') {
+          const parsedBody = typeof body === 'string' ? JSON.parse(body) : body;
+          sell1Payload = { ...parsedBody };
+          return { ok: true, status: 200, data: { dealReference: 'ref-sell1' } };
+        }
         if (endpoint === '/workingorders' && method === 'POST') {
           const parsedBody = typeof body === 'string' ? JSON.parse(body) : body;
-          if (!sell1Payload) {
-            sell1Payload = { ...parsedBody };
-            return { ok: true, status: 200, data: { dealReference: 'ref-sell1' } };
-          } else {
-            sell2Payload = { ...parsedBody };
-            return { ok: true, status: 200, data: { dealReference: 'ref-sell2' } };
-          }
+          sell2Payload = { ...parsedBody };
+          return { ok: true, status: 200, data: { dealReference: 'ref-sell2' } };
         }
         if (endpoint.startsWith('/confirms/') && method === 'GET') {
+          if (endpoint.includes('ref-sell-tp')) {
+            return { ok: true, status: 200, data: { dealStatus: 'ACCEPTED', status: 'OPEN' } };
+          }
           const isSell1 = endpoint.includes('ref-sell1');
           return {
             ok: true,
@@ -1074,8 +1046,9 @@ async function runUnifiedStrategyAndMarginSuite() {
             data: {
               dealId: isSell1 ? 'deal-sell1' : 'deal-sell2',
               dealStatus: 'ACCEPTED',
-              status: 'WORKING',
-              level: isSell1 ? 3025.0 : 3027.5,
+              status: isSell1 ? 'OPEN' : 'WORKING',
+              level: isSell1 ? 3025.1 : 3027.5,
+              affectedDeals: [{ dealId: isSell1 ? 'deal-sell1' : 'deal-sell2', status: 'OPENED' }],
             },
           };
         }
@@ -1098,7 +1071,7 @@ async function runUnifiedStrategyAndMarginSuite() {
         initiationMode: 'MANUAL',
       });
       assert(sellInit.ok, `Expected SELL initiation to succeed, got: ${sellInit.reason}`);
-      assert(sell1Payload.profitLevel === 3000.0, `MANUAL SELL 1 must have 5-brick profitLevel=3000.0, got ${sell1Payload.profitLevel}`);
+      assert(sell1Payload.profitLevel === 2996.8, `MANUAL SELL 1 must have 5-brick profitLevel=2996.8, got ${sell1Payload.profitLevel}`);
       assert(sell1Payload.stopLevel === 3035.0, `MANUAL SELL 1 must have stopLevel=3035.0, got ${sell1Payload.stopLevel}`);
 
       // Simulate SELL 1 fill at 3025.10 -> amends SELL 1 TP to 3000.10 and triggers SELL 2 at 3027.50 with 5-brick TP (3002.50)
@@ -1273,6 +1246,7 @@ async function runUnifiedStrategyAndMarginSuite() {
       sym.buy2Limit = 3022.5;
       sym.longRevExit = 3015.0;
       sym.longTp = 3050.0;
+      sym.config.allocationMode = 'margin';
       sym.config.lot1MarginPct = 0.5;
       sym.config.lot2MarginPct = 0.5;
       sym.config.redExit = 1;
@@ -1344,6 +1318,7 @@ async function runUnifiedStrategyAndMarginSuite() {
         sym,
         direction: 'BUY',
         initiationMode: 'MANUAL',
+        forceWorkingOrder: true,
       });
       assert(initRes.ok, `Scenario 1A Leg 1 initiation failed: ${initRes.reason}`);
       assert(ws.leg2PlannedQty === 0.33, `Expected initial leg2PlannedQty=0.33 at $10,000 avail, got ${ws.leg2PlannedQty}`);
@@ -1433,6 +1408,7 @@ async function runUnifiedStrategyAndMarginSuite() {
         sym,
         direction: 'BUY',
         initiationMode: 'MANUAL',
+        forceWorkingOrder: true,
       });
       assert(initResB.ok, 'Scenario 1B Leg 1 initiation failed');
 
@@ -1629,10 +1605,13 @@ async function runUnifiedStrategyAndMarginSuite() {
         sym,
         direction: 'BUY',
         initiationMode: 'MANUAL',
+        forceWorkingOrder: true,
       });
       assert(initPartial.ok, `Partial fill test Leg 1 initiation failed: ${initPartial.reason}`);
       assert((ws.state as string) === 'BUY1_PENDING' && ws.leg1OrderId === 'deal-partial-wo1', 'Expected BUY1_PENDING with deal-partial-wo1');
 
+      const expectedStopS3 = ws.brokerStopLevel ?? 3015.0;
+      const expectedTpS3 = ws.leg1TargetTp || 3050.0;
       workingOrdersOnBroker = [
         {
           workingOrderData: {
@@ -1642,8 +1621,8 @@ async function runUnifiedStrategyAndMarginSuite() {
             orderSize: 0.18,
             orderLevel: 3025.0,
             orderType: 'LIMIT',
-            stopLevel: 3015.0,
-            profitLevel: 3050.0,
+            stopLevel: expectedStopS3,
+            profitLevel: expectedTpS3,
             createdDateUTC: new Date().toISOString(),
           },
           marketData: { epic: 'GOLD', bid: 3027.8, offer: 3028.2 },
@@ -1656,8 +1635,8 @@ async function runUnifiedStrategyAndMarginSuite() {
             direction: 'BUY',
             size: 0.15,
             level: 3025.0,
-            stopLevel: 3015.0,
-            profitLevel: 3050.0,
+            stopLevel: expectedStopS3,
+            profitLevel: expectedTpS3,
             createdDateUTC: new Date().toISOString(),
           },
           market: { epic: 'GOLD', bid: 3027.8, offer: 3028.2 },
@@ -1752,6 +1731,7 @@ async function runUnifiedStrategyAndMarginSuite() {
         sym,
         direction: 'BUY',
         initiationMode: 'MANUAL',
+        forceWorkingOrder: true,
       });
       assert(initL1.ok, 'Scenario 6 Leg 1 initiation failed');
       assert((ws.state as string) === 'BUY1_PENDING', `Expected BUY1_PENDING, got ${ws.state}`);
@@ -1762,6 +1742,7 @@ async function runUnifiedStrategyAndMarginSuite() {
         lastBrokerReconciliationAt: new Date().toISOString(),
         brokerOrdersSyncHealthy: true,
       });
+      await reconcileWaveStateAndEvaluateConfirmedBricks(sym, false, false, 'MANUAL');
       await reconcileWaveStateAndEvaluateConfirmedBricks(sym, false, false, 'MANUAL');
 
       assert((ws.state as string) === 'WAITING_FOR_SIGNAL', `Expected wave state WAITING_FOR_SIGNAL after Leg 1 broker cancellation, got ${ws.state}`);
@@ -1824,7 +1805,9 @@ async function runUnifiedStrategyAndMarginSuite() {
         return { ok: true, status: 200, data: { workingOrders: [], positions: [] } };
       });
 
-      await initiateUnifiedStrategyExecution({ sym, direction: 'BUY', initiationMode: 'MANUAL' });
+      await initiateUnifiedStrategyExecution({ sym, direction: 'BUY', initiationMode: 'MANUAL', forceWorkingOrder: true });
+      const expectedLeg1StopS7 = ws.brokerStopLevel ?? 3015.0;
+      const expectedLeg1TpS7 = ws.leg1TargetTp || 3050.0;
       registerAutonomousDeal({
         dealId: 'deal-s7-leg1',
         epic: 'XAUUSD',
@@ -1851,9 +1834,9 @@ async function runUnifiedStrategyAndMarginSuite() {
         currentPrice: 3025.0,
         size: 0.33,
         marginPct: 0.5,
-        tp: 3050.0,
-        sl: 3015.0,
-        brokerStopLevel: 3015.0,
+        tp: expectedLeg1TpS7,
+        sl: expectedLeg1StopS7,
+        brokerStopLevel: expectedLeg1StopS7,
         brokerStopVerified: true,
         openTime: new Date().toISOString(),
         unrealizedPnl: 0,
@@ -1865,6 +1848,7 @@ async function runUnifiedStrategyAndMarginSuite() {
       });
       await reconcileWaveStateAndEvaluateConfirmedBricks(sym, false, false, 'MANUAL');
       assert(ws.state === 'BUY2_PENDING' && ws.leg2OrderId === 'deal-s7-leg2', `Expected BUY2_PENDING, got ${ws.state}`);
+      const postFillStopS7 = ws.brokerStopLevel;
 
       setTradingTestStateForTest({
         positions: [leg1RunnerPos],
@@ -1872,12 +1856,13 @@ async function runUnifiedStrategyAndMarginSuite() {
         brokerOrdersSyncHealthy: true,
       });
       await reconcileWaveStateAndEvaluateConfirmedBricks(sym, false, false, 'MANUAL');
+      await reconcileWaveStateAndEvaluateConfirmedBricks(sym, false, false, 'MANUAL');
 
       assert((ws.state as string) === 'BUY1_FILLED', `Expected wave to return to BUY1_FILLED runner state after Leg 2 cancellation, got ${ws.state}`);
       assert((ws.leg2Status as string) === 'CANCELLED', `Expected leg2Status=CANCELLED, got ${ws.leg2Status}`);
       assert(ws.leg2OrderId === null && (ws.leg2PlannedQty as number) === 0, 'Expected leg2OrderId=null and leg2PlannedQty=0');
       assert(ws.leg1Status === 'FILLED' && ws.leg1PositionId === 'deal-s7-leg1', 'Expected Leg 1 runner position preserved');
-      assert(ws.brokerStopLevel === 3015.0 && ws.brokerStopVerified === true, 'Expected Leg 1 protective stop preserved');
+      assert(ws.brokerStopLevel === postFillStopS7 && Boolean(postFillStopS7 && postFillStopS7 > 0) && ws.brokerStopVerified === true, 'Expected Leg 1 protective stop preserved');
       assert(computePendingAndReservedMarginUsd() === 0, `Expected 0 pending/reserved margin after Leg 2 cancelled, got ${computePendingAndReservedMarginUsd()}`);
       console.log('    ✓ Scenario 7 passed: Broker cancellation of Leg 2 clears pending Leg 2 state and preserves Leg 1 runner');
       passed++;
@@ -1904,7 +1889,7 @@ async function runUnifiedStrategyAndMarginSuite() {
         return { ok: true, status: 200, data: { workingOrders: [], positions: [] } };
       });
 
-      await initiateUnifiedStrategyExecution({ sym, direction: 'BUY', initiationMode: 'MANUAL' });
+      await initiateUnifiedStrategyExecution({ sym, direction: 'BUY', initiationMode: 'MANUAL', forceWorkingOrder: true });
       assert((ws.state as string) === 'BUY1_PENDING' && ws.leg1OrderId === 'deal-s8-leg1', 'Expected BUY1_PENDING');
 
       setTradingTestStateForTest({
@@ -1964,7 +1949,7 @@ async function runUnifiedStrategyAndMarginSuite() {
         return { ok: true, status: 200, data: { workingOrders: [], positions: [] } };
       });
 
-      await initiateUnifiedStrategyExecution({ sym, direction: 'BUY', initiationMode: 'MANUAL' });
+      await initiateUnifiedStrategyExecution({ sym, direction: 'BUY', initiationMode: 'MANUAL', forceWorkingOrder: true });
       assert(postWorkingOrderCalls === 1, `Expected 1 working order call for Leg 1, got ${postWorkingOrderCalls}`);
 
       registerAutonomousDeal({
